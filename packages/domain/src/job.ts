@@ -1,45 +1,109 @@
-import type { ATSProvider } from './provider.ts';
+import * as z from 'zod';
 
-export type EmploymentType =
-  'FULL_TIME' | 'PART_TIME' | 'CONTRACT' | 'TEMPORARY' | 'INTERNSHIP' | 'OTHER' | 'UNKNOWN';
+import { ATSProviderSchema } from './provider.ts';
 
-export type WorkplaceType = 'REMOTE' | 'HYBRID' | 'ONSITE' | 'UNSPECIFIED';
+export const NonBlankStringSchema = z.string().refine((value) => value.trim().length > 0, {
+  error: 'Must contain at least one non-whitespace character',
+});
 
-export type CompensationInterval = 'HOUR' | 'DAY' | 'WEEK' | 'MONTH' | 'YEAR' | 'UNKNOWN';
+export const HttpUrlSchema = z.httpUrl().refine(
+  (value) => {
+    if (!URL.canParse(value)) {
+      return false;
+    }
 
-export interface ExternalReference {
-  readonly provider: ATSProvider;
-  readonly boardId: string;
-  readonly externalId: string;
-  readonly canonicalUrl: string;
-}
+    const url = new URL(value);
 
-export interface JobLocation {
-  readonly name?: string;
-  readonly city?: string;
-  readonly region?: string;
-  readonly countryCode?: string;
-  readonly workplaceType: WorkplaceType;
-}
+    return url.username.length === 0 && url.password.length === 0;
+  },
+  { error: 'URL must not contain embedded credentials' },
+);
+export const ISODateTimeSchema = z.iso.datetime({ offset: true });
 
-export interface Compensation {
-  readonly currency: string;
-  readonly minAmount?: number;
-  readonly maxAmount?: number;
-  readonly interval: CompensationInterval;
-}
+export const EmploymentTypeSchema = z.enum([
+  'FULL_TIME',
+  'PART_TIME',
+  'CONTRACT',
+  'TEMPORARY',
+  'INTERNSHIP',
+  'OTHER',
+  'UNKNOWN',
+]);
 
-export interface Job {
-  readonly id: string;
-  readonly source: ExternalReference;
-  readonly title: string;
-  readonly description?: string;
-  readonly department?: string;
-  readonly team?: string;
-  readonly employmentType: EmploymentType;
-  readonly locations: readonly JobLocation[];
-  readonly compensation?: Compensation;
-  readonly publishedAt?: string;
-  readonly updatedAt?: string;
-  readonly applicationUrl: string;
-}
+export const WorkplaceTypeSchema = z.enum(['REMOTE', 'HYBRID', 'ONSITE', 'UNSPECIFIED']);
+
+export const CompensationIntervalSchema = z.enum([
+  'HOUR',
+  'DAY',
+  'WEEK',
+  'MONTH',
+  'YEAR',
+  'UNKNOWN',
+]);
+
+export const ExternalReferenceSchema = z
+  .strictObject({
+    provider: ATSProviderSchema,
+    boardId: NonBlankStringSchema,
+    externalId: NonBlankStringSchema,
+    canonicalUrl: HttpUrlSchema,
+  })
+  .readonly();
+
+export const JobLocationSchema = z
+  .strictObject({
+    name: NonBlankStringSchema.optional(),
+    city: NonBlankStringSchema.optional(),
+    region: NonBlankStringSchema.optional(),
+    countryCode: z.string().length(2).optional(),
+    workplaceType: WorkplaceTypeSchema,
+  })
+  .readonly();
+
+const CompensationObjectSchema = z.strictObject({
+  currency: z.currencyCode(),
+  minAmount: z.number().finite().nonnegative().optional(),
+  maxAmount: z.number().finite().nonnegative().optional(),
+  interval: CompensationIntervalSchema,
+});
+
+export const CompensationSchema = CompensationObjectSchema.refine(
+  ({ minAmount, maxAmount }) =>
+    minAmount === undefined || maxAmount === undefined || minAmount <= maxAmount,
+  {
+    error: 'Minimum compensation must not exceed maximum compensation',
+    path: ['maxAmount'],
+  },
+).readonly();
+
+const JobFieldsSchema = {
+  source: ExternalReferenceSchema,
+  title: NonBlankStringSchema,
+  description: z.string().optional(),
+  department: NonBlankStringSchema.optional(),
+  team: NonBlankStringSchema.optional(),
+  employmentType: EmploymentTypeSchema,
+  locations: z.array(JobLocationSchema).readonly(),
+  compensation: CompensationSchema.optional(),
+  publishedAt: ISODateTimeSchema.optional(),
+  updatedAt: ISODateTimeSchema.optional(),
+  applicationUrl: HttpUrlSchema,
+};
+
+export const JobSchema = z
+  .strictObject({
+    id: NonBlankStringSchema,
+    ...JobFieldsSchema,
+  })
+  .readonly();
+
+export const JobDraftSchema = z.strictObject(JobFieldsSchema).readonly();
+
+export type EmploymentType = z.infer<typeof EmploymentTypeSchema>;
+export type WorkplaceType = z.infer<typeof WorkplaceTypeSchema>;
+export type CompensationInterval = z.infer<typeof CompensationIntervalSchema>;
+export type ExternalReference = z.infer<typeof ExternalReferenceSchema>;
+export type JobLocation = z.infer<typeof JobLocationSchema>;
+export type Compensation = z.infer<typeof CompensationSchema>;
+export type Job = z.infer<typeof JobSchema>;
+export type JobDraft = z.infer<typeof JobDraftSchema>;

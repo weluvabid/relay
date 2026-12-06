@@ -15,9 +15,9 @@
     "format:check": "prettier --check .",
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
-    "typecheck": "tsc --noEmit --project packages/domain/tsconfig.json",
-    "test": "node --test packages/domain/test/*.test.ts",
-    "test:watch": "node --test --watch packages/domain/test/*.test.ts",
+    "typecheck": "tsc --noEmit --project packages/domain/tsconfig.json && tsc --noEmit --project packages/adapter-sdk/tsconfig.json && tsc --noEmit --project packages/transport/tsconfig.json",
+    "test": "node --test packages/*/test/*.test.ts",
+    "test:watch": "node --test --watch packages/*/test/*.test.ts",
     "security:audit": "pnpm audit --audit-level high",
     "precommit": "pnpm check",
     "prepare": "sh ./scripts/install-hooks.sh"

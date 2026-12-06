@@ -17,5 +17,15 @@
     "noEmit": true
   },
   "files": [],
-  "references": [{ "path": "./packages/domain" }]
+  "references": [
+    {
+      "path": "./packages/domain"
+    },
+    {
+      "path": "./packages/adapter-sdk"
+    },
+    {
+      "path": "./packages/transport"
+    }
+  ]
 }

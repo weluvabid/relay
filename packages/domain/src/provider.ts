@@ -1,3 +1,5 @@
+import * as z from 'zod';
+
 export const ATS_PROVIDERS = [
   'ashby',
   'greenhouse',
@@ -10,8 +12,10 @@ export const ATS_PROVIDERS = [
   'pinpoint',
 ] as const;
 
-export type ATSProvider = (typeof ATS_PROVIDERS)[number];
+export const ATSProviderSchema = z.enum(ATS_PROVIDERS);
 
-export function isATSProvider(value: string): value is ATSProvider {
-  return (ATS_PROVIDERS as readonly string[]).includes(value);
+export type ATSProvider = z.infer<typeof ATSProviderSchema>;
+
+export function isATSProvider(value: unknown): value is ATSProvider {
+  return ATSProviderSchema.safeParse(value).success;
 }
