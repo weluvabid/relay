@@ -15,6 +15,7 @@ const projects = [
   'packages/ingestion/tsconfig.json',
   'packages/persistence/tsconfig.json',
   'packages/application/tsconfig.json',
+  'apps/api/tsconfig.json',
   'adapters/ashby/tsconfig.json',
   'adapters/greenhouse/tsconfig.json',
   'adapters/lever/tsconfig.json',

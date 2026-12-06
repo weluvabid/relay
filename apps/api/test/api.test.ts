@@ -1,0 +1,255 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import type {
+  ATSAdapter,
+  AdapterExecutionContext,
+  AdapterPage,
+  BoardConfig,
+  BoardInput,
+  BoardVerification,
+} from '@relay/adapter-sdk';
+import { RelayApplication } from '@relay/application';
+import { InMemoryBoardRegistry } from '@relay/discovery';
+import type { JobDraft } from '@relay/domain';
+import { InMemoryIngestionStore } from '@relay/ingestion';
+
+import { createApiServer } from '../src/server.ts';
+
+const timestamp = '2026-12-06T12:00:00.000Z';
+
+function createJob(externalId: string): JobDraft {
+  const url = `https://jobs.ashbyhq.com/acme/${externalId}`;
+
+  return {
+    source: {
+      provider: 'ashby',
+      boardId: 'acme',
+      externalId,
+      canonicalUrl: url,
+    },
+    title: `Job ${externalId}`,
+    employmentType: 'FULL_TIME',
+    locations: [],
+    applicationUrl: url,
+  };
+}
+
+function createAdapter(jobs: readonly JobDraft[] = []): ATSAdapter {
+  return {
+    provider: 'ashby',
+    capabilities: {
+      access: 'public',
+      pagination: 'none',
+      supportsBoardVerification: true,
+    },
+    async verifyBoard(board: BoardInput): Promise<BoardVerification> {
+      return {
+        provider: 'ashby',
+        boardId: board.boardId,
+        status: 'verified',
+        checkedAt: timestamp,
+        jobCount: jobs.length,
+      };
+    },
+    async fetchJobs(
+      board: BoardConfig,
+      _cursor: string | undefined,
+      _context: AdapterExecutionContext,
+    ): Promise<AdapterPage> {
+      return {
+        jobs: jobs.filter(
+          (job) => job.source.provider === board.provider && job.source.boardId === board.boardId,
+        ),
+      };
+    },
+  };
+}
+
+async function createTestServer(jobs: readonly JobDraft[] = []) {
+  const application = new RelayApplication({
+    adapters: [createAdapter(jobs)],
+    boardRegistry: new InMemoryBoardRegistry(),
+    ingestionStore: new InMemoryIngestionStore(),
+  });
+  const server = createApiServer(application, { logger: false });
+
+  await server.ready();
+
+  return { application, server };
+}
+
+await test('health endpoint responds without touching application services', async () => {
+  const { server } = await createTestServer();
+
+  try {
+    const response = await server.inject({ method: 'GET', url: '/health' });
+
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json(), { status: 'ok' });
+  } finally {
+    await server.close();
+  }
+});
+
+await test('discovery validates input and returns a persisted board', async () => {
+  const { server } = await createTestServer();
+
+  try {
+    const response = await server.inject({
+      method: 'POST',
+      url: '/v1/boards/discover',
+      payload: {
+        url: 'https://jobs.ashbyhq.com/acme/senior-engineer',
+        metadata: { companyName: 'Acme' },
+      },
+    });
+
+    assert.equal(response.statusCode, 201);
+    assert.equal(response.json().provider, 'ashby');
+    assert.equal(response.json().boardId, 'acme');
+    assert.equal(response.json().companyName, 'Acme');
+
+    const invalid = await server.inject({
+      method: 'POST',
+      url: '/v1/boards/discover',
+      payload: { url: 'not a URL' },
+    });
+
+    assert.equal(invalid.statusCode, 400);
+    assert.equal(invalid.json().error.code, 'VALIDATION_ERROR');
+  } finally {
+    await server.close();
+  }
+});
+
+await test('unsupported board URLs return a client error without creating a record', async () => {
+  const { server } = await createTestServer();
+
+  try {
+    const response = await server.inject({
+      method: 'POST',
+      url: '/v1/boards/discover',
+      payload: { url: 'https://careers.example.com/jobs' },
+    });
+
+    assert.equal(response.statusCode, 422);
+    assert.equal(response.json().error.code, 'UNSUPPORTED_BOARD_URL');
+  } finally {
+    await server.close();
+  }
+});
+
+await test('board verification and ingestion expose shared application results', async () => {
+  const { server } = await createTestServer([createJob('role-1'), createJob('role-2')]);
+
+  try {
+    const discovered = await server.inject({
+      method: 'POST',
+      url: '/v1/boards/discover',
+      payload: { url: 'https://jobs.ashbyhq.com/acme' },
+    });
+
+    assert.equal(discovered.statusCode, 201);
+
+    const verified = await server.inject({
+      method: 'POST',
+      url: '/v1/boards/ashby/acme/verify',
+    });
+
+    assert.equal(verified.statusCode, 200);
+    assert.equal(verified.json().status, 'verified');
+
+    const synced = await server.inject({
+      method: 'POST',
+      url: '/v1/boards/ashby/acme/sync',
+    });
+
+    assert.equal(synced.statusCode, 200);
+    assert.equal(synced.json().status, 'succeeded');
+    assert.equal(synced.json().run.uniqueJobsFetched, 2);
+
+    const jobs = await server.inject({
+      method: 'GET',
+      url: '/v1/jobs?provider=ashby&boardId=acme&limit=1',
+    });
+
+    assert.equal(jobs.statusCode, 200);
+    assert.equal(jobs.json().data.length, 1);
+    assert.equal(jobs.json().page.hasMore, true);
+    assert.equal(jobs.json().data[0].source.externalId, 'role-1');
+
+    const runs = await server.inject({
+      method: 'GET',
+      url: '/v1/sync-runs?provider=ashby&limit=1',
+    });
+
+    assert.equal(runs.statusCode, 200);
+    assert.equal(runs.json().data.length, 1);
+    assert.equal(runs.json().page.hasMore, false);
+  } finally {
+    await server.close();
+  }
+});
+
+await test('board and sync-run lookups return stable not-found errors', async () => {
+  const { server } = await createTestServer();
+
+  try {
+    const board = await server.inject({
+      method: 'GET',
+      url: '/v1/boards/ashby/missing',
+    });
+    const run = await server.inject({
+      method: 'GET',
+      url: '/v1/sync-runs/missing',
+    });
+
+    assert.equal(board.statusCode, 404);
+    assert.equal(board.json().error.code, 'BOARD_NOT_FOUND');
+    assert.equal(run.statusCode, 404);
+    assert.equal(run.json().error.code, 'SYNC_RUN_NOT_FOUND');
+
+    const sync = await server.inject({
+      method: 'POST',
+      url: '/v1/boards/ashby/missing/sync',
+    });
+
+    assert.equal(sync.statusCode, 404);
+    assert.equal(sync.json().error.code, 'BOARD_NOT_FOUND');
+  } finally {
+    await server.close();
+  }
+});
+
+await test('board listing applies bounded pagination and rejects invalid providers', async () => {
+  const { server, application } = await createTestServer();
+
+  try {
+    for (const boardId of ['first', 'second', 'third']) {
+      await application.boards.discoverUrl(`https://jobs.ashbyhq.com/${boardId}`);
+    }
+
+    const firstPage = await server.inject({
+      method: 'GET',
+      url: '/v1/boards?limit=2&offset=0',
+    });
+    const secondPage = await server.inject({
+      method: 'GET',
+      url: '/v1/boards?limit=2&offset=2',
+    });
+    const invalidProvider = await server.inject({
+      method: 'GET',
+      url: '/v1/boards?provider=unknown',
+    });
+
+    assert.equal(firstPage.statusCode, 200);
+    assert.equal(firstPage.json().data.length, 2);
+    assert.equal(firstPage.json().page.hasMore, true);
+    assert.equal(secondPage.json().data.length, 1);
+    assert.equal(secondPage.json().page.hasMore, false);
+    assert.equal(invalidProvider.statusCode, 400);
+  } finally {
+    await server.close();
+  }
+});

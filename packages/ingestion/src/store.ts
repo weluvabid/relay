@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { JobDraftSchema } from '@relay/domain';
+import { ATS_PROVIDERS, JobDraftSchema } from '@relay/domain';
 import type { ATSProvider, JobDraft } from '@relay/domain';
 
 import { SyncRunSchema } from './schemas.ts';
@@ -29,11 +29,15 @@ export interface SyncRunFilter {
   readonly provider?: ATSProvider;
   readonly boardId?: string;
   readonly status?: SyncRunStatus;
+  readonly limit?: number;
+  readonly offset?: number;
 }
 
 export interface StoredJobFilter {
   readonly provider?: ATSProvider;
   readonly boardId?: string;
+  readonly limit?: number;
+  readonly offset?: number;
 }
 
 export interface IngestionStore {
@@ -178,15 +182,32 @@ export class InMemoryIngestionStore implements IngestionStore {
       .filter((run) => filter.provider === undefined || run.provider === filter.provider)
       .filter((run) => filter.boardId === undefined || run.boardId === filter.boardId)
       .filter((run) => filter.status === undefined || run.status === filter.status)
-      .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
+      .sort((left, right) => {
+        const byStartedAt = right.startedAt.localeCompare(left.startedAt);
+
+        return byStartedAt || left.id.localeCompare(right.id);
+      })
+      .slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? Number.POSITIVE_INFINITY));
   }
 
   async listJobs(filter: StoredJobFilter = {}): Promise<readonly JobDraft[]> {
-    return [...this.jobs.values()].filter(
-      (job) =>
-        (filter.provider === undefined || job.source.provider === filter.provider) &&
-        (filter.boardId === undefined || job.source.boardId === filter.boardId),
-    );
+    return [...this.jobs.values()]
+      .filter(
+        (job) =>
+          (filter.provider === undefined || job.source.provider === filter.provider) &&
+          (filter.boardId === undefined || job.source.boardId === filter.boardId),
+      )
+      .sort((left, right) => {
+        const byProvider =
+          ATS_PROVIDERS.indexOf(left.source.provider) -
+          ATS_PROVIDERS.indexOf(right.source.provider);
+        const byBoard = left.source.boardId.localeCompare(right.source.boardId);
+
+        return (
+          byProvider || byBoard || left.source.externalId.localeCompare(right.source.externalId)
+        );
+      })
+      .slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? Number.POSITIVE_INFINITY));
   }
 
   private requireRun(runId: string): SyncRun {

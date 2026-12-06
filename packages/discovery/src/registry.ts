@@ -1,5 +1,6 @@
 import { BoardVerificationSchema } from '@relay/adapter-sdk';
 import type { BoardVerification } from '@relay/adapter-sdk';
+import { ATS_PROVIDERS } from '@relay/domain';
 import type { ATSProvider } from '@relay/domain';
 
 import { BoardRecordSchema, DiscoveryCandidateSchema } from './schemas.ts';
@@ -8,6 +9,8 @@ import type { BoardRecord, BoardStatus, DiscoveryCandidate } from './schemas.ts'
 export interface BoardRegistryFilter {
   readonly provider?: ATSProvider;
   readonly status?: BoardStatus;
+  readonly limit?: number;
+  readonly offset?: number;
 }
 
 export interface VerificationPolicy {
@@ -100,7 +103,14 @@ export class InMemoryBoardRegistry implements BoardRegistry {
     return [...this.records.values()]
       .filter((record) => filter.provider === undefined || record.provider === filter.provider)
       .filter((record) => filter.status === undefined || record.status === filter.status)
-      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      .sort((left, right) => {
+        const byUpdatedAt = right.updatedAt.localeCompare(left.updatedAt);
+        const byProvider =
+          ATS_PROVIDERS.indexOf(left.provider) - ATS_PROVIDERS.indexOf(right.provider);
+
+        return byUpdatedAt || byProvider || left.boardId.localeCompare(right.boardId);
+      })
+      .slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? Number.POSITIVE_INFINITY));
   }
 
   async recordVerification(

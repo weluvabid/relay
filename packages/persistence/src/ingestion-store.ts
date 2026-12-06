@@ -232,7 +232,9 @@ export class PostgresIngestionStore implements IngestionStore {
         ...(filter.boardId === undefined ? {} : { boardId: filter.boardId }),
         ...(filter.status === undefined ? {} : { status: filter.status }),
       },
-      orderBy: { startedAt: 'desc' },
+      orderBy: [{ startedAt: 'desc' }, { id: 'asc' }],
+      ...(filter.offset === undefined ? {} : { skip: filter.offset }),
+      ...(filter.limit === undefined ? {} : { take: filter.limit }),
     });
 
     return runs.map(toSyncRun);
@@ -244,7 +246,9 @@ export class PostgresIngestionStore implements IngestionStore {
         ...(filter.provider === undefined ? {} : { provider: filter.provider }),
         ...(filter.boardId === undefined ? {} : { boardId: filter.boardId }),
       },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      orderBy: [{ provider: 'asc' }, { boardId: 'asc' }, { externalId: 'asc' }],
+      ...(filter.offset === undefined ? {} : { skip: filter.offset }),
+      ...(filter.limit === undefined ? {} : { take: filter.limit }),
     });
 
     return jobs.map(toJobDraft);

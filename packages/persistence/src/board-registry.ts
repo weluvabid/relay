@@ -107,7 +107,9 @@ export class PostgresBoardRegistry implements BoardRegistry {
         ...(filter.status === undefined ? {} : { status: filter.status }),
       },
       include: boardInclude,
-      orderBy: { updatedAt: 'desc' },
+      orderBy: [{ updatedAt: 'desc' }, { provider: 'asc' }, { boardId: 'asc' }],
+      ...(filter.offset === undefined ? {} : { skip: filter.offset }),
+      ...(filter.limit === undefined ? {} : { take: filter.limit }),
     });
 
     return records.map(toBoardRecord);

@@ -1,0 +1,29 @@
+{
+  "name": "@relay/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@fastify/type-provider-zod": "1.0.3",
+    "@relay/adapter-ashby": "workspace:*",
+    "@relay/adapter-greenhouse": "workspace:*",
+    "@relay/adapter-lever": "workspace:*",
+    "@relay/adapter-pinpoint": "workspace:*",
+    "@relay/adapter-recruitee": "workspace:*",
+    "@relay/adapter-sdk": "workspace:*",
+    "@relay/adapter-smartrecruiters": "workspace:*",
+    "@relay/adapter-teamtailor": "workspace:*",
+    "@relay/adapter-workable": "workspace:*",
+    "@relay/adapter-workday": "workspace:*",
+    "@relay/application": "workspace:*",
+    "@relay/discovery": "workspace:*",
+    "@relay/domain": "workspace:*",
+    "@relay/ingestion": "workspace:*",
+    "@relay/persistence": "workspace:*",
+    "fastify": "5.12.8",
+    "zod": "4.6.7"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

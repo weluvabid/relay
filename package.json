@@ -16,8 +16,8 @@
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
     "typecheck": "node scripts/typecheck.mjs",
-    "test": "node --test packages/*/test/*.test.ts adapters/*/test/*.test.ts",
-    "test:watch": "node --test --watch packages/*/test/*.test.ts adapters/*/test/*.test.ts",
+    "test": "node --test packages/*/test/*.test.ts adapters/*/test/*.test.ts apps/*/test/*.test.ts",
+    "test:watch": "node --test --watch packages/*/test/*.test.ts adapters/*/test/*.test.ts apps/*/test/*.test.ts",
     "security:audit": "pnpm audit --audit-level high",
     "precommit": "pnpm check",
     "prepare": "sh ./scripts/install-hooks.sh",
@@ -25,7 +25,9 @@
     "db:migrate:dev": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
     "db:studio": "prisma studio",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "dev:api": "node --watch --env-file-if-exists=.env apps/api/src/main.ts",
+    "start:api": "node --env-file-if-exists=.env apps/api/src/main.ts"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
