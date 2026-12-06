@@ -253,3 +253,143 @@ await test('board listing applies bounded pagination and rejects invalid provide
     await server.close();
   }
 });
+
+await test('GraphQL exposes the same discovery, sync, and job services', async () => {
+  const { server } = await createTestServer([createJob('role-1'), createJob('role-2')]);
+
+  try {
+    const discovered = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query: `
+          mutation Discover($url: String!, $companyName: String!) {
+            discoverBoard(url: $url, metadata: { companyName: $companyName }) {
+              provider
+              boardId
+              companyName
+              status
+            }
+          }
+        `,
+        variables: {
+          url: 'https://jobs.ashbyhq.com/acme',
+          companyName: 'Acme',
+        },
+      },
+    });
+
+    assert.equal(discovered.statusCode, 200);
+    assert.deepEqual(discovered.json().data.discoverBoard, {
+      provider: 'ashby',
+      boardId: 'acme',
+      companyName: 'Acme',
+      status: 'candidate',
+    });
+
+    const verified = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query: `
+          mutation Verify {
+            verifyBoard(provider: ashby, boardId: "acme") {
+              status
+            }
+          }
+        `,
+      },
+    });
+
+    assert.equal(verified.statusCode, 200);
+    assert.equal(verified.json().data.verifyBoard.status, 'verified');
+
+    const synced = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query: `
+          mutation Sync {
+            syncBoard(provider: ashby, boardId: "acme") {
+              status
+              run {
+                uniqueJobsFetched
+              }
+            }
+          }
+        `,
+      },
+    });
+
+    assert.equal(synced.statusCode, 200);
+    assert.equal(synced.json().data.syncBoard.status, 'succeeded');
+    assert.equal(synced.json().data.syncBoard.run.uniqueJobsFetched, 2);
+
+    const jobs = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query: `
+          query Jobs {
+            jobs(provider: ashby, boardId: "acme", limit: 1) {
+              data {
+                source {
+                  externalId
+                }
+                title
+              }
+              page {
+                limit
+                offset
+                hasMore
+              }
+            }
+          }
+        `,
+      },
+    });
+
+    assert.equal(jobs.statusCode, 200);
+    assert.equal(jobs.json().data.jobs.data.length, 1);
+    assert.equal(jobs.json().data.jobs.data[0].source.externalId, 'role-1');
+    assert.equal(jobs.json().data.jobs.page.hasMore, true);
+  } finally {
+    await server.close();
+  }
+});
+
+await test('GraphQL rejects invalid pagination and reports missing boards', async () => {
+  const { server } = await createTestServer();
+
+  try {
+    const invalidPagination = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query: '{ boards(limit: 101) { page { limit } } }',
+      },
+    });
+
+    assert.equal(invalidPagination.statusCode, 200);
+    assert.equal(invalidPagination.json().errors[0].extensions.code, 'BAD_USER_INPUT');
+
+    const missingBoard = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query: `
+          mutation {
+            syncBoard(provider: ashby, boardId: "missing") {
+              status
+            }
+          }
+        `,
+      },
+    });
+
+    assert.equal(missingBoard.statusCode, 200);
+    assert.equal(missingBoard.json().errors[0].extensions.code, 'BOARD_NOT_FOUND');
+  } finally {
+    await server.close();
+  }
+});

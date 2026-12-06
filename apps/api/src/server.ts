@@ -4,6 +4,7 @@ import { serializerCompiler, validatorCompiler } from '@fastify/type-provider-zo
 import type { RelayApplication } from '@relay/application';
 
 import { toApiError } from './errors.ts';
+import { createGraphQLHandler } from './graphql.ts';
 import { registerApiRoutes } from './routes.ts';
 
 export function createApiServer(application: RelayApplication, options: FastifyServerOptions = {}) {
@@ -43,6 +44,18 @@ export function createApiServer(application: RelayApplication, options: FastifyS
   );
 
   registerApiRoutes(server, application);
+
+  const yoga = createGraphQLHandler(application);
+
+  server.route({
+    url: yoga.graphqlEndpoint,
+    method: ['GET', 'POST', 'OPTIONS'],
+    handler: (request, reply) =>
+      yoga.handleNodeRequestAndResponse(request, reply, {
+        req: request,
+        reply,
+      }),
+  });
 
   return server;
 }
