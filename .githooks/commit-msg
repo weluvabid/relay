@@ -8,5 +8,5 @@ if printf '%s\n' "$subject" | grep -Eq '^(feat|fix|docs|style|refactor|perf|test
   exit 0
 fi
 
-echo "Invalid commit subject. Use Conventional Commits, e.g. feat(parser): support nested input." >&2
+echo "Invalid commit subject. Use Conventional Commits, e.g. feat(domain): add job identity." >&2
 exit 1

@@ -8,7 +8,7 @@ fi
 
 existing_hooks_path="$(git config --get core.hooksPath 2>/dev/null || true)"
 
-if [ -n "$existing_hooks_path" ]; then
+if [ -n "$existing_hooks_path" ] && [ "$existing_hooks_path" != ".githooks" ]; then
   echo "Existing core.hooksPath is set to '$existing_hooks_path'; leaving it unchanged."
   exit 0
 fi

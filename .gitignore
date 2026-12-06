@@ -28,3 +28,8 @@ out/
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# Test and tooling artifacts
+playwright-report/
+test-results/
+.nyc_output/
