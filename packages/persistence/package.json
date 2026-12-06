@@ -1,0 +1,18 @@
+{
+  "name": "@relay/persistence",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "@relay/adapter-sdk": "workspace:*",
+    "@relay/discovery": "workspace:*",
+    "@relay/domain": "workspace:*",
+    "@relay/ingestion": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

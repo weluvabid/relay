@@ -40,3 +40,6 @@ test-results/
 .vite/
 .vitest/
 *.tsbuildinfo
+
+# Generated Prisma Client
+/packages/persistence/generated/

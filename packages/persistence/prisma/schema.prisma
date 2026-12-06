@@ -1,0 +1,203 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ATSProvider {
+  ashby
+  greenhouse
+  lever
+  workday
+  smartrecruiters
+  workable
+  recruitee
+  teamtailor
+  pinpoint
+
+  @@map("ats_provider")
+}
+
+enum DiscoverySource {
+  manual
+  seed
+  crawl
+  import
+
+  @@map("discovery_source")
+}
+
+enum BoardStatus {
+  candidate
+  verified
+  inactive
+  quarantined
+
+  @@map("board_status")
+}
+
+enum BoardVerificationStatus {
+  verified
+  not_found                @map("not-found")
+  authentication_required  @map("authentication-required")
+  unsupported
+  unavailable
+
+  @@map("board_verification_status")
+}
+
+enum SyncRunStatus {
+  running
+  succeeded
+  failed
+  cancelled
+
+  @@map("sync_run_status")
+}
+
+enum SyncFailureCode {
+  ABORTED
+  AUTH_REQUIRED
+  BOARD_NOT_FOUND
+  INVALID_PAGE
+  INVALID_RESPONSE
+  PAGE_LIMIT_EXCEEDED
+  RATE_LIMITED
+  SYNC_ALREADY_RUNNING
+  SYNC_NOT_ALLOWED
+  UNEXPECTED
+  UNSUPPORTED_OPERATION
+  UPSTREAM_TIMEOUT
+  UPSTREAM_UNAVAILABLE
+
+  @@map("sync_failure_code")
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  TEMPORARY
+  INTERNSHIP
+  OTHER
+  UNKNOWN
+
+  @@map("employment_type")
+}
+
+model Board {
+  provider                 ATSProvider             @map("provider")
+  boardId                  String                  @map("board_id")
+  careerSiteUrl            String?                 @map("career_site_url")
+  companyName              String?                 @map("company_name")
+  companyWebsite           String?                 @map("company_website")
+  source                   DiscoverySource
+  status                   BoardStatus
+  createdAt                DateTime                @db.Timestamptz(3) @map("created_at")
+  updatedAt                DateTime                @db.Timestamptz(3) @map("updated_at")
+  lastCheckedAt            DateTime?               @db.Timestamptz(3) @map("last_checked_at")
+  lastVerifiedAt           DateTime?               @db.Timestamptz(3) @map("last_verified_at")
+  lastSuccessfulSyncAt     DateTime?               @db.Timestamptz(3) @map("last_successful_sync_at")
+  lastVerificationStatus   BoardVerificationStatus? @map("last_verification_status")
+  lastFailureMessage       String?                 @map("last_failure_message")
+  verificationFailures     Int                     @default(0) @map("verification_failures")
+  consecutiveNotFound      Int                     @default(0) @map("consecutive_not_found")
+  jobCount                 Int?                    @map("job_count")
+  sourceUrls               BoardSourceUrl[]
+  syncRuns                 SyncRun[]
+  jobs                     Job[]
+
+  @@id([provider, boardId])
+  @@index([status, updatedAt(sort: Desc)])
+  @@map("boards")
+}
+
+model BoardSourceUrl {
+  provider  ATSProvider @map("provider")
+  boardId   String      @map("board_id")
+  url       String
+  createdAt DateTime    @default(now()) @db.Timestamptz(3) @map("created_at")
+  board     Board       @relation(fields: [provider, boardId], references: [provider, boardId], onDelete: Cascade)
+
+  @@id([provider, boardId, url])
+  @@index([provider, boardId, createdAt])
+  @@map("board_source_urls")
+}
+
+model SyncRun {
+  id                String          @id
+  provider          ATSProvider
+  boardId           String          @map("board_id")
+  status            SyncRunStatus
+  startedAt         DateTime        @db.Timestamptz(3) @map("started_at")
+  updatedAt         DateTime        @db.Timestamptz(3) @map("updated_at")
+  completedAt       DateTime?       @db.Timestamptz(3) @map("completed_at")
+  pagesFetched      Int             @default(0) @map("pages_fetched")
+  jobsFetched       Int             @default(0) @map("jobs_fetched")
+  uniqueJobsFetched Int             @default(0) @map("unique_jobs_fetched")
+  nextCursor        String?         @map("next_cursor")
+  failureCode       SyncFailureCode? @map("failure_code")
+  failureMessage    String?         @map("failure_message")
+  failureRetryable  Boolean?        @map("failure_retryable")
+  board             Board           @relation(fields: [provider, boardId], references: [provider, boardId], onDelete: Restrict)
+  pages             SyncPage[]
+  observedJobs      SyncRunJob[]
+
+  @@index([provider, boardId, startedAt(sort: Desc)])
+  @@index([status, updatedAt])
+  @@map("sync_runs")
+}
+
+model Job {
+  id              String          @id @default(uuid())
+  provider        ATSProvider
+  boardId         String          @map("board_id")
+  externalId      String          @map("external_id")
+  canonicalUrl    String          @map("canonical_url")
+  title           String
+  description     String?
+  department      String?
+  team            String?
+  employmentType  EmploymentType  @map("employment_type")
+  locations       Json
+  compensation    Json?
+  publishedAt     DateTime?       @db.Timestamptz(3) @map("published_at")
+  updatedAt       DateTime?       @db.Timestamptz(3) @map("provider_updated_at")
+  applicationUrl  String          @map("application_url")
+  createdAt       DateTime        @default(now()) @db.Timestamptz(3) @map("created_at")
+  persistedAt     DateTime        @updatedAt @db.Timestamptz(3) @map("persisted_at")
+  board           Board           @relation(fields: [provider, boardId], references: [provider, boardId], onDelete: Restrict)
+  observedIn      SyncRunJob[]
+
+  @@unique([provider, boardId, externalId])
+  @@index([provider, boardId, publishedAt(sort: Desc)])
+  @@index([title])
+  @@map("jobs")
+}
+
+model SyncRunJob {
+  runId      String   @map("run_id")
+  provider   ATSProvider
+  boardId    String   @map("board_id")
+  externalId String   @map("external_id")
+  syncRun    SyncRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
+  job        Job      @relation(fields: [provider, boardId, externalId], references: [provider, boardId, externalId], onDelete: Cascade)
+
+  @@id([runId, provider, boardId, externalId])
+  @@index([provider, boardId, externalId])
+  @@map("sync_run_jobs")
+}
+
+model SyncPage {
+  runId       String   @map("run_id")
+  cursorKey   String   @map("cursor_key")
+  nextCursor  String?  @map("next_cursor")
+  committedAt DateTime @db.Timestamptz(3) @map("committed_at")
+  syncRun     SyncRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@id([runId, cursorKey])
+  @@map("sync_pages")
+}

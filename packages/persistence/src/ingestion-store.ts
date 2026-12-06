@@ -1,0 +1,337 @@
+import { randomUUID } from 'node:crypto';
+
+import { JobDraftSchema } from '@relay/domain';
+import type { JobDraft } from '@relay/domain';
+import { SyncRunSchema } from '@relay/ingestion';
+import type {
+  CommitSyncPageInput,
+  CreateSyncRunInput,
+  FinishSyncRunInput,
+  IngestionStore,
+  StoredJobFilter,
+  SyncFailure,
+  SyncRun,
+  SyncRunFilter,
+} from '@relay/ingestion';
+
+import { Prisma } from '../generated/prisma/client.ts';
+import type { PrismaClient } from '../generated/prisma/client.ts';
+
+type SyncRunRow = Prisma.SyncRunGetPayload<{
+  select: {
+    id: true;
+    provider: true;
+    boardId: true;
+    status: true;
+    startedAt: true;
+    updatedAt: true;
+    completedAt: true;
+    pagesFetched: true;
+    jobsFetched: true;
+    uniqueJobsFetched: true;
+    nextCursor: true;
+    failureCode: true;
+    failureMessage: true;
+    failureRetryable: true;
+  };
+}>;
+type JobRow = Prisma.JobGetPayload<{
+  select: {
+    provider: true;
+    boardId: true;
+    externalId: true;
+    canonicalUrl: true;
+    title: true;
+    description: true;
+    department: true;
+    team: true;
+    employmentType: true;
+    locations: true;
+    compensation: true;
+    publishedAt: true;
+    updatedAt: true;
+    applicationUrl: true;
+  };
+}>;
+
+export class PostgresIngestionStore implements IngestionStore {
+  private readonly prisma: PrismaClient;
+
+  constructor(prisma: PrismaClient) {
+    this.prisma = prisma;
+  }
+
+  async createRun(input: CreateSyncRunInput): Promise<SyncRun> {
+    const run = SyncRunSchema.parse({
+      id: randomUUID(),
+      provider: input.provider,
+      boardId: input.boardId,
+      status: 'running',
+      startedAt: input.startedAt,
+      updatedAt: input.startedAt,
+      pagesFetched: 0,
+      jobsFetched: 0,
+      uniqueJobsFetched: 0,
+    });
+
+    const row = await this.prisma.syncRun.create({
+      data: {
+        id: run.id,
+        provider: run.provider,
+        boardId: run.boardId,
+        status: run.status,
+        startedAt: new Date(run.startedAt),
+        updatedAt: new Date(run.updatedAt),
+        pagesFetched: run.pagesFetched,
+        jobsFetched: run.jobsFetched,
+        uniqueJobsFetched: run.uniqueJobsFetched,
+      },
+    });
+
+    return toSyncRun(row);
+  }
+
+  async commitPage(runId: string, input: CommitSyncPageInput): Promise<SyncRun> {
+    const parsedJobs = input.jobs.map((job) => JobDraftSchema.parse(job));
+    const cursorKey = input.cursor === undefined ? 'initial' : `cursor:${input.cursor}`;
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const run = await tx.syncRun.findUnique({ where: { id: runId } });
+
+        if (run === null) {
+          throw new Error(`Unknown sync run ${runId}`);
+        }
+
+        if (run.status !== 'running') {
+          throw new Error(`Cannot append a page to ${run.status} sync run ${runId}`);
+        }
+
+        const existingPage = await tx.syncPage.findUnique({
+          where: { runId_cursorKey: { runId, cursorKey } },
+        });
+
+        if (existingPage !== null) {
+          return toSyncRun(run);
+        }
+
+        for (const job of parsedJobs) {
+          if (job.source.provider !== run.provider || job.source.boardId !== run.boardId) {
+            throw new Error('Page contains a job belonging to a different provider or board');
+          }
+        }
+
+        for (const job of parsedJobs) {
+          await upsertJob(tx, job);
+        }
+
+        const observed =
+          parsedJobs.length === 0
+            ? { count: 0 }
+            : await tx.syncRunJob.createMany({
+                data: parsedJobs.map((job) => ({
+                  runId,
+                  provider: job.source.provider,
+                  boardId: job.source.boardId,
+                  externalId: job.source.externalId,
+                })),
+                skipDuplicates: true,
+              });
+
+        await tx.syncPage.create({
+          data: {
+            runId,
+            cursorKey,
+            nextCursor: input.nextCursor ?? null,
+            committedAt: new Date(input.committedAt),
+          },
+        });
+
+        const updated = await tx.syncRun.update({
+          where: { id: runId },
+          data: {
+            updatedAt: new Date(input.committedAt),
+            pagesFetched: { increment: 1 },
+            jobsFetched: { increment: parsedJobs.length },
+            uniqueJobsFetched: { increment: observed.count },
+            nextCursor: input.nextCursor ?? null,
+          },
+        });
+
+        return toSyncRun(updated);
+      });
+    } catch (error) {
+      if (!isUniqueConstraintError(error)) {
+        throw error;
+      }
+
+      // A concurrent replay can win the unique page checkpoint. Its transaction
+      // committed the page and counters atomically, so return that canonical run.
+      const [page, run] = await Promise.all([
+        this.prisma.syncPage.findUnique({
+          where: { runId_cursorKey: { runId, cursorKey } },
+        }),
+        this.prisma.syncRun.findUnique({ where: { id: runId } }),
+      ]);
+
+      if (page !== null && run !== null) {
+        return toSyncRun(run);
+      }
+
+      throw error;
+    }
+  }
+
+  async finishRun(runId: string, input: FinishSyncRunInput): Promise<SyncRun> {
+    if (
+      (input.status === 'succeeded' && input.failure !== undefined) ||
+      (input.status !== 'succeeded' && input.failure === undefined)
+    ) {
+      throw new Error('Sync run completion requires a failure only for failed or cancelled runs');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const current = await tx.syncRun.findUnique({ where: { id: runId } });
+
+      if (current === null) {
+        throw new Error(`Unknown sync run ${runId}`);
+      }
+
+      if (current.status !== 'running') {
+        throw new Error(`Sync run ${runId} is already ${current.status}`);
+      }
+
+      const failure: SyncFailure | undefined = input.failure;
+      const updated = await tx.syncRun.update({
+        where: { id: runId, status: 'running' },
+        data: {
+          status: input.status,
+          updatedAt: new Date(input.completedAt),
+          completedAt: new Date(input.completedAt),
+          ...(input.status === 'succeeded' ? { nextCursor: null } : {}),
+          failureCode: failure?.code ?? null,
+          failureMessage: failure?.message ?? null,
+          failureRetryable: failure?.retryable ?? null,
+        },
+      });
+
+      return toSyncRun(updated);
+    });
+  }
+
+  async getRun(runId: string): Promise<SyncRun | undefined> {
+    const run = await this.prisma.syncRun.findUnique({ where: { id: runId } });
+
+    return run === null ? undefined : toSyncRun(run);
+  }
+
+  async listRuns(filter: SyncRunFilter = {}): Promise<readonly SyncRun[]> {
+    const runs = await this.prisma.syncRun.findMany({
+      where: {
+        ...(filter.provider === undefined ? {} : { provider: filter.provider }),
+        ...(filter.boardId === undefined ? {} : { boardId: filter.boardId }),
+        ...(filter.status === undefined ? {} : { status: filter.status }),
+      },
+      orderBy: { startedAt: 'desc' },
+    });
+
+    return runs.map(toSyncRun);
+  }
+
+  async listJobs(filter: StoredJobFilter = {}): Promise<readonly JobDraft[]> {
+    const jobs = await this.prisma.job.findMany({
+      where: {
+        ...(filter.provider === undefined ? {} : { provider: filter.provider }),
+        ...(filter.boardId === undefined ? {} : { boardId: filter.boardId }),
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+
+    return jobs.map(toJobDraft);
+  }
+}
+
+async function upsertJob(tx: Prisma.TransactionClient, job: JobDraft): Promise<void> {
+  const where = {
+    provider_boardId_externalId: {
+      provider: job.source.provider,
+      boardId: job.source.boardId,
+      externalId: job.source.externalId,
+    },
+  };
+  const data = {
+    canonicalUrl: job.source.canonicalUrl,
+    title: job.title,
+    description: job.description ?? null,
+    department: job.department ?? null,
+    team: job.team ?? null,
+    employmentType: job.employmentType,
+    locations: job.locations as Prisma.InputJsonValue,
+    compensation:
+      job.compensation === undefined ? Prisma.DbNull : (job.compensation as Prisma.InputJsonValue),
+    publishedAt: job.publishedAt === undefined ? null : new Date(job.publishedAt),
+    updatedAt: job.updatedAt === undefined ? null : new Date(job.updatedAt),
+    applicationUrl: job.applicationUrl,
+  };
+
+  await tx.job.upsert({
+    where,
+    create: {
+      provider: job.source.provider,
+      boardId: job.source.boardId,
+      externalId: job.source.externalId,
+      ...data,
+    },
+    update: data,
+  });
+}
+
+function toSyncRun(row: SyncRunRow): SyncRun {
+  return SyncRunSchema.parse({
+    id: row.id,
+    provider: row.provider,
+    boardId: row.boardId,
+    status: row.status,
+    startedAt: row.startedAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    ...(row.completedAt === null ? {} : { completedAt: row.completedAt.toISOString() }),
+    pagesFetched: row.pagesFetched,
+    jobsFetched: row.jobsFetched,
+    uniqueJobsFetched: row.uniqueJobsFetched,
+    ...(row.nextCursor === null ? {} : { nextCursor: row.nextCursor }),
+    ...(row.failureCode === null
+      ? {}
+      : {
+          failure: {
+            code: row.failureCode,
+            message: row.failureMessage ?? 'Sync failed without a recorded message',
+            retryable: row.failureRetryable ?? false,
+          },
+        }),
+  });
+}
+
+function toJobDraft(row: JobRow): JobDraft {
+  return JobDraftSchema.parse({
+    source: {
+      provider: row.provider,
+      boardId: row.boardId,
+      externalId: row.externalId,
+      canonicalUrl: row.canonicalUrl,
+    },
+    title: row.title,
+    ...(row.description === null ? {} : { description: row.description }),
+    ...(row.department === null ? {} : { department: row.department }),
+    ...(row.team === null ? {} : { team: row.team }),
+    employmentType: row.employmentType,
+    locations: row.locations,
+    ...(row.compensation === null ? {} : { compensation: row.compensation }),
+    ...(row.publishedAt === null ? {} : { publishedAt: row.publishedAt.toISOString() }),
+    ...(row.updatedAt === null ? {} : { updatedAt: row.updatedAt.toISOString() }),
+    applicationUrl: row.applicationUrl,
+  });
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
+}

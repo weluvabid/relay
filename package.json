@@ -20,7 +20,12 @@
     "test:watch": "node --test --watch packages/*/test/*.test.ts adapters/*/test/*.test.ts",
     "security:audit": "pnpm audit --audit-level high",
     "precommit": "pnpm check",
-    "prepare": "sh ./scripts/install-hooks.sh"
+    "prepare": "sh ./scripts/install-hooks.sh",
+    "db:generate": "prisma generate",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "db:studio": "prisma studio",
+    "postinstall": "prisma generate"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",
@@ -30,6 +35,7 @@
     "globals": "16.5.0",
     "prettier": "3.10.2",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.74.0"
+    "typescript-eslint": "8.74.0",
+    "prisma": "7.10.1"
   }
 }
