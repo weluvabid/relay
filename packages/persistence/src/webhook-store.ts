@@ -216,14 +216,14 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
           SELECT id
           FROM outbox_events
           WHERE dispatched_at IS NULL
-            AND (lease_until IS NULL OR lease_until < NOW())
+            AND (lease_until IS NULL OR lease_until < clock_timestamp())
           ORDER BY created_at ASC, id ASC
           LIMIT ${limit}
           FOR UPDATE SKIP LOCKED
         )
         UPDATE outbox_events AS event
         SET lease_owner = ${workerId},
-            lease_until = NOW() + (${leaseMilliseconds} * INTERVAL '1 millisecond'),
+            lease_until = clock_timestamp() + (${leaseMilliseconds} * INTERVAL '1 millisecond'),
             attempts = event.attempts + 1
         FROM candidates
         WHERE event.id = candidates.id
@@ -284,10 +284,10 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
           FROM webhook_deliveries AS delivery
           WHERE (
             delivery.status IN ('pending', 'retry')
-            AND (delivery.next_attempt_at IS NULL OR delivery.next_attempt_at <= NOW())
+            AND (delivery.next_attempt_at IS NULL OR delivery.next_attempt_at <= clock_timestamp())
           ) OR (
             delivery.status = 'delivering'
-            AND (delivery.lease_until IS NULL OR delivery.lease_until < NOW())
+            AND (delivery.lease_until IS NULL OR delivery.lease_until < clock_timestamp())
           )
           ORDER BY delivery.created_at ASC, delivery.id ASC
           LIMIT ${limit}
@@ -296,7 +296,7 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
         UPDATE webhook_deliveries AS delivery
         SET status = 'delivering',
             lease_owner = ${workerId},
-            lease_until = NOW() + (${leaseMilliseconds} * INTERVAL '1 millisecond'),
+            lease_until = clock_timestamp() + (${leaseMilliseconds} * INTERVAL '1 millisecond'),
             attempts = delivery.attempts + 1
         FROM candidates, outbox_events AS event, webhook_subscriptions AS subscription
         WHERE delivery.id = candidates.id
@@ -355,19 +355,22 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
     httpStatus: number,
   ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
-      const result = await tx.webhookDelivery.updateMany({
-        where: { id, status: 'delivering', leaseOwner: workerId },
-        data: {
-          status: 'delivered',
-          deliveredAt: new Date(deliveredAt),
-          leaseOwner: null,
-          leaseUntil: null,
-          nextAttemptAt: null,
-          lastError: null,
-        },
-      });
+      const updated = await tx.$executeRaw(Prisma.sql`
+        UPDATE webhook_deliveries
+        SET status = 'delivered',
+            delivered_at = ${new Date(deliveredAt)},
+            lease_owner = NULL,
+            lease_until = NULL,
+            next_attempt_at = NULL,
+            last_error = NULL
+        WHERE id = ${id}
+          AND status = 'delivering'
+          AND lease_owner = ${workerId}
+          AND attempts = ${attemptNumber}
+          AND lease_until > clock_timestamp()
+      `);
 
-      if (result.count !== 1) {
+      if (updated !== 1) {
         throw new Error(`Webhook delivery lease was lost: ${id}`);
       }
 
@@ -449,18 +452,21 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
       }
 
       const deliveryTerminal = terminal || !subscriptionEnabled;
-      const result = await tx.webhookDelivery.updateMany({
-        where: { id, status: 'delivering', leaseOwner: workerId },
-        data: {
-          status: deliveryTerminal ? 'dead' : 'retry',
-          nextAttemptAt: deliveryTerminal ? null : new Date(nextAttemptAt),
-          leaseOwner: null,
-          leaseUntil: null,
-          lastError: error.slice(0, 2_000),
-        },
-      });
+      const updated = await tx.$executeRaw(Prisma.sql`
+        UPDATE webhook_deliveries
+        SET status = ${deliveryTerminal ? 'dead' : 'retry'},
+            next_attempt_at = ${deliveryTerminal ? null : new Date(nextAttemptAt)},
+            lease_owner = NULL,
+            lease_until = NULL,
+            last_error = ${error.slice(0, 2_000)}
+        WHERE id = ${id}
+          AND status = 'delivering'
+          AND lease_owner = ${workerId}
+          AND attempts = ${attemptNumber}
+          AND lease_until > clock_timestamp()
+      `);
 
-      if (result.count !== 1) {
+      if (updated !== 1) {
         throw new Error(`Webhook delivery lease was lost: ${id}`);
       }
 
@@ -497,7 +503,7 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
           delivery.status IN ('pending', 'retry')
           OR (
             delivery.status = 'delivering'
-            AND (delivery.lease_until IS NULL OR delivery.lease_until < NOW())
+            AND (delivery.lease_until IS NULL OR delivery.lease_until < clock_timestamp())
           )
         )
       FOR UPDATE OF delivery SKIP LOCKED
@@ -551,7 +557,7 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
           status IN ('pending', 'retry')
           OR (
             status = 'delivering'
-            AND (lease_until IS NULL OR lease_until < NOW())
+            AND (lease_until IS NULL OR lease_until < clock_timestamp())
           )
         )
       FOR UPDATE

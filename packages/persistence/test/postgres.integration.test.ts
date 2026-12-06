@@ -173,24 +173,29 @@ await test(
       assert.equal(queueDepths.outboxPending, 0);
       assert.equal(queueDepths.deliveriesPending, 3);
 
-      const claimed = await webhookStore.claimDeliveries('integration-worker', 2, 30_000);
+      const [firstClaim, secondClaim] = await Promise.all([
+        webhookStore.claimDeliveries('integration-worker-a', 1, 30_000),
+        webhookStore.claimDeliveries('integration-worker-b', 1, 30_000),
+      ]);
+      const claimed = [...firstClaim, ...secondClaim];
 
       assert.equal(claimed.length, 2);
-      const delivered = claimed[0];
-      const retried = claimed[1];
+      assert.equal(new Set(claimed.map(({ id }) => id)).size, 2);
+      const delivered = firstClaim[0];
+      const retried = secondClaim[0];
 
       assert.ok(delivered);
       assert.ok(retried);
       await webhookStore.markDelivered(
         delivered.id,
-        'integration-worker',
+        'integration-worker-a',
         delivered.attempts,
         timestamp,
         204,
       );
       await webhookStore.scheduleRetry(
         retried.id,
-        'integration-worker',
+        'integration-worker-b',
         retried.attempts,
         new Date(Date.now() + 60 * 60 * 1_000).toISOString(),
         'Receiver unavailable',
@@ -205,6 +210,16 @@ await test(
         where: { id: crashedAttempt.id },
         data: { leaseUntil: new Date(0) },
       });
+      await assert.rejects(
+        webhookStore.markDelivered(
+          crashedAttempt.id,
+          'crashed-worker',
+          crashedAttempt.attempts,
+          timestamp,
+          204,
+        ),
+        /lease was lost/,
+      );
       const recoveredAttempt = (
         await webhookStore.claimDeliveries('recovery-worker', 1, 30_000)
       )[0];
@@ -212,6 +227,17 @@ await test(
       assert.ok(recoveredAttempt);
       assert.equal(recoveredAttempt.id, crashedAttempt.id);
       assert.equal(recoveredAttempt.attempts, 2);
+      await assert.rejects(
+        webhookStore.scheduleRetry(
+          recoveredAttempt.id,
+          'crashed-worker',
+          crashedAttempt.attempts,
+          timestamp,
+          'Stale worker must not mutate the reclaimed delivery',
+          false,
+        ),
+        /lease was lost/,
+      );
       await webhookStore.scheduleRetry(
         recoveredAttempt.id,
         'recovery-worker',

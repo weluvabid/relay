@@ -7,12 +7,14 @@ import * as z from 'zod';
 import { WebhookDispatcher } from '@relay/delivery';
 import { PostgresWebhookStore, createPrismaClient } from '@relay/persistence';
 
+import { connectWithRetry, createBoundedShutdownController } from './lifecycle.ts';
 import { closeMetricsServer, createWorkerMetrics, startWorkerMetricsServer } from './metrics.ts';
 
 const EnvironmentSchema = z.object({
   WORKER_ID: z.string().trim().min(1).default(`${hostname()}-${process.pid}`),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60_000).default(1_000),
   WORKER_ERROR_BACKOFF_MAX_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
+  WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(30_000),
   WEBHOOK_BATCH_SIZE: z.coerce.number().int().min(1).max(500).default(50),
   WEBHOOK_CONCURRENCY: z.coerce.number().int().min(1).max(100).default(8),
   WORKER_METRICS_ENABLED: z
@@ -52,24 +54,37 @@ async function main(): Promise<void> {
   const environment = EnvironmentSchema.parse(process.env);
   const workerLogger = logger.child({ workerId: environment.WORKER_ID });
   const prisma = createPrismaClient();
-  const shutdown = new AbortController();
-  let metricsServer: Server | undefined = undefined;
+  const shutdown = createBoundedShutdownController(
+    environment.WORKER_SHUTDOWN_TIMEOUT_MS,
+    () => {
+      workerLogger.fatal(
+        { timeoutMs: environment.WORKER_SHUTDOWN_TIMEOUT_MS },
+        'Worker shutdown deadline exceeded; terminating so leases can recover',
+      );
+      process.exit(1);
+    },
+    (signal) => workerLogger.info({ signal }, 'Webhook worker shutdown requested'),
+  );
+  let metricsServer: Server | undefined;
 
   const requestShutdown = (signal: NodeJS.Signals): void => {
-    if (!shutdown.signal.aborted) {
-      workerLogger.info({ signal }, 'Webhook worker shutdown requested');
-      shutdown.abort(new DOMException(`Worker received ${signal}`, 'AbortError'));
-    }
+    shutdown.request(signal);
   };
 
   const onSigint = (): void => requestShutdown('SIGINT');
   const onSigterm = (): void => requestShutdown('SIGTERM');
 
-  process.once('SIGINT', onSigint);
-  process.once('SIGTERM', onSigterm);
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
 
   try {
-    await prisma.$connect();
+    await connectWithRetry(() => prisma.$connect(), {
+      signal: shutdown.signal,
+      maxAttempts: 8,
+      baseDelayMilliseconds: 250,
+      maxDelayMilliseconds: 10_000,
+    });
+
     const store = new PostgresWebhookStore(prisma);
     const metrics = createWorkerMetrics(store, workerLogger);
     const dispatcher = new WebhookDispatcher(store, {
@@ -83,8 +98,11 @@ async function main(): Promise<void> {
         subscriptionId,
         durationMilliseconds,
       }) => {
+        const now = Date.now() / 1_000;
+
         metrics.deliveries.labels(outcome).inc();
         metrics.deliveryDuration.labels(outcome).observe(durationMilliseconds / 1_000);
+        metrics.lastProgressAt.set(now);
 
         const fields = {
           outcome,
@@ -119,21 +137,28 @@ async function main(): Promise<void> {
         metricsPort: environment.WORKER_METRICS_PORT,
         pollIntervalMs: environment.WORKER_POLL_INTERVAL_MS,
         concurrency: environment.WEBHOOK_CONCURRENCY,
+        shutdownTimeoutMs: environment.WORKER_SHUTDOWN_TIMEOUT_MS,
       },
       'Webhook worker started',
     );
 
     while (!shutdown.signal.aborted) {
       const startedAt = performance.now();
+      const startedAtSeconds = Date.now() / 1_000;
+
+      metrics.iterationInProgress.set(1);
+      metrics.iterationStartedAt.set(startedAtSeconds);
+      metrics.lastProgressAt.set(startedAtSeconds);
 
       try {
         const result = await dispatcher.runOnce(shutdown.signal);
 
         consecutiveFailures = 0;
-        const outcome = 'success';
-
-        metrics.iterations.labels(outcome).inc();
-        metrics.iterationDuration.labels(outcome).observe((performance.now() - startedAt) / 1_000);
+        metrics.consecutiveFailures.set(0);
+        metrics.iterations.labels('success').inc();
+        metrics.iterationDuration
+          .labels('success')
+          .observe((performance.now() - startedAt) / 1_000);
         metrics.lastSuccessfulIteration.set(Date.now() / 1_000);
 
         if (result.eventsDispatched > 0 || result.deliveriesClaimed > 0) {
@@ -141,10 +166,24 @@ async function main(): Promise<void> {
         }
       } catch (error) {
         if (shutdown.signal.aborted) {
+          if (!(error instanceof Error) || error.name !== 'AbortError') {
+            consecutiveFailures += 1;
+            metrics.consecutiveFailures.set(consecutiveFailures);
+            metrics.iterations.labels('error').inc();
+            metrics.iterationDuration
+              .labels('error')
+              .observe((performance.now() - startedAt) / 1_000);
+            workerLogger.error(
+              { err: error, consecutiveFailures },
+              'Webhook dispatch could not persist all outcomes during shutdown',
+            );
+          }
+
           break;
         }
 
         consecutiveFailures += 1;
+        metrics.consecutiveFailures.set(consecutiveFailures);
         metrics.iterations.labels('error').inc();
         metrics.iterationDuration.labels('error').observe((performance.now() - startedAt) / 1_000);
         const backoffCeiling = Math.min(
@@ -158,6 +197,9 @@ async function main(): Promise<void> {
           'Webhook dispatch iteration failed',
         );
 
+        metrics.iterationInProgress.set(0);
+        metrics.lastProgressAt.set(Date.now() / 1_000);
+
         try {
           await delay(retryInMs, undefined, { signal: shutdown.signal });
         } catch (delayError) {
@@ -167,6 +209,9 @@ async function main(): Promise<void> {
         }
 
         continue;
+      } finally {
+        metrics.iterationInProgress.set(0);
+        metrics.lastProgressAt.set(Date.now() / 1_000);
       }
 
       try {
@@ -180,28 +225,35 @@ async function main(): Promise<void> {
       }
     }
   } finally {
+    shutdown.armDeadline();
+
+    const cleanupResults = await Promise.allSettled([
+      closeMetricsServer(metricsServer),
+      prisma.$disconnect(),
+    ]);
+
+    for (const result of cleanupResults) {
+      if (result.status === 'rejected') {
+        workerLogger.error({ err: result.reason }, 'Worker shutdown cleanup failed');
+        process.exitCode = 1;
+      }
+    }
+
     process.removeListener('SIGINT', onSigint);
     process.removeListener('SIGTERM', onSigterm);
-
-    try {
-      await closeMetricsServer(metricsServer);
-    } catch (error) {
-      workerLogger.error({ err: error }, 'Worker metrics server shutdown failed');
-      process.exitCode = 1;
-    }
-
-    try {
-      await prisma.$disconnect();
-    } catch (error) {
-      workerLogger.error({ err: error }, 'Worker database shutdown failed');
-      process.exitCode = 1;
-    }
+    shutdown.dispose();
 
     workerLogger.info('Webhook worker stopped');
   }
 }
 
 await main().catch((error: unknown) => {
+  if (error instanceof Error && error.name === 'AbortError') {
+    logger.info('Webhook worker startup or dispatch cancelled during shutdown');
+
+    return;
+  }
+
   logger.fatal({ err: error }, 'Webhook worker failed to start or stopped unexpectedly');
   process.exitCode = 1;
 });

@@ -8,6 +8,7 @@ export interface WebhookDispatcherOptions {
   readonly concurrency?: number;
   readonly leaseMilliseconds?: number;
   readonly requestTimeoutMilliseconds?: number;
+  readonly leaseSafetyMarginMilliseconds?: number;
   readonly maxAttempts?: number;
   readonly baseRetryMilliseconds?: number;
   readonly maxRetryMilliseconds?: number;
@@ -36,6 +37,7 @@ const DEFAULTS = {
   concurrency: 8,
   leaseMilliseconds: 30_000,
   requestTimeoutMilliseconds: 10_000,
+  leaseSafetyMarginMilliseconds: 5_000,
   maxAttempts: 8,
   baseRetryMilliseconds: 1_000,
   maxRetryMilliseconds: 3_600_000,
@@ -66,6 +68,8 @@ export class WebhookDispatcher {
       leaseMilliseconds: options.leaseMilliseconds ?? DEFAULTS.leaseMilliseconds,
       requestTimeoutMilliseconds:
         options.requestTimeoutMilliseconds ?? DEFAULTS.requestTimeoutMilliseconds,
+      leaseSafetyMarginMilliseconds:
+        options.leaseSafetyMarginMilliseconds ?? DEFAULTS.leaseSafetyMarginMilliseconds,
       maxAttempts: options.maxAttempts ?? DEFAULTS.maxAttempts,
       baseRetryMilliseconds: options.baseRetryMilliseconds ?? DEFAULTS.baseRetryMilliseconds,
       maxRetryMilliseconds: options.maxRetryMilliseconds ?? DEFAULTS.maxRetryMilliseconds,
@@ -81,6 +85,15 @@ export class WebhookDispatcher {
       if (typeof value === 'number' && (!Number.isSafeInteger(value) || value <= 0)) {
         throw new RangeError(`${name} must be a positive safe integer`);
       }
+    }
+
+    if (
+      this.options.requestTimeoutMilliseconds + this.options.leaseSafetyMarginMilliseconds >=
+      this.options.leaseMilliseconds
+    ) {
+      throw new RangeError(
+        'requestTimeoutMilliseconds plus leaseSafetyMarginMilliseconds must be less than leaseMilliseconds',
+      );
     }
   }
 

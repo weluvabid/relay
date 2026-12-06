@@ -13,6 +13,10 @@ export interface WorkerMetrics {
   readonly iterationDuration: Histogram<'outcome'>;
   readonly deliveryDuration: Histogram<'outcome'>;
   readonly lastSuccessfulIteration: Gauge<never>;
+  readonly iterationInProgress: Gauge<never>;
+  readonly iterationStartedAt: Gauge<never>;
+  readonly lastProgressAt: Gauge<never>;
+  readonly consecutiveFailures: Gauge<never>;
 }
 
 export function createWorkerMetrics(store: PostgresWebhookStore, logger: Logger): WorkerMetrics {
@@ -55,6 +59,32 @@ export function createWorkerMetrics(store: PostgresWebhookStore, logger: Logger)
 
   lastSuccessfulIteration.set(0);
 
+  const iterationInProgress = new Gauge({
+    name: 'relay_worker_iteration_in_progress',
+    help: 'Whether a worker dispatch iteration is currently running.',
+    registers: [registry],
+  });
+  const iterationStartedAt = new Gauge({
+    name: 'relay_worker_iteration_started_timestamp_seconds',
+    help: 'Unix timestamp when the current or most recent iteration started.',
+    registers: [registry],
+  });
+  const lastProgressAt = new Gauge({
+    name: 'relay_worker_last_progress_timestamp_seconds',
+    help: 'Unix timestamp when the worker last started or completed meaningful work.',
+    registers: [registry],
+  });
+  const consecutiveFailures = new Gauge({
+    name: 'relay_worker_consecutive_failures',
+    help: 'Number of consecutive failed dispatch iterations.',
+    registers: [registry],
+  });
+
+  iterationInProgress.set(0);
+  iterationStartedAt.set(0);
+  lastProgressAt.set(0);
+  consecutiveFailures.set(0);
+
   const queueDepthCollectionErrors = new Counter({
     name: 'relay_queue_depth_collection_errors_total',
     help: 'Queue-depth metric collection failures.',
@@ -88,6 +118,10 @@ export function createWorkerMetrics(store: PostgresWebhookStore, logger: Logger)
     iterationDuration,
     deliveryDuration,
     lastSuccessfulIteration,
+    iterationInProgress,
+    iterationStartedAt,
+    lastProgressAt,
+    consecutiveFailures,
   };
 }
 

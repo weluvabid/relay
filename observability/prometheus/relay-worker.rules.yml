@@ -1,0 +1,42 @@
+groups:
+  - name: relay-worker
+    rules:
+      - alert: RelayWorkerIterationStalled
+        expr: |
+          relay_worker_iteration_in_progress == 1
+          and time() - relay_worker_iteration_started_timestamp_seconds > 120
+        for: 30s
+        labels:
+          severity: warning
+          service: relay-worker
+        annotations:
+          summary: Relay webhook worker iteration is stalled
+          description: A dispatch iteration has been running for more than two minutes.
+
+      - alert: RelayWorkerNoSuccessfulIteration
+        expr: |
+          (
+            time() - relay_worker_process_start_time_seconds > 300
+            and relay_worker_last_successful_iteration_timestamp_seconds == 0
+          )
+          or (
+            relay_worker_last_successful_iteration_timestamp_seconds > 0
+            and time() - relay_worker_last_successful_iteration_timestamp_seconds > 300
+          )
+        for: 1m
+        labels:
+          severity: warning
+          service: relay-worker
+        annotations:
+          summary: Relay webhook worker has stopped completing iterations
+          description: The worker is scrapeable but has not completed a successful iteration for five minutes.
+
+      - alert: RelayWorkerConsecutiveFailures
+        expr: relay_worker_consecutive_failures >= 5
+        for: 2m
+        labels:
+          severity: warning
+          service: relay-worker
+        annotations:
+          summary: Relay webhook worker is repeatedly failing
+          description: The worker has at least five consecutive failed dispatch iterations.

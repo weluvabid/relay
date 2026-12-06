@@ -220,3 +220,100 @@ await test('dispatcher waits for all concurrent deliveries before surfacing pers
   await assert.rejects(dispatcher.runOnce(), AggregateError);
   assert.deepEqual(delivered, [second.id]);
 });
+
+await test('dispatcher rejects request budgets that can outlive the delivery lease', () => {
+  const delivery: ClaimedWebhookDelivery = {
+    id: randomUUID(),
+    event,
+    subscriptionId: randomUUID(),
+    url: 'https://receiver.example/webhooks',
+    secret: 'test-secret',
+    attempts: 1,
+  };
+  const { store } = createStore(delivery);
+
+  assert.throws(
+    () =>
+      new WebhookDispatcher(store, {
+        workerId: 'worker-lease-budget',
+        leaseMilliseconds: 15_000,
+        requestTimeoutMilliseconds: 10_000,
+        leaseSafetyMarginMilliseconds: 5_000,
+      }),
+    /must be less than leaseMilliseconds/,
+  );
+});
+
+await test('dispatcher stops before claiming work when shutdown is already requested', async () => {
+  const delivery: ClaimedWebhookDelivery = {
+    id: randomUUID(),
+    event,
+    subscriptionId: randomUUID(),
+    url: 'https://receiver.example/webhooks',
+    secret: 'test-secret',
+    attempts: 1,
+  };
+  const { store } = createStore(delivery);
+  const controller = new AbortController();
+
+  controller.abort(new DOMException('Worker shutting down', 'AbortError'));
+  const dispatcher = new WebhookDispatcher(store, {
+    workerId: 'worker-already-stopping',
+    fetch: async () => {
+      assert.fail('no delivery request should be started after shutdown');
+    },
+  });
+
+  await assert.rejects(dispatcher.runOnce(controller.signal), { name: 'AbortError' });
+});
+
+await test('shutdown reports retry-persistence failures when the database is unavailable', async () => {
+  const delivery: ClaimedWebhookDelivery = {
+    id: randomUUID(),
+    event,
+    subscriptionId: randomUUID(),
+    url: 'https://receiver.example/webhooks',
+    secret: 'test-secret',
+    attempts: 1,
+  };
+  const store: WebhookDeliveryStore = {
+    async dispatchOutbox() {
+      return 0;
+    },
+    async claimDeliveries() {
+      return [delivery];
+    },
+    async markDelivered() {},
+    async scheduleRetry() {
+      throw new Error('database unavailable');
+    },
+  };
+  const controller = new AbortController();
+  let markFetchStarted: (() => void) | undefined;
+  const fetchStarted = new Promise<void>((resolve) => {
+    markFetchStarted = resolve;
+  });
+  const dispatcher = new WebhookDispatcher(store, {
+    workerId: 'worker-shutdown-db-outage',
+    fetch: async (_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+
+        markFetchStarted?.();
+
+        if (signal === null || signal === undefined) {
+          reject(new Error('Expected an abort signal'));
+
+          return;
+        }
+
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }),
+  });
+  const dispatch = dispatcher.runOnce(controller.signal);
+
+  await fetchStarted;
+  controller.abort(new DOMException('Worker shutting down', 'AbortError'));
+
+  await assert.rejects(dispatch, AggregateError);
+});
