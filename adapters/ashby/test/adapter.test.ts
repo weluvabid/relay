@@ -103,17 +103,13 @@ await test('Ashby verifies an empty public board as verified', async () => {
   assert.equal(verification.jobCount, 0);
 });
 
-
 await test('Ashby maps 404 and 429 responses to provider-specific errors', async () => {
   const missingBoard = new AshbyAdapter({
     httpClient: new HttpClient({
       fetch: async () => new Response('Not Found', { status: 404 }),
     }),
   });
-  const missingVerification = await missingBoard.verifyBoard(
-    { boardId: 'missing-board' },
-    context,
-  );
+  const missingVerification = await missingBoard.verifyBoard({ boardId: 'missing-board' }, context);
 
   assert.equal(missingVerification.status, 'not-found');
 

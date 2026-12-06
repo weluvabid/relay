@@ -36,9 +36,7 @@ const SmartRecruitersLocationSchema = z
   })
   .nullish();
 
-const SmartRecruitersEmploymentSchema = z
-  .object({ label: z.string().nullish() })
-  .nullish();
+const SmartRecruitersEmploymentSchema = z.object({ label: z.string().nullish() }).nullish();
 
 const SmartRecruitersSectionSchema = z
   .object({
@@ -143,6 +141,7 @@ export class SmartRecruitersAdapter implements ATSAdapter {
     const url = new URL(
       `https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(parsedBoard.boardId)}/postings`,
     );
+
     url.searchParams.set('limit', '100');
     url.searchParams.set('offset', String(offset));
 
@@ -164,19 +163,11 @@ export class SmartRecruitersAdapter implements ATSAdapter {
     let jobs: JobDraft[];
 
     try {
-      jobs = await mapWithConcurrency(
-        response.content,
-        DETAIL_CONCURRENCY,
-        async (posting) => {
-          const detail = await this.fetchPostingDetail(
-            parsedBoard,
-            posting,
-            detailContext,
-          );
+      jobs = await mapWithConcurrency(response.content, DETAIL_CONCURRENCY, async (posting) => {
+        const detail = await this.fetchPostingDetail(parsedBoard, posting, detailContext);
 
-          return this.normalizeJob(parsedBoard, posting, detail);
-        },
-      );
+        return this.normalizeJob(parsedBoard, posting, detail);
+      });
     } catch (error) {
       detailAbortController.abort();
       throw error;
@@ -222,17 +213,13 @@ export class SmartRecruitersAdapter implements ATSAdapter {
     const applicationUrl = optionalString(detail.applyUrl) ?? canonicalUrl;
     const sourceLocation = detail.location ?? posting.location;
     const workplaceType = normalizeWorkplaceType(undefined, {
-      remote: sourceLocation?.remote,
+      ...(sourceLocation?.remote !== undefined ? { remote: sourceLocation.remote } : {}),
     });
-    const location = createLocation(
-      sourceLocation?.fullLocation,
-      workplaceType,
-      {
-        city: sourceLocation?.city,
-        region: sourceLocation?.region,
-        countryCode: sourceLocation?.country,
-      },
-    );
+    const location = createLocation(sourceLocation?.fullLocation, workplaceType, {
+      ...(sourceLocation?.city !== undefined ? { city: sourceLocation.city } : {}),
+      ...(sourceLocation?.region !== undefined ? { region: sourceLocation.region } : {}),
+      ...(sourceLocation?.country !== undefined ? { countryCode: sourceLocation.country } : {}),
+    });
     const locations: JobLocation[] = [];
 
     if (location !== undefined) {
@@ -256,9 +243,7 @@ export class SmartRecruitersAdapter implements ATSAdapter {
       applicationUrl,
       title: optionalString(detail.name) ?? posting.name,
       description,
-      department: optionalString(
-        detail.department?.label ?? posting.department?.label,
-      ),
+      department: optionalString(detail.department?.label ?? posting.department?.label),
       employmentType: normalizeEmploymentType(
         detail.typeOfEmployment?.label ?? posting.typeOfEmployment?.label,
       ),

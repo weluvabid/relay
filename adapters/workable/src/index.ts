@@ -124,6 +124,7 @@ export class WorkableAdapter implements ATSAdapter {
     const url = new URL(
       `https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(parsedBoard.boardId)}`,
     );
+
     url.searchParams.set('details', 'true');
 
     const response = await requestJson<z.infer<typeof WorkableResponseSchema>>(
@@ -175,20 +176,26 @@ export class WorkableAdapter implements ATSAdapter {
     const workplaceType = normalizeWorkplaceType(undefined, { remote });
 
     for (const item of job.locations ?? []) {
-      const location =
-        typeof item === 'string'
-          ? createLocation(item, workplaceType)
-          : createLocation(
-              item.name,
-              normalizeWorkplaceType(undefined, {
-                remote: item.telecommuting ?? remote,
-              }),
-              {
-                city: item.city,
-                region: item.state ?? item.region,
-                countryCode: item.country_code ?? item.country,
-              },
-            );
+      let location: JobLocation | undefined;
+
+      if (typeof item === 'string') {
+        location = createLocation(item, workplaceType);
+      } else {
+        const region = item.state ?? item.region;
+        const countryCode = item.country_code ?? item.country;
+
+        location = createLocation(
+          item.name,
+          normalizeWorkplaceType(undefined, {
+            remote: item.telecommuting ?? remote,
+          }),
+          {
+            ...(item.city !== undefined ? { city: item.city } : {}),
+            ...(region !== undefined ? { region } : {}),
+            ...(countryCode !== undefined ? { countryCode } : {}),
+          },
+        );
+      }
 
       if (location !== undefined) {
         locations.push(location);
@@ -203,20 +210,24 @@ export class WorkableAdapter implements ATSAdapter {
           locations.push(location);
         }
       } else if (job.location !== null && job.location !== undefined) {
+        const region = job.location.state ?? job.location.region;
+        const countryCode = job.location.country_code ?? job.location.country;
         const location = createLocation(job.location.name, workplaceType, {
-          city: job.location.city,
-          region: job.location.state ?? job.location.region,
-          countryCode: job.location.country_code ?? job.location.country,
+          ...(job.location.city !== undefined ? { city: job.location.city } : {}),
+          ...(region !== undefined ? { region } : {}),
+          ...(countryCode !== undefined ? { countryCode } : {}),
         });
 
         if (location !== undefined) {
           locations.push(location);
         }
       } else {
+        const region = job.state ?? job.region;
+        const countryCode = job.country_code ?? job.country;
         const location = createLocation(undefined, workplaceType, {
-          city: job.city,
-          region: job.state ?? job.region,
-          countryCode: job.country_code ?? job.country,
+          ...(job.city !== undefined ? { city: job.city } : {}),
+          ...(region !== undefined ? { region } : {}),
+          ...(countryCode !== undefined ? { countryCode } : {}),
         });
 
         if (location !== undefined) {
@@ -277,6 +288,7 @@ function extractLocations(job: WorkableJob): z.infer<typeof WorkableLocationSche
     }
 
     seen.add(key);
+
     return true;
   });
 }

@@ -58,10 +58,7 @@ await test('Lever maps public postings, location metadata, and salary ranges', a
     context,
   );
 
-  assert.equal(
-    requestedUrl,
-    'https://api.eu.lever.co/v0/postings/acme?mode=json&skip=0&limit=100',
-  );
+  assert.equal(requestedUrl, 'https://api.eu.lever.co/v0/postings/acme?mode=json&skip=0&limit=100');
   assert.equal(result.jobs[0]?.employmentType, 'FULL_TIME');
   assert.equal(result.jobs[0]?.locations.length, 2);
   assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'HYBRID');
@@ -94,15 +91,8 @@ await test('Lever offset pagination advances by the number of returned postings'
     }),
   });
 
-  const result = await adapter.fetchJobs(
-    { provider: 'lever', boardId: 'acme' },
-    '100',
-    context,
-  );
+  const result = await adapter.fetchJobs({ provider: 'lever', boardId: 'acme' }, '100', context);
 
-  assert.equal(
-    requestedUrl,
-    'https://api.lever.co/v0/postings/acme?mode=json&skip=100&limit=100',
-  );
+  assert.equal(requestedUrl, 'https://api.lever.co/v0/postings/acme?mode=json&skip=100&limit=100');
   assert.equal(result.nextCursor, undefined);
 });

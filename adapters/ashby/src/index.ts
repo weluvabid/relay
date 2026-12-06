@@ -1,10 +1,6 @@
 import * as z from 'zod';
 
-import {
-  AdapterError,
-  BoardConfigSchema,
-  BoardInputSchema,
-} from '@relay/adapter-sdk';
+import { AdapterError, BoardConfigSchema, BoardInputSchema } from '@relay/adapter-sdk';
 import type {
   ATSAdapter,
   AdapterCapabilities,
@@ -159,6 +155,7 @@ export class AshbyAdapter implements ATSAdapter {
     const url = new URL(
       `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(parsedBoard.boardId)}`,
     );
+
     url.searchParams.set('includeCompensation', 'true');
 
     const response = await requestJson<z.infer<typeof AshbyResponseSchema>>(
@@ -192,13 +189,21 @@ export class AshbyAdapter implements ATSAdapter {
     const locations: JobLocation[] = [];
     const workplaceType =
       job.workplaceType === undefined || job.workplaceType === null
-        ? normalizeWorkplaceType(undefined, { remote: job.isRemote })
+        ? normalizeWorkplaceType(undefined, {
+            ...(job.isRemote !== undefined ? { remote: job.isRemote } : {}),
+          })
         : normalizeWorkplaceType(job.workplaceType);
     const primaryAddress = job.address?.postalAddress;
     const primaryLocation = createLocation(job.location, workplaceType, {
-      city: primaryAddress?.addressLocality,
-      region: primaryAddress?.addressRegion,
-      countryCode: primaryAddress?.addressCountry,
+      ...(primaryAddress?.addressLocality !== undefined
+        ? { city: primaryAddress.addressLocality }
+        : {}),
+      ...(primaryAddress?.addressRegion !== undefined
+        ? { region: primaryAddress.addressRegion }
+        : {}),
+      ...(primaryAddress?.addressCountry !== undefined
+        ? { countryCode: primaryAddress.addressCountry }
+        : {}),
     });
 
     if (primaryLocation !== undefined) {
@@ -208,9 +213,9 @@ export class AshbyAdapter implements ATSAdapter {
     for (const secondary of job.secondaryLocations ?? []) {
       const address = secondary.address;
       const location = createLocation(secondary.location, workplaceType, {
-        city: address?.addressLocality,
-        region: address?.addressRegion,
-        countryCode: address?.addressCountry,
+        ...(address?.addressLocality !== undefined ? { city: address.addressLocality } : {}),
+        ...(address?.addressRegion !== undefined ? { region: address.addressRegion } : {}),
+        ...(address?.addressCountry !== undefined ? { countryCode: address.addressCountry } : {}),
       });
 
       if (location !== undefined) {

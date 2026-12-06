@@ -48,12 +48,8 @@ const PinpointPostingSchema = z.object({
   division: z.object({ id: z.string().optional(), name: z.string().nullish() }).nullish(),
   job: z
     .object({
-      department: z
-        .object({ id: z.string().optional(), name: z.string().nullish() })
-        .nullish(),
-      division: z
-        .object({ id: z.string().optional(), name: z.string().nullish() })
-        .nullish(),
+      department: z.object({ id: z.string().optional(), name: z.string().nullish() }).nullish(),
+      division: z.object({ id: z.string().optional(), name: z.string().nullish() }).nullish(),
     })
     .nullish(),
   location: z
@@ -151,8 +147,7 @@ export class PinpointAdapter implements ATSAdapter {
   private normalizeJob(board: BoardConfig, posting: PinpointPosting): JobDraft {
     const postingPath = optionalString(posting.path);
     const boardOrigin = `https://${board.boardId}.pinpointhq.com`;
-    const fallbackUrl =
-      postingPath === undefined ? undefined : new URL(postingPath, boardOrigin);
+    const fallbackUrl = postingPath === undefined ? undefined : new URL(postingPath, boardOrigin);
     const canonicalUrl =
       optionalString(posting.url) ??
       (fallbackUrl?.origin === boardOrigin ? fallbackUrl.toString() : undefined);
@@ -177,11 +172,7 @@ export class PinpointAdapter implements ATSAdapter {
           interval: posting.compensation_frequency,
         })
       : undefined;
-    const location = createLocation(posting.location?.name, workplaceType, {
-      city: posting.location?.city,
-      region: posting.location?.province,
-      countryCode: posting.location?.country_code,
-    });
+    const location = createLocation(posting.location?.name, workplaceType);
 
     return createJobDraft(this.provider, board.boardId, {
       externalId: String(posting.id),
@@ -198,9 +189,7 @@ export class PinpointAdapter implements ATSAdapter {
           .filter((section) => section !== null && section !== undefined)
           .join('\n\n'),
       ),
-      department: optionalString(
-        posting.department?.name ?? posting.job?.department?.name,
-      ),
+      department: optionalString(posting.department?.name ?? posting.job?.department?.name),
       team: optionalString(posting.division?.name ?? posting.job?.division?.name),
       employmentType: normalizeEmploymentType(
         posting.employment_type ?? posting.employment_type_text,

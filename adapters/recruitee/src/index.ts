@@ -165,9 +165,7 @@ export class RecruiteeAdapter implements ATSAdapter {
 
     const offers = response.offers.filter(
       (offer) =>
-        offer.status === undefined ||
-        offer.status === null ||
-        offer.status === 'published',
+        offer.status === undefined || offer.status === null || offer.status === 'published',
     );
 
     return { jobs: offers.map((offer) => this.normalizeJob(parsedBoard, offer)) };
@@ -193,17 +191,18 @@ export class RecruiteeAdapter implements ATSAdapter {
     }
 
     const workplaceType = normalizeWorkplaceType(undefined, {
-      remote: offer.remote,
-      hybrid: offer.hybrid,
-      onsite: offer.on_site,
+      ...(offer.remote !== undefined ? { remote: offer.remote } : {}),
+      ...(offer.hybrid !== undefined ? { hybrid: offer.hybrid } : {}),
+      ...(offer.on_site !== undefined ? { onsite: offer.on_site } : {}),
     });
     const locations: JobLocation[] = [];
 
     for (const item of offer.locations ?? []) {
+      const region = item.state_name ?? item.state;
       const location = createLocation(item.name, workplaceType, {
-        city: item.city,
-        region: item.state_name ?? item.state,
-        countryCode: item.country_code,
+        ...(item.city !== undefined ? { city: item.city } : {}),
+        ...(region !== undefined ? { region } : {}),
+        ...(item.country_code !== undefined ? { countryCode: item.country_code } : {}),
       });
 
       if (location !== undefined) {
@@ -212,10 +211,11 @@ export class RecruiteeAdapter implements ATSAdapter {
     }
 
     if (locations.length === 0) {
+      const region = offer.state_name ?? offer.state;
       const location = createLocation(offer.location, workplaceType, {
-        city: offer.city,
-        region: offer.state_name ?? offer.state,
-        countryCode: offer.country_code,
+        ...(offer.city !== undefined ? { city: offer.city } : {}),
+        ...(region !== undefined ? { region } : {}),
+        ...(offer.country_code !== undefined ? { countryCode: offer.country_code } : {}),
       });
 
       if (location !== undefined) {
@@ -241,9 +241,7 @@ export class RecruiteeAdapter implements ATSAdapter {
       applicationUrl: optionalString(offer.careers_apply_url) ?? canonicalUrl,
       title: offer.title,
       description: optionalString(
-        [offer.highlight, offer.description, offer.requirements]
-          .filter(Boolean)
-          .join('\n\n'),
+        [offer.highlight, offer.description, offer.requirements].filter(Boolean).join('\n\n'),
       ),
       department: optionalString(offer.department),
       employmentType: normalizeEmploymentType(offer.employment_type_code),
@@ -269,8 +267,6 @@ function toFiniteNumber(value: number | string | null | undefined): number | und
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-export function createRecruiteeAdapter(
-  options: RecruiteeAdapterOptions = {},
-): RecruiteeAdapter {
+export function createRecruiteeAdapter(options: RecruiteeAdapterOptions = {}): RecruiteeAdapter {
   return new RecruiteeAdapter(options);
 }

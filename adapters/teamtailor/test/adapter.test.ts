@@ -19,6 +19,7 @@ await test('Teamtailor maps JSON:API relationships using a Public Read token', a
       fetch: async (input, init) => {
         requestedUrl = String(input);
         const headers = new Headers(init?.headers);
+
         authorization = headers.get('authorization');
         apiVersion = headers.get('x-api-version');
 
@@ -38,7 +39,8 @@ await test('Teamtailor maps JSON:API relationships using a Public Read token', a
                 },
                 links: {
                   'careersite-job-url': 'https://acme.teamtailor.com/jobs/job-1',
-                  'careersite-job-apply-url': 'https://acme.teamtailor.com/jobs/job-1/applications/new',
+                  'careersite-job-apply-url':
+                    'https://acme.teamtailor.com/jobs/job-1/applications/new',
                 },
                 relationships: {
                   department: { data: { id: 'department-1', type: 'departments' } },

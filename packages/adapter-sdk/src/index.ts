@@ -92,17 +92,19 @@ export const BoardConfigSchema = z
   })
   .readonly();
 
+export const BoardVerificationStatusSchema = z.enum([
+  'verified',
+  'not-found',
+  'authentication-required',
+  'unsupported',
+  'unavailable',
+]);
+
 export const BoardVerificationSchema = z
   .strictObject({
     provider: ATSProviderSchema,
     boardId: NonBlankStringSchema,
-    status: z.enum([
-      'verified',
-      'not-found',
-      'authentication-required',
-      'unsupported',
-      'unavailable',
-    ]),
+    status: BoardVerificationStatusSchema,
     checkedAt: ISODateTimeSchema,
     jobCount: z.number().int().nonnegative().optional(),
   })
@@ -119,7 +121,7 @@ export type AdapterCapabilities = z.infer<typeof AdapterCapabilitiesSchema>;
 export type BoardInput = z.infer<typeof BoardInputSchema>;
 export type BoardConfig = z.infer<typeof BoardConfigSchema>;
 export type BoardVerification = z.infer<typeof BoardVerificationSchema>;
-export type BoardVerificationStatus = BoardVerification['status'];
+export type BoardVerificationStatus = z.infer<typeof BoardVerificationStatusSchema>;
 export type AdapterPage = z.infer<typeof AdapterPageSchema>;
 
 export interface AdapterExecutionContext {

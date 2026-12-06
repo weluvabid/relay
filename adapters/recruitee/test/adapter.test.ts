@@ -107,7 +107,6 @@ await test('Recruitee supports unauthenticated public boards during transition',
   assert.equal(verification.status, 'verified');
 });
 
-
 await test('Recruitee surfaces token enforcement as authentication-required', async () => {
   const adapter = new RecruiteeAdapter({
     httpClient: new HttpClient({

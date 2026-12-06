@@ -100,11 +100,7 @@ export function normalizeWorkplaceType(
 ): WorkplaceType {
   const normalized = value?.toLowerCase();
 
-  if (
-    normalized === 'remote' ||
-    normalized === 'fully' ||
-    normalized === 'temporary'
-  ) {
+  if (normalized === 'remote' || normalized === 'fully' || normalized === 'temporary') {
     return 'REMOTE';
   }
 
@@ -112,11 +108,7 @@ export function normalizeWorkplaceType(
     return 'HYBRID';
   }
 
-  if (
-    normalized === 'onsite' ||
-    normalized === 'on-site' ||
-    normalized === 'on_site'
-  ) {
+  if (normalized === 'onsite' || normalized === 'on-site' || normalized === 'on_site') {
     return 'ONSITE';
   }
 
@@ -403,6 +395,7 @@ export function toAdapterError(
       } else {
         code = 'INVALID_RESPONSE';
       }
+
       break;
     case 'NETWORK_ERROR':
       code = 'UPSTREAM_UNAVAILABLE';
@@ -428,7 +421,6 @@ export function toAdapterError(
 
   return new AdapterError(provider, operation, code, error.message, options);
 }
-
 
 export async function verifyUsingFirstPage(
   provider: ATSProvider,
@@ -524,9 +516,7 @@ export async function mapWithConcurrency<T, R>(
 
   const workerCount = Math.min(concurrency, items.length);
 
-  await Promise.all(
-    Array.from({ length: workerCount }, () => worker()),
-  );
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
   return results;
 }

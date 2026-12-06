@@ -165,14 +165,8 @@ export class WorkdayAdapter implements ATSAdapter {
       applicationUrl: canonicalUrl,
       title: posting.title,
       locations: [
-        createLocation(
-          posting.locationsText,
-          normalizeWorkplaceType(posting.locationsText),
-        ),
-      ].filter(
-        (location): location is NonNullable<typeof location> =>
-          location !== undefined,
-      ),
+        createLocation(posting.locationsText, normalizeWorkplaceType(posting.locationsText)),
+      ].filter((location): location is NonNullable<typeof location> => location !== undefined),
       employmentType: 'UNKNOWN',
     });
   }

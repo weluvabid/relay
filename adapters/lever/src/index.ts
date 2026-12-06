@@ -56,6 +56,7 @@ const LeverPostingSchema = z.object({
 });
 
 const LeverResponseSchema = z.array(LeverPostingSchema);
+
 type LeverPosting = z.infer<typeof LeverPostingSchema>;
 
 export interface LeverAdapterOptions extends AdapterDependencies {
@@ -117,6 +118,7 @@ export class LeverAdapter implements ATSAdapter {
     const url = new URL(
       `https://${apiHost}/v0/postings/${encodeURIComponent(parsedBoard.boardId)}`,
     );
+
     url.searchParams.set('mode', 'json');
     url.searchParams.set('skip', String(offset));
     url.searchParams.set('limit', '100');
@@ -169,7 +171,7 @@ export class LeverAdapter implements ATSAdapter {
 
     for (const name of locationNames) {
       const location = createLocation(name, workplaceType, {
-        countryCode: posting.country,
+        ...(posting.country !== undefined ? { countryCode: posting.country } : {}),
       });
 
       if (location !== undefined) {
@@ -179,7 +181,7 @@ export class LeverAdapter implements ATSAdapter {
 
     if (locations.length === 0) {
       const location = createLocation(posting.categories?.location, workplaceType, {
-        countryCode: posting.country,
+        ...(posting.country !== undefined ? { countryCode: posting.country } : {}),
       });
 
       if (location !== undefined) {

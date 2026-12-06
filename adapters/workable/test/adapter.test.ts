@@ -55,10 +55,7 @@ await test('Workable merges repeated location rows for the same posting', async 
     context,
   );
 
-  assert.equal(
-    requestedUrl,
-    'https://apply.workable.com/api/v1/widget/accounts/acme?details=true',
-  );
+  assert.equal(requestedUrl, 'https://apply.workable.com/api/v1/widget/accounts/acme?details=true');
   assert.equal(result.jobs.length, 1);
   assert.equal(result.jobs[0]?.locations.length, 2);
   assert.equal(result.jobs[0]?.description, '<p>Build services</p>');

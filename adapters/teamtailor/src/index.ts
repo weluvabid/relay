@@ -28,17 +28,16 @@ import type { AdapterDependencies } from '@relay/adapter-utils';
 const TeamtailorResourceSchema = z.object({
   id: z.string(),
   type: z.string(),
-  attributes: z
-    .object({
-      title: z.string().nullish(),
-      body: z.string().nullish(),
-      pitch: z.string().nullish(),
-      'employment-type': z.string().nullish(),
-      'remote-status': z.string().nullish(),
-      'external-application-url': z.string().nullish(),
-      'published-at': z.string().nullish(),
-      'updated-at': z.string().nullish(),
-    }),
+  attributes: z.object({
+    title: z.string().nullish(),
+    body: z.string().nullish(),
+    pitch: z.string().nullish(),
+    'employment-type': z.string().nullish(),
+    'remote-status': z.string().nullish(),
+    'external-application-url': z.string().nullish(),
+    'published-at': z.string().nullish(),
+    'updated-at': z.string().nullish(),
+  }),
   links: z.record(z.string(), z.string()).optional(),
   relationships: z
     .object({
@@ -57,14 +56,13 @@ const TeamtailorResourceSchema = z.object({
 const TeamtailorIncludedSchema = z.object({
   id: z.string(),
   type: z.string(),
-  attributes: z
-    .object({
-      name: z.string().nullish(),
-      city: z.string().nullish(),
-      region: z.string().nullish(),
-      country: z.string().nullish(),
-      'country-code': z.string().nullish(),
-    }),
+  attributes: z.object({
+    name: z.string().nullish(),
+    city: z.string().nullish(),
+    region: z.string().nullish(),
+    country: z.string().nullish(),
+    'country-code': z.string().nullish(),
+  }),
 });
 
 const TeamtailorResponseSchema = z.object({
@@ -156,12 +154,10 @@ export class TeamtailorAdapter implements ATSAdapter {
     );
 
     const included = new Map<string, TeamtailorIncluded>(
-      (response.included ?? []).map(
-        (resource): [string, TeamtailorIncluded] => [
-          `${resource.type}:${resource.id}`,
-          resource,
-        ],
-      ),
+      (response.included ?? []).map((resource): [string, TeamtailorIncluded] => [
+        `${resource.type}:${resource.id}`,
+        resource,
+      ]),
     );
     const jobs = response.data.map((resource) =>
       this.normalizeJob(parsedBoard, resource, included),
@@ -176,6 +172,7 @@ export class TeamtailorAdapter implements ATSAdapter {
 
   private createInitialUrl(): URL {
     const url = new URL(`https://${this.apiHost}/v1/jobs`);
+
     url.searchParams.set('filter[status]', 'published');
     url.searchParams.set('include', 'department,locations');
     url.searchParams.set('page[size]', '30');
@@ -239,9 +236,15 @@ export class TeamtailorAdapter implements ATSAdapter {
         locationResource.attributes.name,
         normalizeWorkplaceType(attributes['remote-status']),
         {
-          city: locationResource.attributes.city,
-          region: locationResource.attributes.region,
-          countryCode: locationResource.attributes['country-code'],
+          ...(locationResource.attributes.city !== undefined
+            ? { city: locationResource.attributes.city }
+            : {}),
+          ...(locationResource.attributes.region !== undefined
+            ? { region: locationResource.attributes.region }
+            : {}),
+          ...(locationResource.attributes['country-code'] !== undefined
+            ? { countryCode: locationResource.attributes['country-code'] }
+            : {}),
         },
       );
 
@@ -301,8 +304,6 @@ function resolveApiHost(region: 'eu' | 'na' | 'au'): string {
   }
 }
 
-export function createTeamtailorAdapter(
-  options: TeamtailorAdapterOptions = {},
-): TeamtailorAdapter {
+export function createTeamtailorAdapter(options: TeamtailorAdapterOptions = {}): TeamtailorAdapter {
   return new TeamtailorAdapter(options);
 }

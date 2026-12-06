@@ -46,10 +46,7 @@ await test('Greenhouse requests job descriptions and maps offices and department
     context,
   );
 
-  assert.equal(
-    requestedUrl,
-    'https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true',
-  );
+  assert.equal(requestedUrl, 'https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true');
   assert.equal(result.jobs.length, 1);
   assert.equal(result.jobs[0]?.source.externalId, '123');
   assert.equal(result.jobs[0]?.department, 'Engineering');

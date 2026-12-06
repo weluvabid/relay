@@ -110,6 +110,7 @@ export class GreenhouseAdapter implements ATSAdapter {
     const url = new URL(
       `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(parsedBoard.boardId)}/jobs`,
     );
+
     url.searchParams.set('content', 'true');
 
     const response = await requestJson<z.infer<typeof GreenhouseResponseSchema>>(
@@ -170,8 +171,6 @@ export class GreenhouseAdapter implements ATSAdapter {
   }
 }
 
-export function createGreenhouseAdapter(
-  options: GreenhouseAdapterOptions = {},
-): GreenhouseAdapter {
+export function createGreenhouseAdapter(options: GreenhouseAdapterOptions = {}): GreenhouseAdapter {
   return new GreenhouseAdapter(options);
 }

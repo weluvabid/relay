@@ -24,10 +24,8 @@ await test('SmartRecruiters enriches public postings with details', async () => 
               id: '74983486',
               name: 'Platform Engineer',
               releasedDate: '2026-11-19T15:28:46.493Z',
-              postingUrl:
-                'https://jobs.smartrecruiters.com/acme/74983486-platform-engineer',
-              applyUrl:
-                'https://jobs.smartrecruiters.com/acme/74983486-platform-engineer?oga=true',
+              postingUrl: 'https://jobs.smartrecruiters.com/acme/74983486-platform-engineer',
+              applyUrl: 'https://jobs.smartrecruiters.com/acme/74983486-platform-engineer?oga=true',
               location: {
                 country: 'IN',
                 region: 'Maharashtra',
@@ -94,10 +92,7 @@ await test('SmartRecruiters enriches public postings with details', async () => 
   assert.equal(listRequest.pathname, '/v1/companies/acme/postings');
   assert.equal(listRequest.searchParams.get('limit'), '100');
   assert.equal(listRequest.searchParams.get('offset'), '0');
-  assert.equal(
-    detailUrl,
-    'https://api.smartrecruiters.com/v1/companies/acme/postings/74983486',
-  );
+  assert.equal(detailUrl, 'https://api.smartrecruiters.com/v1/companies/acme/postings/74983486');
   assert.equal(result.jobs[0]?.source.externalId, '74983486');
   assert.equal(result.jobs[0]?.department, 'Engineering');
   assert.equal(result.jobs[0]?.employmentType, 'FULL_TIME');
@@ -173,10 +168,9 @@ await test('SmartRecruiters bounds concurrent detail requests', async () => {
             name: `Engineer ${index}`,
           }));
 
-          return new Response(
-            JSON.stringify({ limit: 100, offset: 0, totalFound: 9, content }),
-            { headers: { 'content-type': 'application/json' } },
-          );
+          return new Response(JSON.stringify({ limit: 100, offset: 0, totalFound: 9, content }), {
+            headers: { 'content-type': 'application/json' },
+          });
         }
 
         activeRequests += 1;

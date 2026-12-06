@@ -15,7 +15,7 @@
     "format:check": "prettier --check .",
     "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
-    "typecheck": "tsc --noEmit --project packages/domain/tsconfig.json && tsc --noEmit --project packages/adapter-sdk/tsconfig.json && tsc --noEmit --project packages/transport/tsconfig.json && tsc --noEmit --project packages/adapter-utils/tsconfig.json && tsc --noEmit --project adapters/ashby/tsconfig.json && tsc --noEmit --project adapters/greenhouse/tsconfig.json && tsc --noEmit --project adapters/lever/tsconfig.json && tsc --noEmit --project adapters/workday/tsconfig.json && tsc --noEmit --project adapters/smartrecruiters/tsconfig.json && tsc --noEmit --project adapters/workable/tsconfig.json && tsc --noEmit --project adapters/recruitee/tsconfig.json && tsc --noEmit --project adapters/teamtailor/tsconfig.json && tsc --noEmit --project adapters/pinpoint/tsconfig.json",
+    "typecheck": "node scripts/typecheck.mjs",
     "test": "node --test packages/*/test/*.test.ts adapters/*/test/*.test.ts",
     "test:watch": "node --test --watch packages/*/test/*.test.ts adapters/*/test/*.test.ts",
     "security:audit": "pnpm audit --audit-level high",
