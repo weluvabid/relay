@@ -302,6 +302,24 @@ function createAdapter(
   };
 }
 
+await test('successful sync metadata cannot be overwritten by an older run', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const discovery = new BoardDiscoveryService(registry);
+
+  await discovery.discoverUrl('https://jobs.ashbyhq.com/acme');
+  await registry.recordSuccessfulSync('ashby', 'acme', '2026-12-06T12:00:00.000Z', 12);
+
+  const stale = await registry.recordSuccessfulSync(
+    'ashby',
+    'acme',
+    '2026-12-06T11:00:00.000Z',
+    99,
+  );
+
+  assert.equal(stale.lastSuccessfulSyncAt, '2026-12-06T12:00:00.000Z');
+  assert.equal(stale.jobCount, 12);
+});
+
 await test('stale verification results cannot overwrite newer board state', async () => {
   const registry = new InMemoryBoardRegistry();
   const discovery = new BoardDiscoveryService(registry);

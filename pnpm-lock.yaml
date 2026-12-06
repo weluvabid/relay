@@ -413,6 +413,24 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/ingestion:
+    dependencies:
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../adapter-sdk
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../adapter-utils
+      '@relay/discovery':
+        specifier: workspace:*
+        version: link:../discovery
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../domain
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   packages/transport:
     devDependencies:
       zod:

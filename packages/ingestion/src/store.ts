@@ -1,0 +1,201 @@
+import { randomUUID } from 'node:crypto';
+
+import { JobDraftSchema } from '@relay/domain';
+import type { ATSProvider, JobDraft } from '@relay/domain';
+
+import { SyncRunSchema } from './schemas.ts';
+import type { SyncFailure, SyncRun, SyncRunStatus } from './schemas.ts';
+
+export interface CreateSyncRunInput {
+  readonly provider: ATSProvider;
+  readonly boardId: string;
+  readonly startedAt: string;
+}
+
+export interface CommitSyncPageInput {
+  readonly cursor?: string;
+  readonly jobs: readonly JobDraft[];
+  readonly nextCursor?: string;
+  readonly committedAt: string;
+}
+
+export interface FinishSyncRunInput {
+  readonly status: Exclude<SyncRunStatus, 'running'>;
+  readonly completedAt: string;
+  readonly failure?: SyncFailure;
+}
+
+export interface SyncRunFilter {
+  readonly provider?: ATSProvider;
+  readonly boardId?: string;
+  readonly status?: SyncRunStatus;
+}
+
+export interface StoredJobFilter {
+  readonly provider?: ATSProvider;
+  readonly boardId?: string;
+}
+
+export interface IngestionStore {
+  createRun(input: CreateSyncRunInput): Promise<SyncRun>;
+  /**
+   * Atomically upserts a page and advances its opaque pagination checkpoint.
+   * Implementations must make repeated commits for the same run cursor idempotent.
+   */
+  commitPage(runId: string, input: CommitSyncPageInput): Promise<SyncRun>;
+  finishRun(runId: string, input: FinishSyncRunInput): Promise<SyncRun>;
+  getRun(runId: string): Promise<SyncRun | undefined>;
+  listRuns(filter?: SyncRunFilter): Promise<readonly SyncRun[]>;
+  listJobs(filter?: StoredJobFilter): Promise<readonly JobDraft[]>;
+}
+
+/**
+ * Process-local reference implementation used by tests and local development.
+ * Phase 8 replaces this implementation with PostgreSQL while preserving the port.
+ */
+export class InMemoryIngestionStore implements IngestionStore {
+  private readonly runs = new Map<string, SyncRun>();
+  private readonly jobs = new Map<string, JobDraft>();
+  private readonly committedPages = new Map<string, Set<string>>();
+  private readonly uniqueJobKeys = new Map<string, Set<string>>();
+
+  async createRun(input: CreateSyncRunInput): Promise<SyncRun> {
+    const run = SyncRunSchema.parse({
+      id: randomUUID(),
+      provider: input.provider,
+      boardId: input.boardId,
+      status: 'running',
+      startedAt: input.startedAt,
+      updatedAt: input.startedAt,
+      pagesFetched: 0,
+      jobsFetched: 0,
+      uniqueJobsFetched: 0,
+    });
+
+    this.runs.set(run.id, run);
+    this.committedPages.set(run.id, new Set());
+    this.uniqueJobKeys.set(run.id, new Set());
+
+    return run;
+  }
+
+  async commitPage(runId: string, input: CommitSyncPageInput): Promise<SyncRun> {
+    const run = this.requireRun(runId);
+
+    if (run.status !== 'running') {
+      throw new Error(`Cannot append a page to ${run.status} sync run ${runId}`);
+    }
+
+    const pageKey = input.cursor === undefined ? 'initial' : `cursor:${input.cursor}`;
+    const committed = this.committedPages.get(runId);
+
+    const uniqueJobKeys = this.uniqueJobKeys.get(runId);
+
+    if (committed === undefined || uniqueJobKeys === undefined) {
+      throw new Error(`Missing page checkpoint state for sync run ${runId}`);
+    }
+
+    if (committed.has(pageKey)) {
+      return run;
+    }
+
+    const parsedJobs = input.jobs.map((job) => JobDraftSchema.parse(job));
+
+    for (const job of parsedJobs) {
+      if (job.source.provider !== run.provider || job.source.boardId !== run.boardId) {
+        throw new Error('Page contains a job belonging to a different provider or board');
+      }
+    }
+
+    const runFields = { ...run };
+
+    delete runFields.nextCursor;
+
+    const pageJobKeys = parsedJobs.map((job) =>
+      JSON.stringify([job.source.provider, job.source.boardId, job.source.externalId]),
+    );
+    const newUniqueJobs = new Set(pageJobKeys.filter((key) => !uniqueJobKeys.has(key))).size;
+    const next: SyncRun = SyncRunSchema.parse({
+      ...runFields,
+      updatedAt: input.committedAt,
+      pagesFetched: run.pagesFetched + 1,
+      jobsFetched: run.jobsFetched + parsedJobs.length,
+      uniqueJobsFetched: run.uniqueJobsFetched + newUniqueJobs,
+      ...(input.nextCursor === undefined ? {} : { nextCursor: input.nextCursor }),
+    });
+
+    // Validate the complete page and next run state before mutating any state.
+    for (const [index, job] of parsedJobs.entries()) {
+      const key = pageJobKeys[index];
+
+      if (key === undefined) {
+        throw new Error('Job identity calculation produced an empty key');
+      }
+
+      this.jobs.set(key, job);
+      uniqueJobKeys.add(key);
+    }
+
+    committed.add(pageKey);
+    this.runs.set(runId, next);
+
+    return next;
+  }
+
+  async finishRun(runId: string, input: FinishSyncRunInput): Promise<SyncRun> {
+    const run = this.requireRun(runId);
+
+    if (run.status !== 'running') {
+      throw new Error(`Sync run ${runId} is already ${run.status}`);
+    }
+
+    if (
+      (input.status === 'succeeded' && input.failure !== undefined) ||
+      (input.status !== 'succeeded' && input.failure === undefined)
+    ) {
+      throw new Error('Sync run completion requires a failure only for failed or cancelled runs');
+    }
+
+    const next: SyncRun = SyncRunSchema.parse({
+      ...run,
+      status: input.status,
+      updatedAt: input.completedAt,
+      completedAt: input.completedAt,
+      ...(input.failure === undefined ? {} : { failure: input.failure }),
+    });
+
+    this.runs.set(runId, next);
+
+    return next;
+  }
+
+  async getRun(runId: string): Promise<SyncRun | undefined> {
+    return this.runs.get(runId);
+  }
+
+  async listRuns(filter: SyncRunFilter = {}): Promise<readonly SyncRun[]> {
+    return [...this.runs.values()]
+      .filter((run) => filter.provider === undefined || run.provider === filter.provider)
+      .filter((run) => filter.boardId === undefined || run.boardId === filter.boardId)
+      .filter((run) => filter.status === undefined || run.status === filter.status)
+      .sort((left, right) => right.startedAt.localeCompare(left.startedAt));
+  }
+
+  async listJobs(filter: StoredJobFilter = {}): Promise<readonly JobDraft[]> {
+    return [...this.jobs.values()].filter(
+      (job) =>
+        (filter.provider === undefined || job.source.provider === filter.provider) &&
+        (filter.boardId === undefined || job.source.boardId === filter.boardId),
+    );
+  }
+
+  private requireRun(runId: string): SyncRun {
+    const run = this.runs.get(runId);
+
+    if (run === undefined) {
+      throw new Error(`Unknown sync run ${runId}`);
+    }
+
+    return run;
+  }
+}

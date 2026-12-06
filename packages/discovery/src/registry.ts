@@ -24,6 +24,12 @@ export interface BoardRegistry {
     verification: BoardVerification,
     policy?: VerificationPolicy,
   ): Promise<BoardRecord>;
+  recordSuccessfulSync(
+    provider: ATSProvider,
+    boardId: string,
+    syncedAt: string,
+    jobCount: number,
+  ): Promise<BoardRecord>;
 }
 
 export const DEFAULT_VERIFICATION_POLICY: VerificationPolicy = {
@@ -111,6 +117,43 @@ export class InMemoryBoardRegistry implements BoardRegistry {
     }
 
     const next = applyBoardVerification(existing, verification, policy);
+
+    this.records.set(key, next);
+
+    return next;
+  }
+
+  async recordSuccessfulSync(
+    provider: ATSProvider,
+    boardId: string,
+    syncedAt: string,
+    jobCount: number,
+  ): Promise<BoardRecord> {
+    const key = createBoardKey(provider, boardId);
+    const existing = this.records.get(key);
+
+    if (existing === undefined) {
+      throw new Error(`Cannot record sync for unknown board ${key}`);
+    }
+
+    if (!Number.isSafeInteger(jobCount) || jobCount < 0 || Number.isNaN(Date.parse(syncedAt))) {
+      throw new RangeError('Successful sync metadata is invalid');
+    }
+
+    if (
+      existing.lastSuccessfulSyncAt !== undefined &&
+      Date.parse(syncedAt) < Date.parse(existing.lastSuccessfulSyncAt)
+    ) {
+      return existing;
+    }
+
+    const next = BoardRecordSchema.parse({
+      ...existing,
+      lastSuccessfulSyncAt: syncedAt,
+      jobCount,
+      updatedAt:
+        Date.parse(syncedAt) >= Date.parse(existing.updatedAt) ? syncedAt : existing.updatedAt,
+    });
 
     this.records.set(key, next);
 
