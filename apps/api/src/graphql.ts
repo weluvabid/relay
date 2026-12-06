@@ -5,6 +5,8 @@ import type { BoardStatus, DiscoveryCandidate, DiscoveryMetadata } from '@relay/
 import { HttpUrlSchema, NonBlankStringSchema } from '@relay/domain';
 import type { ATSProvider } from '@relay/domain';
 import type { SyncRunStatus } from '@relay/ingestion';
+import { WebhookSubscriptionInputSchema, WebhookSubscriptionUpdateSchema } from '@relay/events';
+import type { RelayEventType } from '@relay/events';
 import type { RelayApplication } from '@relay/application';
 
 type GraphQLServerContext = {
@@ -74,6 +76,40 @@ interface BoardKeyArgs {
 
 interface SyncRunArgs {
   readonly runId: string;
+}
+
+interface WebhookArgs {
+  readonly id: string;
+}
+
+type WebhookListArgs = PaginationArgs;
+
+interface CreateWebhookArgs {
+  readonly input: {
+    readonly url: string;
+    readonly description?: string | null;
+    readonly eventTypes: readonly RelayEventType[];
+    readonly enabled?: boolean | null;
+  };
+}
+
+interface UpdateWebhookArgs {
+  readonly id: string;
+  readonly input: {
+    readonly url?: string | null;
+    readonly description?: string | null;
+    readonly eventTypes?: readonly RelayEventType[] | null;
+    readonly enabled?: boolean | null;
+  };
+}
+
+interface WebhookDeliveryListArgs extends PaginationArgs {
+  readonly id: string;
+}
+
+interface WebhookDeliveryAttemptListArgs extends PaginationArgs {
+  readonly subscriptionId: string;
+  readonly deliveryId: string;
 }
 
 const typeDefs = /* GraphQL */ `
@@ -286,6 +322,86 @@ const typeDefs = /* GraphQL */ `
     discoveredAt: String!
   }
 
+  enum RelayEventType {
+    JOB_CREATED
+    JOB_UPDATED
+    BOARD_VERIFIED
+    BOARD_DEACTIVATED
+    SYNC_COMPLETED
+    SYNC_FAILED
+    SYNC_CANCELLED
+  }
+
+  type WebhookSubscription {
+    id: String!
+    url: String!
+    description: String
+    eventTypes: [RelayEventType!]!
+    enabled: Boolean!
+    consecutiveFailures: Int!
+    lastFailureAt: String
+    disabledReason: String
+    createdAt: String!
+    updatedAt: String!
+  }
+
+  type WebhookDelivery {
+    id: String!
+    eventId: String!
+    subscriptionId: String!
+    status: String!
+    attempts: Int!
+    nextAttemptAt: String
+    deliveredAt: String
+    lastError: String
+    createdAt: String!
+  }
+
+  type WebhookDeliveryAttempt {
+    id: String!
+    deliveryId: String!
+    attemptNumber: Int!
+    status: String!
+    startedAt: String!
+    completedAt: String
+    httpStatus: Int
+    error: String
+  }
+
+  type WebhookSubscriptionPage {
+    data: [WebhookSubscription!]!
+    page: PageInfo!
+  }
+
+  type WebhookDeliveryPage {
+    data: [WebhookDelivery!]!
+    page: PageInfo!
+  }
+
+  type WebhookDeliveryAttemptPage {
+    data: [WebhookDeliveryAttempt!]!
+    page: PageInfo!
+  }
+
+  type CreatedWebhookSubscription {
+    subscription: WebhookSubscription!
+    secret: String!
+  }
+
+  input CreateWebhookInput {
+    url: String!
+    description: String
+    eventTypes: [RelayEventType!]!
+    enabled: Boolean = true
+  }
+
+  input UpdateWebhookInput {
+    url: String
+    description: String
+    eventTypes: [RelayEventType!]
+    enabled: Boolean
+  }
+
   type Query {
     health: Health!
     board(provider: ATSProvider!, boardId: String!): Board
@@ -299,6 +415,15 @@ const typeDefs = /* GraphQL */ `
       limit: Int = 50
       offset: Int = 0
     ): SyncRunPage!
+    webhook(id: String!): WebhookSubscription
+    webhooks(limit: Int = 50, offset: Int = 0): WebhookSubscriptionPage!
+    webhookDeliveries(id: String!, limit: Int = 50, offset: Int = 0): WebhookDeliveryPage!
+    webhookDeliveryAttempts(
+      subscriptionId: String!
+      deliveryId: String!
+      limit: Int = 50
+      offset: Int = 0
+    ): WebhookDeliveryAttemptPage!
   }
 
   type Mutation {
@@ -308,6 +433,9 @@ const typeDefs = /* GraphQL */ `
     verifyBoard(provider: ATSProvider!, boardId: String!): Board!
     syncBoard(provider: ATSProvider!, boardId: String!): SyncBoardResult!
     syncVerifiedBoards: [SyncBoardResult!]!
+    createWebhook(input: CreateWebhookInput!): CreatedWebhookSubscription!
+    updateWebhook(id: String!, input: UpdateWebhookInput!): WebhookSubscription!
+    revokeWebhook(id: String!): Boolean!
   }
 `;
 
@@ -315,6 +443,15 @@ export function createGraphQLHandler(application: RelayApplication) {
   const schema = createSchema<GraphQLServerContext & GraphQLContext>({
     typeDefs,
     resolvers: {
+      RelayEventType: {
+        JOB_CREATED: 'job.created',
+        JOB_UPDATED: 'job.updated',
+        BOARD_VERIFIED: 'board.verified',
+        BOARD_DEACTIVATED: 'board.deactivated',
+        SYNC_COMPLETED: 'sync.completed',
+        SYNC_FAILED: 'sync.failed',
+        SYNC_CANCELLED: 'sync.cancelled',
+      },
       Query: {
         health: () => ({ status: 'ok' }),
         board: (_parent: unknown, args: BoardKeyArgs, context: GraphQLContext) =>
@@ -358,6 +495,58 @@ export function createGraphQLHandler(application: RelayApplication) {
             limit: limit + 1,
             offset,
           });
+
+          return pageResponse(rows, limit, offset);
+        },
+        webhook: (_parent: unknown, args: WebhookArgs, context: GraphQLContext) =>
+          requireWebhooks(context).get(validateNonBlankString(args.id, 'id')),
+        webhooks: async (_parent: unknown, args: WebhookListArgs, context: GraphQLContext) => {
+          const limit = normalizeLimit(args.limit);
+          const offset = normalizeOffset(args.offset);
+          const rows = await requireWebhooks(context).list(limit + 1, offset);
+
+          return pageResponse(rows, limit, offset);
+        },
+        webhookDeliveries: async (
+          _parent: unknown,
+          args: WebhookDeliveryListArgs,
+          context: GraphQLContext,
+        ) => {
+          const limit = normalizeLimit(args.limit);
+          const offset = normalizeOffset(args.offset);
+          const id = validateNonBlankString(args.id, 'id');
+          const webhooks = requireWebhooks(context);
+          const subscription = await webhooks.get(id);
+
+          if (subscription === undefined) {
+            throw new GraphQLError('Webhook subscription was not found', {
+              extensions: { code: 'WEBHOOK_NOT_FOUND' },
+            });
+          }
+
+          const rows = await webhooks.listDeliveries(id, limit + 1, offset);
+
+          return pageResponse(rows, limit, offset);
+        },
+        webhookDeliveryAttempts: async (
+          _parent: unknown,
+          args: WebhookDeliveryAttemptListArgs,
+          context: GraphQLContext,
+        ) => {
+          const limit = normalizeLimit(args.limit);
+          const offset = normalizeOffset(args.offset);
+          const subscriptionId = validateNonBlankString(args.subscriptionId, 'subscriptionId');
+          const deliveryId = validateNonBlankString(args.deliveryId, 'deliveryId');
+          const webhooks = requireWebhooks(context);
+          const subscription = await webhooks.get(subscriptionId);
+
+          if (subscription === undefined) {
+            throw new GraphQLError('Webhook subscription was not found', {
+              extensions: { code: 'WEBHOOK_NOT_FOUND' },
+            });
+          }
+
+          const rows = await webhooks.listAttempts(subscriptionId, deliveryId, limit + 1, offset);
 
           return pageResponse(rows, limit, offset);
         },
@@ -422,6 +611,61 @@ export function createGraphQLHandler(application: RelayApplication) {
           _args: Record<string, never>,
           context: GraphQLContext,
         ) => context.application.jobs.syncVerifiedBoards(context.signal),
+        createWebhook: async (
+          _parent: unknown,
+          args: CreateWebhookArgs,
+          context: GraphQLContext,
+        ) => {
+          const input = validateWebhookInput({
+            url: validateHttpUrl(args.input.url),
+            ...(isNullish(args.input.description) ? {} : { description: args.input.description }),
+            eventTypes: args.input.eventTypes,
+            ...(isNullish(args.input.enabled) ? {} : { enabled: args.input.enabled }),
+          });
+          const created = await requireWebhooks(context).create(input);
+          const { secret, ...subscription } = created;
+
+          return { secret, subscription };
+        },
+        updateWebhook: async (
+          _parent: unknown,
+          args: UpdateWebhookArgs,
+          context: GraphQLContext,
+        ) => {
+          const input = validateWebhookUpdate({
+            ...(isNullish(args.input.url) ? {} : { url: validateHttpUrl(args.input.url) }),
+            ...(args.input.description === undefined
+              ? {}
+              : { description: args.input.description }),
+            ...(isNullish(args.input.eventTypes) ? {} : { eventTypes: args.input.eventTypes }),
+            ...(isNullish(args.input.enabled) ? {} : { enabled: args.input.enabled }),
+          });
+          const updated = await requireWebhooks(context).update(
+            validateNonBlankString(args.id, 'id'),
+            input,
+          );
+
+          if (updated === undefined) {
+            throw new GraphQLError('Webhook subscription was not found', {
+              extensions: { code: 'WEBHOOK_NOT_FOUND' },
+            });
+          }
+
+          return updated;
+        },
+        revokeWebhook: async (_parent: unknown, args: WebhookArgs, context: GraphQLContext) => {
+          const revoked = await requireWebhooks(context).revoke(
+            validateNonBlankString(args.id, 'id'),
+          );
+
+          if (!revoked) {
+            throw new GraphQLError('Webhook subscription was not found', {
+              extensions: { code: 'WEBHOOK_NOT_FOUND' },
+            });
+          }
+
+          return true;
+        },
       },
     },
   });
@@ -436,6 +680,40 @@ export function createGraphQLHandler(application: RelayApplication) {
       requestId: req.id,
     }),
   });
+}
+
+function validateWebhookInput(input: unknown) {
+  const result = WebhookSubscriptionInputSchema.safeParse(input);
+
+  if (!result.success) {
+    throw new GraphQLError('Webhook subscription input is invalid', {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+
+  return result.data;
+}
+
+function validateWebhookUpdate(input: unknown) {
+  const result = WebhookSubscriptionUpdateSchema.safeParse(input);
+
+  if (!result.success) {
+    throw new GraphQLError('Webhook subscription update is invalid', {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+
+  return result.data;
+}
+
+function requireWebhooks(context: GraphQLContext) {
+  if (context.application.webhooks === undefined) {
+    throw new GraphQLError('Webhook management is not configured', {
+      extensions: { code: 'WEBHOOKS_UNAVAILABLE' },
+    });
+  }
+
+  return context.application.webhooks;
 }
 
 function isNullish(value: unknown): value is null | undefined {

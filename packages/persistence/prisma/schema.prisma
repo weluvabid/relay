@@ -167,6 +167,7 @@ model Job {
   publishedAt     DateTime?       @db.Timestamptz(3) @map("published_at")
   updatedAt       DateTime?       @db.Timestamptz(3) @map("provider_updated_at")
   applicationUrl  String          @map("application_url")
+  revision        Int             @default(1)
   createdAt       DateTime        @default(now()) @db.Timestamptz(3) @map("created_at")
   persistedAt     DateTime        @updatedAt @db.Timestamptz(3) @map("persisted_at")
   board           Board           @relation(fields: [provider, boardId], references: [provider, boardId], onDelete: Restrict)
@@ -200,4 +201,81 @@ model SyncPage {
 
   @@id([runId, cursorKey])
   @@map("sync_pages")
+}
+
+model OutboxEvent {
+  id           String            @id
+  eventType    String            @map("event_type")
+  version      Int               @default(1)
+  aggregateType String           @map("aggregate_type")
+  aggregateId  String            @map("aggregate_id")
+  dedupeKey    String            @unique @map("dedupe_key")
+  payload      Json
+  occurredAt   DateTime          @db.Timestamptz(3) @map("occurred_at")
+  createdAt    DateTime          @default(now()) @db.Timestamptz(3) @map("created_at")
+  dispatchedAt DateTime?         @db.Timestamptz(3) @map("dispatched_at")
+  leaseOwner   String?           @map("lease_owner")
+  leaseUntil   DateTime?         @db.Timestamptz(3) @map("lease_until")
+  attempts     Int               @default(0)
+  lastError    String?           @map("last_error")
+  deliveries   WebhookDelivery[]
+
+  @@index([dispatchedAt, leaseUntil, createdAt])
+  @@map("outbox_events")
+}
+
+model WebhookSubscription {
+  id          String            @id
+  url         String
+  description String?
+  secret      String
+  eventTypes  String[]          @map("event_types")
+  enabled             Boolean             @default(true)
+  consecutiveFailures Int                 @default(0) @map("consecutive_failures")
+  lastFailureAt       DateTime?           @db.Timestamptz(3) @map("last_failure_at")
+  disabledReason      String?             @map("disabled_reason")
+  createdAt   DateTime          @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt   DateTime          @updatedAt @db.Timestamptz(3) @map("updated_at")
+  deliveries  WebhookDelivery[]
+
+  @@index([enabled, createdAt])
+  @@map("webhook_subscriptions")
+}
+
+model WebhookDelivery {
+  id             String             @id
+  eventId        String             @map("event_id")
+  subscriptionId String             @map("subscription_id")
+  status         String             @default("pending")
+  attempts       Int                @default(0)
+  nextAttemptAt  DateTime?          @db.Timestamptz(3) @map("next_attempt_at")
+  leaseOwner     String?            @map("lease_owner")
+  leaseUntil     DateTime?          @db.Timestamptz(3) @map("lease_until")
+  deliveredAt    DateTime?          @db.Timestamptz(3) @map("delivered_at")
+  lastError      String?            @map("last_error")
+  createdAt      DateTime           @default(now()) @db.Timestamptz(3) @map("created_at")
+  event          OutboxEvent        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  subscription   WebhookSubscription  @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  attemptHistory WebhookDeliveryAttempt[]
+
+  @@unique([eventId, subscriptionId])
+  @@index([status, nextAttemptAt, leaseUntil, createdAt])
+  @@index([subscriptionId, createdAt(sort: Desc)])
+  @@map("webhook_deliveries")
+}
+
+model WebhookDeliveryAttempt {
+  id            String          @id
+  deliveryId    String          @map("delivery_id")
+  attemptNumber Int             @map("attempt_number")
+  status        String          @default("pending")
+  startedAt     DateTime        @default(now()) @db.Timestamptz(3) @map("started_at")
+  completedAt   DateTime?       @db.Timestamptz(3) @map("completed_at")
+  httpStatus    Int?            @map("http_status")
+  error         String?
+  delivery      WebhookDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+
+  @@unique([deliveryId, attemptNumber])
+  @@index([deliveryId, attemptNumber(sort: Desc)])
+  @@map("webhook_delivery_attempts")
 }

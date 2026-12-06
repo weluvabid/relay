@@ -27,7 +27,9 @@
     "db:studio": "prisma studio",
     "postinstall": "prisma generate",
     "dev:api": "node --watch --env-file-if-exists=.env apps/api/src/main.ts",
-    "start:api": "node --env-file-if-exists=.env apps/api/src/main.ts"
+    "start:api": "node --env-file-if-exists=.env apps/api/src/main.ts",
+    "dev:worker": "node --watch --env-file-if-exists=.env apps/worker/src/main.ts",
+    "start:worker": "node --env-file-if-exists=.env apps/worker/src/main.ts"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

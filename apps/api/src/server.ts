@@ -6,6 +6,7 @@ import type { RelayApplication } from '@relay/application';
 import { toApiError } from './errors.ts';
 import { createGraphQLHandler } from './graphql.ts';
 import { registerApiRoutes } from './routes.ts';
+import { registerWebhookRoutes } from './webhook-routes.ts';
 
 export function createApiServer(application: RelayApplication, options: FastifyServerOptions = {}) {
   const server = Fastify({
@@ -44,6 +45,7 @@ export function createApiServer(application: RelayApplication, options: FastifyS
   );
 
   registerApiRoutes(server, application);
+  registerWebhookRoutes(server, application);
 
   const yoga = createGraphQLHandler(application);
 

@@ -7,7 +7,8 @@
     "@relay/adapter-sdk": "workspace:*",
     "@relay/discovery": "workspace:*",
     "@relay/domain": "workspace:*",
-    "@relay/ingestion": "workspace:*"
+    "@relay/ingestion": "workspace:*",
+    "@relay/events": "workspace:*"
   },
   "exports": {
     ".": "./src/index.ts"

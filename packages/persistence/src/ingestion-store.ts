@@ -122,7 +122,58 @@ export class PostgresIngestionStore implements IngestionStore {
         }
 
         for (const job of parsedJobs) {
-          await upsertJob(tx, job);
+          const aggregateId = [job.source.provider, job.source.boardId, job.source.externalId].join(
+            ':',
+          );
+          const where = {
+            provider_boardId_externalId: {
+              provider: job.source.provider,
+              boardId: job.source.boardId,
+              externalId: job.source.externalId,
+            },
+          };
+
+          // Serialize changes to one canonical job across concurrent board syncs.
+          await tx.$queryRaw(
+            Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${aggregateId}, 0))`,
+          );
+
+          const existing = await tx.job.findUnique({ where });
+          const changed =
+            existing === null || JSON.stringify(toJobDraft(existing)) !== JSON.stringify(job);
+          const eventType = existing === null ? 'job.created' : changed ? 'job.updated' : undefined;
+          const revision = existing === null ? 1 : existing.revision + (changed ? 1 : 0);
+
+          if (changed) {
+            await upsertJob(tx, job, revision);
+          }
+
+          if (eventType !== undefined) {
+            const eventId = randomUUID();
+            const event = {
+              id: eventId,
+              type: eventType,
+              version: 1,
+              aggregateVersion: revision,
+              occurredAt: input.committedAt,
+              correlationId: runId,
+              aggregate: { type: 'job', id: aggregateId },
+              data: { job },
+            };
+
+            await tx.outboxEvent.create({
+              data: {
+                id: eventId,
+                eventType,
+                version: 1,
+                aggregateType: 'job',
+                aggregateId,
+                dedupeKey: `job:${aggregateId}:revision:${revision}`,
+                payload: event as Prisma.InputJsonValue,
+                occurredAt: new Date(input.committedAt),
+              },
+            });
+          }
         }
 
         const observed =
@@ -214,8 +265,38 @@ export class PostgresIngestionStore implements IngestionStore {
           failureRetryable: failure?.retryable ?? null,
         },
       });
+      const syncRun = toSyncRun(updated);
+      const eventId = randomUUID();
+      const eventType =
+        input.status === 'succeeded'
+          ? 'sync.completed'
+          : input.status === 'cancelled'
+            ? 'sync.cancelled'
+            : 'sync.failed';
+      const event = {
+        id: eventId,
+        type: eventType,
+        version: 1,
+        occurredAt: input.completedAt,
+        correlationId: runId,
+        aggregate: { type: 'sync_run', id: runId },
+        data: { run: syncRun },
+      };
 
-      return toSyncRun(updated);
+      await tx.outboxEvent.create({
+        data: {
+          id: eventId,
+          eventType,
+          version: 1,
+          aggregateType: 'sync_run',
+          aggregateId: runId,
+          dedupeKey: `sync:${runId}:${eventType}`,
+          payload: event as Prisma.InputJsonValue,
+          occurredAt: new Date(input.completedAt),
+        },
+      });
+
+      return syncRun;
     });
   }
 
@@ -255,7 +336,11 @@ export class PostgresIngestionStore implements IngestionStore {
   }
 }
 
-async function upsertJob(tx: Prisma.TransactionClient, job: JobDraft): Promise<void> {
+async function upsertJob(
+  tx: Prisma.TransactionClient,
+  job: JobDraft,
+  revision: number,
+): Promise<void> {
   const where = {
     provider_boardId_externalId: {
       provider: job.source.provider,
@@ -276,6 +361,7 @@ async function upsertJob(tx: Prisma.TransactionClient, job: JobDraft): Promise<v
     publishedAt: job.publishedAt === undefined ? null : new Date(job.publishedAt),
     updatedAt: job.updatedAt === undefined ? null : new Date(job.updatedAt),
     applicationUrl: job.applicationUrl,
+    revision,
   };
 
   await tx.job.upsert({

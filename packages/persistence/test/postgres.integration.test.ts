@@ -4,7 +4,12 @@ import test from 'node:test';
 
 import type { ATSProvider, JobDraft } from '@relay/domain';
 
-import { PostgresBoardRegistry, PostgresIngestionStore, createPrismaClient } from '../src/index.ts';
+import {
+  PostgresBoardRegistry,
+  PostgresIngestionStore,
+  PostgresWebhookStore,
+  createPrismaClient,
+} from '../src/index.ts';
 
 const databaseUrl = process.env.RELAY_TEST_DATABASE_URL;
 
@@ -18,6 +23,7 @@ await test(
     const provider: ATSProvider = 'lever';
     const boardId = `relay-test-${randomUUID()}`;
     const timestamp = new Date().toISOString();
+    let webhookSubscriptionId: string | undefined;
 
     const makeJob = (externalId: string): JobDraft => {
       const url = `https://${boardId}.example/jobs/${externalId}`;
@@ -46,6 +52,12 @@ await test(
         status: 'verified',
         checkedAt: timestamp,
       });
+      const boardEvents = await prisma.outboxEvent.findMany({
+        where: { aggregateId: `${provider}:${boardId}` },
+      });
+
+      assert.equal(boardEvents.length, 1);
+      assert.equal(boardEvents[0]?.eventType, 'board.verified');
 
       const run = await store.createRun({ provider, boardId, startedAt: timestamp });
       const firstJob = makeJob('one');
@@ -82,6 +94,19 @@ await test(
 
       assert.equal(succeeded.status, 'succeeded');
       assert.equal((await store.listJobs({ provider, boardId })).length, 2);
+      const completedEvents = await prisma.outboxEvent.findMany({
+        where: {
+          aggregateId: {
+            in: [`${provider}:${boardId}:one`, `${provider}:${boardId}:two`, run.id],
+          },
+        },
+      });
+
+      assert.deepEqual(completedEvents.map(({ eventType }) => eventType).sort(), [
+        'job.created',
+        'job.created',
+        'sync.completed',
+      ]);
 
       const failedRun = await store.createRun({ provider, boardId, startedAt: timestamp });
 
@@ -97,8 +122,179 @@ await test(
       });
 
       assert.equal((await store.listJobs({ provider, boardId })).length, 3);
+      const jobEvents = await prisma.outboxEvent.findMany({
+        where: { aggregateId: { contains: boardId } },
+      });
+      const failedEvents = await prisma.outboxEvent.findMany({
+        where: { aggregateId: failedRun.id },
+      });
+
+      assert.equal(jobEvents.filter(({ eventType }) => eventType === 'job.created').length, 3);
+      assert.equal(failedEvents.length, 1);
+      assert.equal(failedEvents[0]?.eventType, 'sync.failed');
+
+      const updateRun = await store.createRun({ provider, boardId, startedAt: timestamp });
+
+      await store.commitPage(updateRun.id, {
+        jobs: [{ ...firstJob, title: 'Updated Senior Engineer' }],
+        committedAt: timestamp,
+      });
+      await store.finishRun(updateRun.id, { status: 'succeeded', completedAt: timestamp });
+      const updatedJob = await prisma.job.findUnique({
+        where: {
+          provider_boardId_externalId: { provider, boardId, externalId: 'one' },
+        },
+      });
+
+      assert.equal(updatedJob?.revision, 2);
+      const updateEvents = await prisma.outboxEvent.findMany({
+        where: { aggregateId: `${provider}:${boardId}:one` },
+      });
+
+      assert.deepEqual(updateEvents.map(({ eventType }) => eventType).sort(), [
+        'job.created',
+        'job.updated',
+      ]);
+
+      const webhookStore = new PostgresWebhookStore(prisma);
+      const subscription = await webhookStore.create({
+        url: 'https://receiver.example/relay',
+        eventTypes: ['job.created'],
+        enabled: true,
+        secret: 'integration-test-secret',
+      });
+
+      webhookSubscriptionId = subscription.id;
+      const dispatched = await webhookStore.dispatchOutbox('integration-worker', 100, 30_000);
+
+      assert.equal(dispatched, 8);
+
+      const claimed = await webhookStore.claimDeliveries('integration-worker', 2, 30_000);
+
+      assert.equal(claimed.length, 2);
+      const delivered = claimed[0];
+      const retried = claimed[1];
+
+      assert.ok(delivered);
+      assert.ok(retried);
+      await webhookStore.markDelivered(
+        delivered.id,
+        'integration-worker',
+        delivered.attempts,
+        timestamp,
+        204,
+      );
+      await webhookStore.scheduleRetry(
+        retried.id,
+        'integration-worker',
+        retried.attempts,
+        new Date(Date.now() + 60 * 60 * 1_000).toISOString(),
+        'Receiver unavailable',
+        false,
+        503,
+      );
+
+      const crashedAttempt = (await webhookStore.claimDeliveries('crashed-worker', 1, 30_000))[0];
+
+      assert.ok(crashedAttempt);
+      await prisma.webhookDelivery.update({
+        where: { id: crashedAttempt.id },
+        data: { leaseUntil: new Date(0) },
+      });
+      const recoveredAttempt = (
+        await webhookStore.claimDeliveries('recovery-worker', 1, 30_000)
+      )[0];
+
+      assert.ok(recoveredAttempt);
+      assert.equal(recoveredAttempt.id, crashedAttempt.id);
+      assert.equal(recoveredAttempt.attempts, 2);
+      await webhookStore.scheduleRetry(
+        recoveredAttempt.id,
+        'recovery-worker',
+        recoveredAttempt.attempts,
+        timestamp,
+        'Recovery test terminal failure',
+        true,
+      );
+
+      for (let attemptNumber = 2; attemptNumber <= 7; attemptNumber += 1) {
+        await prisma.webhookDelivery.update({
+          where: { id: retried.id },
+          data: { nextAttemptAt: new Date(0) },
+        });
+        const nextAttempt = (
+          await webhookStore.claimDeliveries(`retry-worker-${attemptNumber}`, 1, 30_000)
+        )[0];
+
+        assert.ok(nextAttempt);
+        assert.equal(nextAttempt.id, retried.id);
+        assert.equal(nextAttempt.attempts, attemptNumber);
+        await webhookStore.scheduleRetry(
+          nextAttempt.id,
+          `retry-worker-${attemptNumber}`,
+          nextAttempt.attempts,
+          timestamp,
+          'Receiver unavailable',
+          false,
+          503,
+        );
+      }
+
+      const disabledSubscription = await webhookStore.get(subscription.id);
+
+      assert.equal(disabledSubscription?.enabled, false);
+      assert.equal(disabledSubscription?.consecutiveFailures, 8);
+      assert.equal(disabledSubscription?.disabledReason, 'failure_threshold');
+      const deliveries = await webhookStore.listDeliveries(subscription.id, 10, 0);
+
+      assert.equal(deliveries.length, 3);
+      assert.equal(deliveries.filter(({ status }) => status === 'delivered').length, 1);
+      assert.equal(deliveries.filter(({ status }) => status === 'dead').length, 2);
+      const deliveredAttempts = await webhookStore.listAttempts(
+        subscription.id,
+        delivered.id,
+        10,
+        0,
+      );
+      const retriedAttempts = await webhookStore.listAttempts(subscription.id, retried.id, 10, 0);
+
+      assert.equal(deliveredAttempts[0]?.status, 'succeeded');
+      assert.equal(deliveredAttempts[0]?.httpStatus, 204);
+      assert.equal(retriedAttempts.length, 7);
+      assert.equal(retriedAttempts[0]?.status, 'retry');
+      assert.equal(retriedAttempts[0]?.httpStatus, 503);
+      assert.equal(
+        retriedAttempts.find(({ attemptNumber }) => attemptNumber === 1)?.httpStatus,
+        503,
+      );
+      const recoveredAttempts = await webhookStore.listAttempts(
+        subscription.id,
+        crashedAttempt.id,
+        10,
+        0,
+      );
+
+      assert.deepEqual(recoveredAttempts.map(({ status }) => status).sort(), ['abandoned', 'dead']);
+      await prisma.webhookSubscription.delete({ where: { id: subscription.id } });
     } finally {
       try {
+        if (webhookSubscriptionId !== undefined) {
+          await prisma.webhookSubscription.deleteMany({ where: { id: webhookSubscriptionId } });
+        }
+
+        const syncRunIds = await prisma.syncRun.findMany({
+          where: { provider, boardId },
+          select: { id: true },
+        });
+
+        await prisma.outboxEvent.deleteMany({
+          where: {
+            OR: [
+              { aggregateId: { contains: boardId } },
+              { aggregateId: { in: syncRunIds.map(({ id }) => id) } },
+            ],
+          },
+        });
         await prisma.syncRun.deleteMany({ where: { provider, boardId } });
         await prisma.job.deleteMany({ where: { provider, boardId } });
         await prisma.board.deleteMany({ where: { provider, boardId } });

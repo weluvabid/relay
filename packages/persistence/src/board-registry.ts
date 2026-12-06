@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { BoardVerificationSchema } from '@relay/adapter-sdk';
 import type { BoardVerification, BoardVerificationStatus } from '@relay/adapter-sdk';
 import {
@@ -146,7 +148,41 @@ export class PostgresBoardRegistry implements BoardRegistry {
           throw new Error(`Board disappeared during verification: ${provider}:${boardId}`);
         }
 
-        return toBoardRecord(updated);
+        const record = toBoardRecord(updated);
+        const eventType =
+          existing.status !== 'verified' && record.status === 'verified'
+            ? 'board.verified'
+            : existing.status !== 'inactive' && record.status === 'inactive'
+              ? 'board.deactivated'
+              : undefined;
+
+        if (eventType !== undefined) {
+          const eventId = randomUUID();
+          const aggregateId = `${provider}:${boardId}`;
+          const event = {
+            id: eventId,
+            type: eventType,
+            version: 1,
+            occurredAt: parsedVerification.checkedAt,
+            aggregate: { type: 'board', id: aggregateId },
+            data: { board: record },
+          };
+
+          await tx.outboxEvent.create({
+            data: {
+              id: eventId,
+              eventType,
+              version: 1,
+              aggregateType: 'board',
+              aggregateId,
+              dedupeKey: `board:${aggregateId}:${eventType}:${parsedVerification.checkedAt}`,
+              payload: event as Prisma.InputJsonValue,
+              occurredAt: new Date(parsedVerification.checkedAt),
+            },
+          });
+        }
+
+        return record;
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );

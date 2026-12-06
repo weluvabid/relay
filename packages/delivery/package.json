@@ -1,0 +1,12 @@
+{
+  "name": "@relay/delivery",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@relay/events": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

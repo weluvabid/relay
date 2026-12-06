@@ -419,6 +419,9 @@ importers:
       '@relay/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@relay/events':
+        specifier: workspace:*
+        version: link:../../packages/events
       '@relay/ingestion':
         specifier: workspace:*
         version: link:../../packages/ingestion
@@ -434,6 +437,18 @@ importers:
       graphql-yoga:
         specifier: 6.1.1
         version: 6.1.1(graphql@17.1.0)(pino@10.4.0)
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  apps/worker:
+    dependencies:
+      '@relay/delivery':
+        specifier: workspace:*
+        version: link:../../packages/delivery
+      '@relay/persistence':
+        specifier: workspace:*
+        version: link:../../packages/persistence
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -473,9 +488,18 @@ importers:
       '@relay/domain':
         specifier: workspace:*
         version: link:../domain
+      '@relay/events':
+        specifier: workspace:*
+        version: link:../events
       '@relay/ingestion':
         specifier: workspace:*
         version: link:../ingestion
+
+  packages/delivery:
+    dependencies:
+      '@relay/events':
+        specifier: workspace:*
+        version: link:../events
 
   packages/discovery:
     dependencies:
@@ -491,6 +515,21 @@ importers:
 
   packages/domain:
     dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  packages/events:
+    dependencies:
+      '@relay/discovery':
+        specifier: workspace:*
+        version: link:../discovery
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@relay/ingestion':
+        specifier: workspace:*
+        version: link:../ingestion
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -530,6 +569,9 @@ importers:
       '@relay/domain':
         specifier: workspace:*
         version: link:../domain
+      '@relay/events':
+        specifier: workspace:*
+        version: link:../events
       '@relay/ingestion':
         specifier: workspace:*
         version: link:../ingestion

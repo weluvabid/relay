@@ -1,0 +1,15 @@
+{
+  "name": "@relay/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=.env src/main.ts",
+    "start": "node --env-file-if-exists=.env src/main.ts"
+  },
+  "dependencies": {
+    "@relay/delivery": "workspace:*",
+    "@relay/persistence": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

@@ -13,6 +13,7 @@ import { RelayApplication } from '@relay/application';
 import {
   PostgresBoardRegistry,
   PostgresIngestionStore,
+  PostgresWebhookStore,
   createPrismaClient,
 } from '@relay/persistence';
 
@@ -31,6 +32,7 @@ async function main(): Promise<void> {
 
   const boardRegistry = new PostgresBoardRegistry(prisma);
   const ingestionStore = new PostgresIngestionStore(prisma);
+  const webhookStore = new PostgresWebhookStore(prisma);
   const application = new RelayApplication({
     adapters: [
       createAshbyAdapter(),
@@ -45,6 +47,7 @@ async function main(): Promise<void> {
     ],
     boardRegistry,
     ingestionStore,
+    webhookStore,
   });
   const server = createApiServer(application);
 
