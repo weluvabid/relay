@@ -1,0 +1,301 @@
+import * as z from 'zod';
+
+import { AdapterError, BoardConfigSchema, BoardInputSchema } from '@relay/adapter-sdk';
+import type {
+  ATSAdapter,
+  AdapterCapabilities,
+  AdapterExecutionContext,
+  AdapterPage,
+  BoardConfig,
+  BoardInput,
+  BoardVerification,
+} from '@relay/adapter-sdk';
+import type { HttpClient } from '@relay/transport';
+import type { JobDraft, JobLocation } from '@relay/domain';
+import {
+  createJobDraft,
+  createLocation,
+  dateToIso,
+  getHttpClient,
+  mapWithConcurrency,
+  normalizeEmploymentType,
+  normalizeWorkplaceType,
+  optionalString,
+  requestJson,
+  verifyUsingFirstPage,
+} from '@relay/adapter-utils';
+import type { AdapterDependencies } from '@relay/adapter-utils';
+
+const SmartRecruitersLocationSchema = z
+  .object({
+    fullLocation: z.string().nullish(),
+    country: z.string().nullish(),
+    region: z.string().nullish(),
+    city: z.string().nullish(),
+    remote: z.boolean().optional(),
+  })
+  .nullish();
+
+const SmartRecruitersEmploymentSchema = z
+  .object({ label: z.string().nullish() })
+  .nullish();
+
+const SmartRecruitersSectionSchema = z
+  .object({
+    title: z.string().nullish(),
+    text: z.string().nullish(),
+  })
+  .nullish();
+
+const SmartRecruitersPostingSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  releasedDate: z.string().nullish(),
+  location: SmartRecruitersLocationSchema,
+  department: SmartRecruitersEmploymentSchema,
+  typeOfEmployment: SmartRecruitersEmploymentSchema,
+});
+
+const SmartRecruitersDetailSchema = z.object({
+  id: z.string(),
+  name: z.string().nullish(),
+  releasedDate: z.string().nullish(),
+  postingUrl: z.string().nullish(),
+  applyUrl: z.string().nullish(),
+  location: SmartRecruitersLocationSchema,
+  department: SmartRecruitersEmploymentSchema,
+  typeOfEmployment: SmartRecruitersEmploymentSchema,
+  jobAd: z
+    .object({
+      sections: z
+        .object({
+          jobDescription: SmartRecruitersSectionSchema,
+          qualifications: SmartRecruitersSectionSchema,
+          additionalInformation: SmartRecruitersSectionSchema,
+        })
+        .nullish(),
+    })
+    .nullish(),
+});
+
+const SmartRecruitersResponseSchema = z.object({
+  limit: z.number().int().nonnegative().optional(),
+  offset: z.number().int().nonnegative().optional(),
+  totalFound: z.number().int().nonnegative(),
+  content: z.array(SmartRecruitersPostingSchema),
+});
+
+type SmartRecruitersPosting = z.infer<typeof SmartRecruitersPostingSchema>;
+type SmartRecruitersDetail = z.infer<typeof SmartRecruitersDetailSchema>;
+
+export type SmartRecruitersAdapterOptions = AdapterDependencies;
+
+const DETAIL_CONCURRENCY = 4;
+
+export class SmartRecruitersAdapter implements ATSAdapter {
+  readonly provider = 'smartrecruiters' as const;
+  readonly capabilities: AdapterCapabilities = {
+    access: 'public',
+    pagination: 'offset',
+    supportsBoardVerification: true,
+  };
+
+  private readonly httpClient: HttpClient;
+
+  constructor(options: SmartRecruitersAdapterOptions = {}) {
+    this.httpClient = getHttpClient(options);
+  }
+
+  async verifyBoard(
+    board: BoardInput,
+    context: AdapterExecutionContext,
+  ): Promise<BoardVerification> {
+    const parsedBoard = BoardInputSchema.parse(board);
+
+    return verifyUsingFirstPage(this.provider, parsedBoard, async () => {
+      const page = await this.fetchJobs(
+        { ...parsedBoard, provider: this.provider },
+        undefined,
+        context,
+      );
+
+      return page.jobs;
+    });
+  }
+
+  async fetchJobs(
+    board: BoardConfig,
+    cursor: string | undefined,
+    context: AdapterExecutionContext,
+  ): Promise<AdapterPage> {
+    const parsedBoard = BoardConfigSchema.parse(board);
+
+    if (parsedBoard.provider !== this.provider) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'UNSUPPORTED_OPERATION',
+        'Provider mismatch',
+      );
+    }
+
+    const offset = parseOffset(cursor);
+    const url = new URL(
+      `https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(parsedBoard.boardId)}/postings`,
+    );
+    url.searchParams.set('limit', '100');
+    url.searchParams.set('offset', String(offset));
+
+    const response = await requestJson<z.infer<typeof SmartRecruitersResponseSchema>>(
+      this.provider,
+      'fetch-jobs',
+      this.httpClient,
+      { url },
+      SmartRecruitersResponseSchema,
+      context,
+    );
+
+    const detailAbortController = new AbortController();
+    const detailContext: AdapterExecutionContext = {
+      ...context,
+      signal: AbortSignal.any([context.signal, detailAbortController.signal]),
+    };
+
+    let jobs: JobDraft[];
+
+    try {
+      jobs = await mapWithConcurrency(
+        response.content,
+        DETAIL_CONCURRENCY,
+        async (posting) => {
+          const detail = await this.fetchPostingDetail(
+            parsedBoard,
+            posting,
+            detailContext,
+          );
+
+          return this.normalizeJob(parsedBoard, posting, detail);
+        },
+      );
+    } catch (error) {
+      detailAbortController.abort();
+      throw error;
+    }
+
+    const nextOffset = offset + response.content.length;
+
+    return {
+      jobs,
+      ...(nextOffset < response.totalFound && response.content.length > 0
+        ? { nextCursor: String(nextOffset) }
+        : {}),
+    };
+  }
+
+  private async fetchPostingDetail(
+    board: BoardConfig,
+    posting: SmartRecruitersPosting,
+    context: AdapterExecutionContext,
+  ): Promise<SmartRecruitersDetail> {
+    const url = new URL(
+      `/v1/companies/${encodeURIComponent(board.boardId)}/postings/${encodeURIComponent(posting.id)}`,
+      'https://api.smartrecruiters.com',
+    );
+
+    return requestJson<z.infer<typeof SmartRecruitersDetailSchema>>(
+      this.provider,
+      'fetch-jobs',
+      this.httpClient,
+      { url },
+      SmartRecruitersDetailSchema,
+      context,
+    );
+  }
+
+  private normalizeJob(
+    board: BoardConfig,
+    posting: SmartRecruitersPosting,
+    detail: SmartRecruitersDetail,
+  ): JobDraft {
+    const canonicalUrl =
+      optionalString(detail.postingUrl) ?? this.createPublicJobUrl(board, posting.id);
+    const applicationUrl = optionalString(detail.applyUrl) ?? canonicalUrl;
+    const sourceLocation = detail.location ?? posting.location;
+    const workplaceType = normalizeWorkplaceType(undefined, {
+      remote: sourceLocation?.remote,
+    });
+    const location = createLocation(
+      sourceLocation?.fullLocation,
+      workplaceType,
+      {
+        city: sourceLocation?.city,
+        region: sourceLocation?.region,
+        countryCode: sourceLocation?.country,
+      },
+    );
+    const locations: JobLocation[] = [];
+
+    if (location !== undefined) {
+      locations.push(location);
+    }
+
+    const sections = detail.jobAd?.sections;
+    const description = optionalString(
+      [
+        sections?.jobDescription?.text,
+        sections?.qualifications?.text,
+        sections?.additionalInformation?.text,
+      ]
+        .filter((section) => section !== null && section !== undefined)
+        .join('\n\n'),
+    );
+
+    return createJobDraft(this.provider, board.boardId, {
+      externalId: posting.id,
+      canonicalUrl,
+      applicationUrl,
+      title: optionalString(detail.name) ?? posting.name,
+      description,
+      department: optionalString(
+        detail.department?.label ?? posting.department?.label,
+      ),
+      employmentType: normalizeEmploymentType(
+        detail.typeOfEmployment?.label ?? posting.typeOfEmployment?.label,
+      ),
+      locations,
+      publishedAt: dateToIso(detail.releasedDate ?? posting.releasedDate),
+    });
+  }
+
+  private createPublicJobUrl(board: BoardConfig, postingId: string): string {
+    return new URL(
+      `/${encodeURIComponent(board.boardId)}/${encodeURIComponent(postingId)}`,
+      'https://jobs.smartrecruiters.com',
+    ).toString();
+  }
+}
+
+function parseOffset(cursor: string | undefined): number {
+  if (cursor === undefined) {
+    return 0;
+  }
+
+  const offset = Number(cursor);
+
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new AdapterError(
+      'smartrecruiters',
+      'fetch-jobs',
+      'INVALID_RESPONSE',
+      'SmartRecruiters cursor is invalid',
+    );
+  }
+
+  return offset;
+}
+
+export function createSmartRecruitersAdapter(
+  options: SmartRecruitersAdapterOptions = {},
+): SmartRecruitersAdapter {
+  return new SmartRecruitersAdapter(options);
+}

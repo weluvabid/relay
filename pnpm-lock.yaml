@@ -210,11 +210,188 @@ importers:
         specifier: 8.74.0
         version: 8.74.0(eslint@9.39.5(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)
 
+  adapters/ashby:
+    dependencies:
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../packages/adapter-sdk
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../../packages/adapter-utils
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@relay/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  adapters/greenhouse:
+    dependencies:
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../packages/adapter-sdk
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../../packages/adapter-utils
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@relay/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  adapters/lever:
+    dependencies:
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../packages/adapter-sdk
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../../packages/adapter-utils
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@relay/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  adapters/pinpoint:
+    dependencies:
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../packages/adapter-sdk
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../../packages/adapter-utils
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@relay/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  adapters/recruitee:
+    dependencies:
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../packages/adapter-sdk
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../../packages/adapter-utils
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@relay/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  adapters/smartrecruiters:
+    dependencies:
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../packages/adapter-sdk
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../../packages/adapter-utils
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@relay/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  adapters/teamtailor:
+    dependencies:
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../packages/adapter-sdk
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../../packages/adapter-utils
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@relay/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  adapters/workable:
+    dependencies:
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../packages/adapter-sdk
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../../packages/adapter-utils
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@relay/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  adapters/workday:
+    dependencies:
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../../packages/adapter-sdk
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../../packages/adapter-utils
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@relay/transport':
+        specifier: workspace:*
+        version: link:../../packages/transport
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   packages/adapter-sdk:
     dependencies:
       '@relay/domain':
         specifier: workspace:*
         version: link:../domain
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
+  packages/adapter-utils:
+    dependencies:
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../adapter-sdk
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@relay/transport':
+        specifier: workspace:*
+        version: link:../transport
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -1207,4 +1384,5 @@ snapshots:
   word-wrap@1.2.5: {}
 
   yocto-queue@0.1.0: {}
+
   zod@4.6.7: {}

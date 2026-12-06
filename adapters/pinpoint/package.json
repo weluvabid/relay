@@ -1,0 +1,16 @@
+{
+  "name": "@relay/adapter-pinpoint",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@relay/adapter-sdk": "workspace:*",
+    "@relay/adapter-utils": "workspace:*",
+    "@relay/domain": "workspace:*",
+    "@relay/transport": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

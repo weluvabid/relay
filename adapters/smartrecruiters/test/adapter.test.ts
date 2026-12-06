@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { HttpClient } from '@relay/transport';
+
+import { SmartRecruitersAdapter } from '../src/index.ts';
+
+const context = { signal: new AbortController().signal };
+
+await test('SmartRecruiters enriches public postings with details', async () => {
+  let listUrl = '';
+  let detailUrl = '';
+
+  const adapter = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input) => {
+        const requestedUrl = new URL(String(input));
+
+        if (requestedUrl.pathname.endsWith('/postings/74983486')) {
+          detailUrl = requestedUrl.toString();
+
+          return new Response(
+            JSON.stringify({
+              id: '74983486',
+              name: 'Platform Engineer',
+              releasedDate: '2026-11-19T15:28:46.493Z',
+              postingUrl:
+                'https://jobs.smartrecruiters.com/acme/74983486-platform-engineer',
+              applyUrl:
+                'https://jobs.smartrecruiters.com/acme/74983486-platform-engineer?oga=true',
+              location: {
+                country: 'IN',
+                region: 'Maharashtra',
+                city: 'Pune',
+                remote: true,
+              },
+              department: { label: 'Engineering' },
+              typeOfEmployment: { label: 'Permanent' },
+              jobAd: {
+                sections: {
+                  jobDescription: {
+                    title: 'Job description',
+                    text: '<p>Build platform services</p>',
+                  },
+                  qualifications: {
+                    title: 'Qualifications',
+                    text: '<p>Experience with distributed systems</p>',
+                  },
+                  additionalInformation: null,
+                },
+              },
+            }),
+            { headers: { 'content-type': 'application/json' } },
+          );
+        }
+
+        listUrl = requestedUrl.toString();
+
+        return new Response(
+          JSON.stringify({
+            limit: 100,
+            offset: 0,
+            totalFound: 1,
+            content: [
+              {
+                id: '74983486',
+                name: 'Platform Engineer',
+                releasedDate: '2026-11-19T15:28:46.493Z',
+                location: {
+                  country: 'IN',
+                  region: 'Maharashtra',
+                  city: 'Pune',
+                  remote: true,
+                },
+                department: { label: 'Engineering' },
+                typeOfEmployment: { label: 'Permanent' },
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'smartrecruiters', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  const listRequest = new URL(listUrl);
+
+  assert.equal(listRequest.pathname, '/v1/companies/acme/postings');
+  assert.equal(listRequest.searchParams.get('limit'), '100');
+  assert.equal(listRequest.searchParams.get('offset'), '0');
+  assert.equal(
+    detailUrl,
+    'https://api.smartrecruiters.com/v1/companies/acme/postings/74983486',
+  );
+  assert.equal(result.jobs[0]?.source.externalId, '74983486');
+  assert.equal(result.jobs[0]?.department, 'Engineering');
+  assert.equal(result.jobs[0]?.employmentType, 'FULL_TIME');
+  assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'REMOTE');
+  assert.equal(result.jobs[0]?.locations[0]?.countryCode, 'IN');
+  assert.equal(
+    result.jobs[0]?.description,
+    '<p>Build platform services</p>\n\n<p>Experience with distributed systems</p>',
+  );
+  assert.equal(
+    result.jobs[0]?.applicationUrl,
+    'https://jobs.smartrecruiters.com/acme/74983486-platform-engineer?oga=true',
+  );
+});
+
+await test('SmartRecruiters advances offset pagination', async () => {
+  let listUrl = '';
+
+  const adapter = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input) => {
+        const requestedUrl = new URL(String(input));
+
+        if (requestedUrl.pathname.endsWith('/postings/posting-101')) {
+          return new Response(
+            JSON.stringify({
+              id: 'posting-101',
+              name: 'Engineer',
+              postingUrl: 'https://jobs.smartrecruiters.com/acme/posting-101',
+              applyUrl: 'https://jobs.smartrecruiters.com/acme/posting-101?oga=true',
+            }),
+            { headers: { 'content-type': 'application/json' } },
+          );
+        }
+
+        listUrl = requestedUrl.toString();
+
+        return new Response(
+          JSON.stringify({
+            limit: 100,
+            offset: 100,
+            totalFound: 250,
+            content: [{ id: 'posting-101', name: 'Engineer' }],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'smartrecruiters', boardId: 'acme' },
+    '100',
+    context,
+  );
+
+  assert.equal(new URL(listUrl).searchParams.get('offset'), '100');
+  assert.equal(result.nextCursor, '101');
+});
+
+await test('SmartRecruiters bounds concurrent detail requests', async () => {
+  let activeRequests = 0;
+  let maxActiveRequests = 0;
+
+  const adapter = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+
+        if (url.pathname.endsWith('/postings')) {
+          const content = Array.from({ length: 9 }, (_, index) => ({
+            id: `posting-${index}`,
+            name: `Engineer ${index}`,
+          }));
+
+          return new Response(
+            JSON.stringify({ limit: 100, offset: 0, totalFound: 9, content }),
+            { headers: { 'content-type': 'application/json' } },
+          );
+        }
+
+        activeRequests += 1;
+        maxActiveRequests = Math.max(maxActiveRequests, activeRequests);
+        await new Promise((resolve) => setImmediate(resolve));
+        activeRequests -= 1;
+
+        const postingId = url.pathname.split('/').at(-1) ?? 'unknown';
+
+        return new Response(
+          JSON.stringify({
+            id: postingId,
+            name: 'Engineer',
+            postingUrl: `https://jobs.smartrecruiters.com/acme/${postingId}`,
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'smartrecruiters', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.equal(result.jobs.length, 9);
+  assert.equal(result.jobs[0]?.source.externalId, 'posting-0');
+  assert.equal(result.jobs[8]?.source.externalId, 'posting-8');
+  assert.equal(maxActiveRequests, 4);
+});
