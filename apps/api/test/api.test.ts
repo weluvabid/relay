@@ -66,13 +66,19 @@ function createAdapter(jobs: readonly JobDraft[] = []): ATSAdapter {
   };
 }
 
-async function createTestServer(jobs: readonly JobDraft[] = []) {
+async function createTestServer(
+  jobs: readonly JobDraft[] = [],
+  readinessCheck?: () => Promise<void>,
+) {
   const application = new RelayApplication({
     adapters: [createAdapter(jobs)],
     boardRegistry: new InMemoryBoardRegistry(),
     ingestionStore: new InMemoryIngestionStore(),
   });
-  const server = createApiServer(application, { logger: false });
+  const server = createApiServer(
+    application,
+    readinessCheck === undefined ? { logger: false } : { logger: false, readinessCheck },
+  );
 
   await server.ready();
 
@@ -87,6 +93,41 @@ await test('health endpoint responds without touching application services', asy
 
     assert.equal(response.statusCode, 200);
     assert.deepEqual(response.json(), { status: 'ok' });
+  } finally {
+    await server.close();
+  }
+});
+
+await test('liveness and readiness endpoints have distinct semantics', async () => {
+  const { server } = await createTestServer([], async () => {
+    throw new Error('database unavailable');
+  });
+
+  try {
+    const live = await server.inject({ method: 'GET', url: '/health/live' });
+    const ready = await server.inject({ method: 'GET', url: '/health/ready' });
+
+    assert.equal(live.statusCode, 200);
+    assert.deepEqual(live.json(), { status: 'ok' });
+    assert.equal(ready.statusCode, 503);
+    assert.deepEqual(ready.json(), { status: 'unavailable' });
+  } finally {
+    await server.close();
+  }
+});
+
+await test('Prometheus metrics expose bounded route labels and request totals', async () => {
+  const { server } = await createTestServer();
+
+  try {
+    await server.inject({ method: 'GET', url: '/health' });
+    const response = await server.inject({ method: 'GET', url: '/metrics' });
+
+    assert.equal(response.statusCode, 200);
+    assert.match(response.headers['content-type'] ?? '', /text\/plain/);
+    assert.match(response.body, /relay_http_requests_total/);
+    assert.match(response.body, /route="\/health"/);
+    assert.doesNotMatch(response.body, /requestId=/);
   } finally {
     await server.close();
   }
@@ -168,6 +209,14 @@ await test('board verification and ingestion expose shared application results',
     assert.equal(synced.statusCode, 200);
     assert.equal(synced.json().status, 'succeeded');
     assert.equal(synced.json().run.uniqueJobsFetched, 2);
+
+    const metrics = await server.inject({ method: 'GET', url: '/metrics' });
+
+    assert.match(metrics.body, /relay_sync_runs_total\{[^}]*status="succeeded"[^}]*} 1/);
+    assert.match(
+      metrics.body,
+      /relay_sync_duration_seconds_count\{[^}]*operation="single"[^}]*status="succeeded"[^}]*} 1/,
+    );
 
     const jobs = await server.inject({
       method: 'GET',

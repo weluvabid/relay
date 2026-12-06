@@ -5,6 +5,8 @@
   "type": "module",
   "dependencies": {
     "@fastify/type-provider-zod": "1.0.3",
+    "@fastify/under-pressure": "9.2.1",
+    "@prometheus-io/client": "0.16.1",
     "@relay/adapter-ashby": "workspace:*",
     "@relay/adapter-greenhouse": "workspace:*",
     "@relay/adapter-lever": "workspace:*",
@@ -24,6 +26,7 @@
     "fastify": "5.12.8",
     "graphql": "17.1.0",
     "graphql-yoga": "6.1.1",
+    "pino": "10.4.0",
     "zod": "4.6.7"
   },
   "exports": {

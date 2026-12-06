@@ -193,6 +193,18 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
     return rows.map(toDeliveryAttempt);
   }
 
+  async getQueueDepths(): Promise<{
+    readonly outboxPending: number;
+    readonly deliveriesPending: number;
+  }> {
+    const [outboxPending, deliveriesPending] = await Promise.all([
+      this.prisma.outboxEvent.count({ where: { dispatchedAt: null } }),
+      this.prisma.webhookDelivery.count({ where: { status: 'pending' } }),
+    ]);
+
+    return { outboxPending, deliveriesPending };
+  }
+
   async dispatchOutbox(
     workerId: string,
     limit: number,

@@ -3,6 +3,7 @@ import type { RelayApplication } from '@relay/application';
 import type { ZodTypeProvider } from '@fastify/type-provider-zod';
 
 import { ApiHttpError } from './errors.ts';
+import type { ApiMetrics } from './metrics.ts';
 import {
   BoardListQuerySchema,
   BoardListResponseSchema,
@@ -24,12 +25,23 @@ import {
 
 type ApiServer = FastifyInstance;
 
-export function registerApiRoutes(server: ApiServer, application: RelayApplication): void {
+export function registerApiRoutes(
+  server: ApiServer,
+  application: RelayApplication,
+  metrics?: ApiMetrics,
+): void {
   const api = server.withTypeProvider<ZodTypeProvider>();
 
-  api.get('/health', { schema: { response: { 200: HealthResponseSchema } } }, async () => ({
-    status: 'ok' as const,
-  }));
+  api.get(
+    '/health',
+    {
+      schema: { response: { 200: HealthResponseSchema } },
+      config: { pressureHandler: () => undefined },
+    },
+    async () => ({
+      status: 'ok' as const,
+    }),
+  );
 
   api.post(
     '/v1/boards/discover',
@@ -172,15 +184,36 @@ export function registerApiRoutes(server: ApiServer, application: RelayApplicati
         throw new ApiHttpError(404, 'BOARD_NOT_FOUND', 'Board was not found');
       }
 
-      return application.jobs.syncBoard({ provider, boardId }, createRequestSignal(request, reply));
+      const startedAt = performance.now();
+      const result = await application.jobs.syncBoard(
+        { provider, boardId },
+        createRequestSignal(request, reply),
+      );
+
+      metrics?.recordSyncOutcome(result.status);
+      metrics?.recordSyncDuration('single', result.status, performance.now() - startedAt);
+
+      return result;
     },
   );
 
   api.post(
     '/v1/sync/verified',
     { schema: { response: { 200: SyncBoardResultsResponseSchema } } },
-    async (request, reply) =>
-      Array.from(await application.jobs.syncVerifiedBoards(createRequestSignal(request, reply))),
+    async (request, reply) => {
+      const startedAt = performance.now();
+      const results = await application.jobs.syncVerifiedBoards(
+        createRequestSignal(request, reply),
+      );
+
+      for (const result of results) {
+        metrics?.recordSyncOutcome(result.status);
+      }
+
+      metrics?.recordSyncDuration('batch', 'completed', performance.now() - startedAt);
+
+      return Array.from(results);
+    },
   );
 
   api.get(

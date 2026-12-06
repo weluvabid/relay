@@ -8,8 +8,10 @@
     "start": "node --env-file-if-exists=.env src/main.ts"
   },
   "dependencies": {
+    "@prometheus-io/client": "0.16.1",
     "@relay/delivery": "workspace:*",
     "@relay/persistence": "workspace:*",
+    "pino": "10.4.0",
     "zod": "4.6.7"
   }
 }

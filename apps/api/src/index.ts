@@ -4,3 +4,4 @@ export * from './routes.ts';
 export * from './schemas.ts';
 export * from './server.ts';
 export * from './webhook-routes.ts';
+export * from './metrics.ts';

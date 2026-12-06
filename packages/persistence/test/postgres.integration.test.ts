@@ -168,6 +168,10 @@ await test(
       const dispatched = await webhookStore.dispatchOutbox('integration-worker', 100, 30_000);
 
       assert.equal(dispatched, 8);
+      const queueDepths = await webhookStore.getQueueDepths();
+
+      assert.equal(queueDepths.outboxPending, 0);
+      assert.equal(queueDepths.deliveriesPending, 3);
 
       const claimed = await webhookStore.claimDeliveries('integration-worker', 2, 30_000);
 

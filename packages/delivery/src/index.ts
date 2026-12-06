@@ -14,6 +14,13 @@ export interface WebhookDispatcherOptions {
   readonly fetch?: typeof fetch;
   readonly now?: () => Date;
   readonly random?: () => number;
+  readonly onDeliveryResult?: (result: {
+    readonly outcome: 'delivered' | 'retry' | 'dead';
+    readonly deliveryId: string;
+    readonly eventId: string;
+    readonly subscriptionId: string;
+    readonly durationMilliseconds: number;
+  }) => void;
 }
 
 export interface WebhookDispatchResult {
@@ -37,10 +44,13 @@ const DEFAULTS = {
 export class WebhookDispatcher {
   private readonly store: WebhookDeliveryStore;
   private running = false;
-  private readonly options: Required<Omit<WebhookDispatcherOptions, 'fetch' | 'now' | 'random'>> & {
+  private readonly options: Required<
+    Omit<WebhookDispatcherOptions, 'fetch' | 'now' | 'random' | 'onDeliveryResult'>
+  > & {
     fetch: typeof fetch;
     now: () => Date;
     random: () => number;
+    onDeliveryResult?: WebhookDispatcherOptions['onDeliveryResult'];
   };
 
   constructor(store: WebhookDeliveryStore, options: WebhookDispatcherOptions) {
@@ -62,6 +72,9 @@ export class WebhookDispatcher {
       fetch: options.fetch ?? globalThis.fetch,
       now: options.now ?? (() => new Date()),
       random: options.random ?? Math.random,
+      ...(options.onDeliveryResult === undefined
+        ? {}
+        : { onDeliveryResult: options.onDeliveryResult }),
     };
 
     for (const [name, value] of Object.entries(this.options)) {
@@ -71,7 +84,11 @@ export class WebhookDispatcher {
     }
   }
 
-  async runOnce(): Promise<WebhookDispatchResult> {
+  async runOnce(signal?: AbortSignal): Promise<WebhookDispatchResult> {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Webhook dispatch aborted', 'AbortError');
+    }
+
     if (this.running) {
       throw new Error('Webhook dispatcher runOnce is already active');
     }
@@ -84,6 +101,11 @@ export class WebhookDispatcher {
         this.options.batchSize,
         this.options.leaseMilliseconds,
       );
+
+      if (signal?.aborted) {
+        throw signal.reason ?? new DOMException('Webhook dispatch aborted', 'AbortError');
+      }
+
       const deliveries = await this.store.claimDeliveries(
         this.options.workerId,
         Math.min(this.options.batchSize, this.options.concurrency),
@@ -107,7 +129,7 @@ export class WebhookDispatcher {
               continue;
             }
 
-            const outcome = await this.deliver(delivery);
+            const outcome = await this.deliver(delivery, signal);
 
             if (outcome === 'delivered') {
               delivered += 1;
@@ -120,7 +142,14 @@ export class WebhookDispatcher {
         },
       );
 
-      await Promise.all(workers);
+      const settled = await Promise.allSettled(workers);
+      const failures = settled.flatMap((result) =>
+        result.status === 'rejected' ? [result.reason] : [],
+      );
+
+      if (failures.length > 0) {
+        throw new AggregateError(failures, 'One or more webhook delivery tasks failed');
+      }
 
       return {
         eventsDispatched,
@@ -134,7 +163,12 @@ export class WebhookDispatcher {
     }
   }
 
-  private async deliver(delivery: ClaimedWebhookDelivery): Promise<'delivered' | 'retry' | 'dead'> {
+  private async deliver(
+    delivery: ClaimedWebhookDelivery,
+    shutdownSignal?: AbortSignal,
+  ): Promise<'delivered' | 'retry' | 'dead'> {
+    const startedAt = performance.now();
+    let outcome: 'delivered' | 'retry' | 'dead' | undefined;
     const body = JSON.stringify(delivery.event);
     const timestamp = Math.floor(this.options.now().getTime() / 1_000).toString();
     const signature = createHmac('sha256', delivery.secret)
@@ -142,26 +176,45 @@ export class WebhookDispatcher {
       .digest('hex');
 
     try {
-      const response = await this.options.fetch(delivery.url, {
-        method: 'POST',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(this.options.requestTimeoutMilliseconds),
-        headers: {
-          'content-type': 'application/json',
-          'user-agent': 'Relay-Webhooks/1.0',
-          'x-relay-event-id': delivery.event.id,
-          'x-relay-delivery-id': delivery.id,
-          'x-relay-timestamp': timestamp,
-          'x-relay-signature': `sha256=${signature}`,
-        },
-        body,
-      });
+      let response: Response;
+
+      // Only transport failures are converted into retry outcomes. Persistence
+      // failures below must escape so the dispatcher can report them accurately.
+      try {
+        response = await this.options.fetch(delivery.url, {
+          method: 'POST',
+          redirect: 'manual',
+          signal:
+            shutdownSignal === undefined
+              ? AbortSignal.timeout(this.options.requestTimeoutMilliseconds)
+              : AbortSignal.any([
+                  shutdownSignal,
+                  AbortSignal.timeout(this.options.requestTimeoutMilliseconds),
+                ]),
+          headers: {
+            'content-type': 'application/json',
+            'user-agent': 'Relay-Webhooks/1.0',
+            'x-relay-event-id': delivery.event.id,
+            'x-relay-delivery-id': delivery.id,
+            'x-relay-timestamp': timestamp,
+            'x-relay-signature': `sha256=${signature}`,
+          },
+          body,
+        });
+      } catch (error) {
+        outcome = await this.fail(delivery, errorMessage(error), true);
+
+        return outcome;
+      }
 
       if (response.body !== null) {
-        await response.body.cancel();
+        await response.body.cancel().catch(() => undefined);
       }
 
       if (response.status >= 200 && response.status < 300) {
+        // A failed state transition is a persistence failure, not a webhook
+        // transport failure. Let it reject so runOnce can aggregate it after
+        // all concurrent delivery workers have settled.
         await this.store.markDelivered(
           delivery.id,
           this.options.workerId,
@@ -170,7 +223,9 @@ export class WebhookDispatcher {
           response.status,
         );
 
-        return 'delivered';
+        outcome = 'delivered';
+
+        return outcome;
       }
 
       const retryable =
@@ -180,15 +235,29 @@ export class WebhookDispatcher {
         response.status >= 500;
       const retryAfter = parseRetryAfter(response.headers.get('retry-after'), this.options.now());
 
-      return this.fail(
+      outcome = await this.fail(
         delivery,
         `Webhook endpoint returned HTTP ${response.status}`,
         retryable,
         retryAfter,
         response.status,
       );
-    } catch (error) {
-      return this.fail(delivery, errorMessage(error), true);
+
+      return outcome;
+    } finally {
+      if (outcome !== undefined) {
+        try {
+          this.options.onDeliveryResult?.({
+            outcome,
+            deliveryId: delivery.id,
+            eventId: delivery.event.id,
+            subscriptionId: delivery.subscriptionId,
+            durationMilliseconds: performance.now() - startedAt,
+          });
+        } catch {
+          // Observability callbacks must never change webhook delivery outcomes.
+        }
+      }
     }
   }
 

@@ -439,7 +439,15 @@ const typeDefs = /* GraphQL */ `
   }
 `;
 
-export function createGraphQLHandler(application: RelayApplication) {
+export function createGraphQLHandler(
+  application: RelayApplication,
+  recordSyncOutcome?: (status: 'succeeded' | 'failed' | 'cancelled') => void,
+  recordSyncDuration?: (
+    operation: 'single' | 'batch',
+    status: 'succeeded' | 'failed' | 'cancelled' | 'completed',
+    durationMilliseconds: number,
+  ) => void,
+) {
   const schema = createSchema<GraphQLServerContext & GraphQLContext>({
     typeDefs,
     resolvers: {
@@ -601,16 +609,33 @@ export function createGraphQLHandler(application: RelayApplication) {
             });
           }
 
-          return context.application.jobs.syncBoard(
+          const startedAt = performance.now();
+          const result = await context.application.jobs.syncBoard(
             { provider: args.provider, boardId },
             context.signal,
           );
+
+          recordSyncOutcome?.(result.status);
+          recordSyncDuration?.('single', result.status, performance.now() - startedAt);
+
+          return result;
         },
-        syncVerifiedBoards: (
+        syncVerifiedBoards: async (
           _parent: unknown,
           _args: Record<string, never>,
           context: GraphQLContext,
-        ) => context.application.jobs.syncVerifiedBoards(context.signal),
+        ) => {
+          const startedAt = performance.now();
+          const results = await context.application.jobs.syncVerifiedBoards(context.signal);
+
+          for (const result of results) {
+            recordSyncOutcome?.(result.status);
+          }
+
+          recordSyncDuration?.('batch', 'completed', performance.now() - startedAt);
+
+          return results;
+        },
         createWebhook: async (
           _parent: unknown,
           args: CreateWebhookArgs,

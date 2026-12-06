@@ -61,9 +61,14 @@ await test('webhook delivery signs the exact payload and records success', async
   };
   const { store, calls } = createStore(delivery);
   const now = new Date('2026-12-06T12:00:00.000Z');
+  const observed: Array<{ outcome: string; durationMilliseconds: number }> = [];
   const dispatcher = new WebhookDispatcher(store, {
     workerId: 'worker-1',
     now: () => now,
+    onDeliveryResult: (result) => {
+      observed.push(result);
+      throw new Error('metrics unavailable');
+    },
     fetch: async (_url, init) => {
       const body = String(init?.body);
       const timestamp = String(new Headers(init?.headers).get('x-relay-timestamp'));
@@ -84,6 +89,9 @@ await test('webhook delivery signs the exact payload and records success', async
   assert.equal(result.delivered, 1);
   assert.deepEqual(calls.delivered, [delivery.id]);
   assert.deepEqual(calls.retries, []);
+  assert.equal(observed.length, 1);
+  assert.equal(observed[0]?.outcome, 'delivered');
+  assert.ok((observed[0]?.durationMilliseconds ?? -1) >= 0);
 });
 
 await test('permanent webhook responses are dead-lettered without retry', async () => {
@@ -127,4 +135,88 @@ await test('retryable webhook responses schedule another attempt', async () => {
 
   assert.equal(result.retried, 1);
   assert.deepEqual(calls.retries, [{ id: delivery.id, terminal: false }]);
+});
+
+await test('shutdown aborts in-flight webhook requests and schedules a retry', async () => {
+  const delivery: ClaimedWebhookDelivery = {
+    id: randomUUID(),
+    event,
+    subscriptionId: randomUUID(),
+    url: 'https://receiver.example/webhooks',
+    secret: 'test-secret',
+    attempts: 1,
+  };
+  const { store, calls } = createStore(delivery);
+  const controller = new AbortController();
+  let markFetchStarted: (() => void) | undefined;
+  const fetchStarted = new Promise<void>((resolve) => {
+    markFetchStarted = resolve;
+  });
+  const abortAwareDispatcher = new WebhookDispatcher(store, {
+    workerId: 'worker-shutdown',
+    fetch: async (_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+
+        markFetchStarted?.();
+
+        if (signal?.aborted) {
+          reject(signal.reason);
+
+          return;
+        }
+
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }),
+  });
+  const dispatch = abortAwareDispatcher.runOnce(controller.signal);
+
+  await fetchStarted;
+  controller.abort(new DOMException('Worker shutting down', 'AbortError'));
+
+  const result = await dispatch;
+
+  assert.equal(result.retried, 1);
+  assert.deepEqual(calls.retries, [{ id: delivery.id, terminal: false }]);
+});
+
+await test('dispatcher waits for all concurrent deliveries before surfacing persistence errors', async () => {
+  const first: ClaimedWebhookDelivery = {
+    id: randomUUID(),
+    event,
+    subscriptionId: randomUUID(),
+    url: 'https://receiver.example/first',
+    secret: 'test-secret',
+    attempts: 1,
+  };
+  const second: ClaimedWebhookDelivery = {
+    ...first,
+    id: randomUUID(),
+    url: 'https://receiver.example/second',
+  };
+  const delivered: string[] = [];
+  const store: WebhookDeliveryStore = {
+    async dispatchOutbox() {
+      return 0;
+    },
+    async claimDeliveries() {
+      return [first, second];
+    },
+    async markDelivered(id) {
+      if (id === first.id) {
+        throw new Error('database write failed');
+      }
+
+      delivered.push(id);
+    },
+    async scheduleRetry() {},
+  };
+  const dispatcher = new WebhookDispatcher(store, {
+    workerId: 'worker-concurrency',
+    concurrency: 2,
+    fetch: async () => new Response(null, { status: 204 }),
+  });
+
+  await assert.rejects(dispatcher.runOnce(), AggregateError);
+  assert.deepEqual(delivered, [second.id]);
 });
