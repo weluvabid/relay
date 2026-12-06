@@ -1,13 +1,7 @@
 import type { ATSProvider } from './provider.ts';
 
 export type EmploymentType =
-  | 'FULL_TIME'
-  | 'PART_TIME'
-  | 'CONTRACT'
-  | 'TEMPORARY'
-  | 'INTERNSHIP'
-  | 'OTHER'
-  | 'UNKNOWN';
+  'FULL_TIME' | 'PART_TIME' | 'CONTRACT' | 'TEMPORARY' | 'INTERNSHIP' | 'OTHER' | 'UNKNOWN';
 
 export type WorkplaceType = 'REMOTE' | 'HYBRID' | 'ONSITE' | 'UNSPECIFIED';
 

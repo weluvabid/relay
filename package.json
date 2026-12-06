@@ -2,6 +2,7 @@
   "name": "relay",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "A unified ATS integration and job intelligence engine.",
   "packageManager": "pnpm@12.27.0",
   "engines": {
@@ -9,14 +10,26 @@
     "pnpm": ">=12.27.0 <13"
   },
   "scripts": {
-    "check": "pnpm test",
-    "test": "node --test packages/domain/test/*.test.ts",
-    "precommit": "pnpm format:check && pnpm check",
-    "prepare": "sh ./scripts/install-hooks.sh",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "lint": "eslint . --max-warnings 0",
+    "lint:fix": "eslint . --fix",
+    "typecheck": "tsc --noEmit --project packages/domain/tsconfig.json",
+    "test": "node --test packages/domain/test/*.test.ts",
+    "test:watch": "node --test --watch packages/domain/test/*.test.ts",
+    "security:audit": "pnpm audit --audit-level high",
+    "precommit": "pnpm check",
+    "prepare": "sh ./scripts/install-hooks.sh"
   },
   "devDependencies": {
-    "prettier": "3.6.2"
+    "@eslint/js": "9.39.5",
+    "@types/node": "22.20.7",
+    "eslint": "9.39.5",
+    "eslint-config-prettier": "10.1.9",
+    "globals": "16.5.0",
+    "prettier": "3.10.2",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0"
   }
 }

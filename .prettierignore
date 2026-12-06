@@ -1,6 +1,20 @@
+# Version control and dependencies
+.git/
 node_modules/
+.pnpm-store/
+
+# Generated output and caches
 coverage/
 dist/
 build/
 target/
+out/
+.turbo/
+.vite/
+.vitest/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Generated dependency lockfile
 pnpm-lock.yaml

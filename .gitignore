@@ -33,3 +33,10 @@ out/
 playwright-report/
 test-results/
 .nyc_output/
+
+# Tool caches and compiler metadata
+.eslintcache
+.turbo/
+.vite/
+.vitest/
+*.tsbuildinfo

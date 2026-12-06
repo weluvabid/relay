@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { ATS_PROVIDERS, isATSProvider } from '../src/provider.ts';
 
-test('provider registry contains the initial nine ATS integrations', () => {
+await test('provider registry contains the initial nine ATS integrations', () => {
   assert.deepEqual(ATS_PROVIDERS, [
     'ashby',
     'greenhouse',
@@ -17,7 +17,7 @@ test('provider registry contains the initial nine ATS integrations', () => {
   ]);
 });
 
-test('provider validation accepts known providers and rejects unknown values', () => {
+await test('provider validation accepts known providers and rejects unknown values', () => {
   assert.equal(isATSProvider('greenhouse'), true);
   assert.equal(isATSProvider('unknown-provider'), false);
 });

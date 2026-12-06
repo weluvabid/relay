@@ -16,11 +16,26 @@ const paddingLineBetweenStatements = [
 
 export default tseslint.config(
   {
-    ignores: ['**/node_modules/**', '**/coverage/**', '**/dist/**', '**/build/**', '**/target/**'],
+    ignores: [
+      '**/node_modules/**',
+      '**/.pnpm-store/**',
+      '**/.next/**',
+      '**/.turbo/**',
+      '**/.vite/**',
+      '**/.vitest/**',
+      '**/coverage/**',
+      '**/dist/**',
+      '**/build/**',
+      '**/target/**',
+      '**/out/**',
+      '**/playwright-report/**',
+      '**/test-results/**',
+      '**/*.tsbuildinfo',
+      '**/.eslintcache',
+    ],
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
-  prettier,
   {
     files: ['**/*.{js,mjs,cjs,ts,mts,cts}'],
     languageOptions: {
@@ -67,4 +82,5 @@ export default tseslint.config(
       '@typescript-eslint/no-floating-promises': ['error', { ignoreVoid: false }],
     },
   },
+  prettier,
 );
