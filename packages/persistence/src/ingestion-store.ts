@@ -331,6 +331,12 @@ export class PostgresIngestionStore implements IngestionStore {
           }
         }
 
+        const changedJobs = new Map<
+          string,
+          { readonly job: JobDraft; readonly revision: number }
+        >();
+        const outboxWrites: Prisma.OutboxEventCreateManyInput[] = [];
+
         for (const job of parsedJobs) {
           const aggregateId = jobAggregateId(
             job.source.provider,
@@ -347,10 +353,10 @@ export class PostgresIngestionStore implements IngestionStore {
           const revision = existing === undefined ? 1 : existing.revision + (changed ? 1 : 0);
 
           if (changed) {
-            await upsertJob(tx, persistedJob, revision);
-            // Pages can contain duplicate external IDs. Keep the in-memory
-            // view current so later entries retain the same revision/event
-            // behavior as sequential database reads.
+            // The final write per external ID wins in the bulk upsert. Event
+            // revisions are still emitted in input order, matching the previous
+            // sequential semantics for duplicate IDs within one provider page.
+            changedJobs.set(job.source.externalId, { job: persistedJob, revision });
             existingByExternalId.set(job.source.externalId, { job: persistedJob, revision });
           }
 
@@ -373,19 +379,27 @@ export class PostgresIngestionStore implements IngestionStore {
               createdAt: input.committedAt,
             });
 
-            await tx.outboxEvent.create({
-              data: {
-                id: eventId,
-                eventType: outbox.event.type,
-                version: outbox.event.version,
-                aggregateType: outbox.event.aggregate.type,
-                aggregateId,
-                dedupeKey: outbox.dedupeKey,
-                payload: outbox.event as unknown as Prisma.InputJsonValue,
-                occurredAt: new Date(outbox.createdAt),
-              },
+            outboxWrites.push({
+              id: eventId,
+              eventType: outbox.event.type,
+              version: outbox.event.version,
+              aggregateType: outbox.event.aggregate.type,
+              aggregateId,
+              dedupeKey: outbox.dedupeKey,
+              payload: outbox.event as unknown as Prisma.InputJsonValue,
+              occurredAt: new Date(outbox.createdAt),
             });
           }
+        }
+
+        if (changedJobs.size > 0) {
+          await upsertJobs(tx, [...changedJobs.values()], new Date());
+        }
+
+        for (let offset = 0; offset < outboxWrites.length; offset += PAGE_JOB_BATCH_SIZE) {
+          await tx.outboxEvent.createMany({
+            data: outboxWrites.slice(offset, offset + PAGE_JOB_BATCH_SIZE),
+          });
         }
 
         for (let offset = 0; offset < externalIds.length; offset += PAGE_JOB_BATCH_SIZE) {
@@ -710,7 +724,9 @@ export class PostgresIngestionStore implements IngestionStore {
         WITH search_query AS MATERIALIZED (
           SELECT websearch_to_tsquery('simple'::regconfig, ${query}) AS tsquery
         ),
-        candidates AS MATERIALIZED (
+        -- Keep candidates inline so PostgreSQL can apply the outer keyset
+        -- predicate without materializing every ranked match on each page.
+        candidates AS (
           SELECT
             j.provider,
             j.board_id AS "boardId",
@@ -923,44 +939,82 @@ function mergeJobDraft(existing: JobDraft | undefined, incoming: JobDraft): JobD
   };
 }
 
-async function upsertJob(
+async function upsertJobs(
   tx: Prisma.TransactionClient,
-  job: JobDraft,
-  revision: number,
+  rows: readonly { readonly job: JobDraft; readonly revision: number }[],
+  persistedAt: Date,
 ): Promise<void> {
-  const where = {
-    provider_boardId_externalId: {
-      provider: job.source.provider,
-      boardId: job.source.boardId,
-      externalId: job.source.externalId,
-    },
-  };
-  const data = {
-    canonicalUrl: job.source.canonicalUrl,
-    title: job.title,
-    description: job.description ?? null,
-    department: job.department ?? null,
-    team: job.team ?? null,
-    employmentType: job.employmentType,
-    locations: job.locations as Prisma.InputJsonValue,
-    compensation:
-      job.compensation === undefined ? Prisma.DbNull : (job.compensation as Prisma.InputJsonValue),
-    publishedAt: job.publishedAt === undefined ? null : new Date(job.publishedAt),
-    updatedAt: job.updatedAt === undefined ? null : new Date(job.updatedAt),
-    applicationUrl: job.applicationUrl,
-    revision,
-  };
+  if (rows.length === 0) {
+    return;
+  }
 
-  await tx.job.upsert({
-    where,
-    create: {
-      provider: job.source.provider,
-      boardId: job.source.boardId,
-      externalId: job.source.externalId,
-      ...data,
-    },
-    update: data,
-  });
+  // Prisma's upsert API is row-oriented. Use one parameterized PostgreSQL
+  // INSERT ... ON CONFLICT per bounded batch while remaining in the page transaction.
+  for (let offset = 0; offset < rows.length; offset += PAGE_JOB_BATCH_SIZE) {
+    const batch = rows.slice(offset, offset + PAGE_JOB_BATCH_SIZE);
+    const values = Prisma.join(
+      batch.map(
+        ({ job, revision }) =>
+          Prisma.sql`(
+          ${randomUUID()},
+          ${job.source.provider}::ats_provider,
+          ${job.source.boardId},
+          ${job.source.externalId},
+          ${job.source.canonicalUrl},
+          ${job.title},
+          ${job.description ?? null},
+          ${job.department ?? null},
+          ${job.team ?? null},
+          ${job.employmentType}::employment_type,
+          ${JSON.stringify(job.locations)}::jsonb,
+          ${job.compensation === undefined ? null : JSON.stringify(job.compensation)}::jsonb,
+          ${job.publishedAt === undefined ? null : new Date(job.publishedAt)}::timestamptz,
+          ${job.updatedAt === undefined ? null : new Date(job.updatedAt)}::timestamptz,
+          ${job.applicationUrl},
+          ${revision},
+          ${persistedAt}
+        )`,
+      ),
+    );
+
+    await tx.$executeRaw(Prisma.sql`
+      INSERT INTO jobs (
+        id,
+        provider,
+        board_id,
+        external_id,
+        canonical_url,
+        title,
+        description,
+        department,
+        team,
+        employment_type,
+        locations,
+        compensation,
+        published_at,
+        provider_updated_at,
+        application_url,
+        revision,
+        persisted_at
+      )
+      VALUES ${values}
+      ON CONFLICT (provider, board_id, external_id)
+      DO UPDATE SET
+        canonical_url = EXCLUDED.canonical_url,
+        title = EXCLUDED.title,
+        description = EXCLUDED.description,
+        department = EXCLUDED.department,
+        team = EXCLUDED.team,
+        employment_type = EXCLUDED.employment_type,
+        locations = EXCLUDED.locations,
+        compensation = EXCLUDED.compensation,
+        published_at = EXCLUDED.published_at,
+        provider_updated_at = EXCLUDED.provider_updated_at,
+        application_url = EXCLUDED.application_url,
+        revision = EXCLUDED.revision,
+        persisted_at = EXCLUDED.persisted_at
+    `);
+  }
 }
 
 function toSyncRun(row: SyncRunRow): SyncRun {

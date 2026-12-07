@@ -241,7 +241,8 @@ await test(
             'jobs_published_at_idx',
             'jobs_locations_gin_idx',
             'jobs_active_provider_board_idx',
-            'sync_runs_one_running_per_board_idx'
+            'sync_runs_one_running_per_board_idx',
+            'webhook_subscriptions_event_types_gin_idx'
           )
         ORDER BY indexname`;
 
@@ -258,6 +259,7 @@ await test(
           'jobs_search_document_gin_idx',
           'jobs_title_trgm_gin_idx',
           'sync_runs_one_running_per_board_idx',
+          'webhook_subscriptions_event_types_gin_idx',
         ],
       );
 
@@ -984,7 +986,7 @@ await test(
 
                     return new Proxy(transactionTarget.outboxEvent, {
                       get(delegate, method) {
-                        if (method === 'create') {
+                        if (method === 'create' || method === 'createMany') {
                           return async () => {
                             throw new Error('injected outbox write failure');
                           };

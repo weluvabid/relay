@@ -244,6 +244,7 @@ model WebhookSubscription {
   deliveries  WebhookDelivery[]
 
   @@index([enabled, createdAt])
+  @@index([eventTypes(ops: ArrayOps)], type: Gin, map: "webhook_subscriptions_event_types_gin_idx")
   @@map("webhook_subscriptions")
 }
 

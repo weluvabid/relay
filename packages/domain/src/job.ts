@@ -8,6 +8,14 @@ export const NonBlankStringSchema = z.string().refine((value) => value.trim().le
   error: 'Must contain at least one non-whitespace character',
 });
 
+const boundedNonBlankString = (maximumLength: number) =>
+  z
+    .string()
+    .max(maximumLength)
+    .refine((value) => value.trim().length > 0, {
+      error: 'Must contain at least one non-whitespace character',
+    });
+
 export const HttpUrlSchema = z.httpUrl().refine(
   (value) => {
     if (!URL.canParse(value)) {
@@ -20,6 +28,8 @@ export const HttpUrlSchema = z.httpUrl().refine(
   },
   { error: 'URL must not contain embedded credentials' },
 );
+const BoundedHttpUrlSchema = HttpUrlSchema.pipe(z.string().max(4_096));
+
 export const ISODateTimeSchema = z.iso.datetime({ offset: true });
 export const CountryCodeSchema = z.string().transform((value, ctx) => {
   const normalized = value.toUpperCase();
@@ -59,17 +69,17 @@ export const CompensationIntervalSchema = z.enum([
 export const ExternalReferenceSchema = z
   .strictObject({
     provider: ATSProviderSchema,
-    boardId: NonBlankStringSchema,
-    externalId: NonBlankStringSchema,
-    canonicalUrl: HttpUrlSchema,
+    boardId: boundedNonBlankString(512),
+    externalId: boundedNonBlankString(512),
+    canonicalUrl: BoundedHttpUrlSchema,
   })
   .readonly();
 
 export const JobLocationSchema = z
   .strictObject({
-    name: NonBlankStringSchema.optional(),
-    city: NonBlankStringSchema.optional(),
-    region: NonBlankStringSchema.optional(),
+    name: boundedNonBlankString(512).optional(),
+    city: boundedNonBlankString(512).optional(),
+    region: boundedNonBlankString(512).optional(),
     countryCode: CountryCodeSchema.optional(),
     workplaceType: WorkplaceTypeSchema,
   })
@@ -93,21 +103,21 @@ export const CompensationSchema = CompensationObjectSchema.refine(
 
 const JobFieldsSchema = {
   source: ExternalReferenceSchema,
-  title: NonBlankStringSchema,
-  description: z.string().optional(),
-  department: NonBlankStringSchema.optional(),
-  team: NonBlankStringSchema.optional(),
+  title: boundedNonBlankString(512),
+  description: z.string().max(100_000).optional(),
+  department: boundedNonBlankString(512).optional(),
+  team: boundedNonBlankString(512).optional(),
   employmentType: EmploymentTypeSchema,
-  locations: z.array(JobLocationSchema).readonly(),
+  locations: z.array(JobLocationSchema).max(100).readonly(),
   compensation: CompensationSchema.optional(),
   publishedAt: ISODateTimeSchema.optional(),
   updatedAt: ISODateTimeSchema.optional(),
-  applicationUrl: HttpUrlSchema,
+  applicationUrl: BoundedHttpUrlSchema,
 };
 
 export const JobSchema = z
   .strictObject({
-    id: NonBlankStringSchema,
+    id: boundedNonBlankString(128),
     ...JobFieldsSchema,
   })
   .readonly();

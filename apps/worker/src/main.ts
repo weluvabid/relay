@@ -144,6 +144,7 @@ async function main(): Promise<void> {
 
         if (result.eventsDispatched > 0 || result.deliveriesClaimed > 0) {
           workerLogger.info(result, 'Webhook batch processed');
+          continue;
         }
       } catch (error) {
         if (shutdown.signal.aborted) {

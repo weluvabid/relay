@@ -147,3 +147,39 @@ await test('persisted jobs require a non-blank internal identifier', () => {
 await test('canonical domain objects reject undeclared fields', () => {
   assert.equal(JobDraftSchema.safeParse({ ...validJobDraft, providerPayload: {} }).success, false);
 });
+
+await test('job payload fields have bounded sizes before persistence', () => {
+  assert.equal(
+    JobDraftSchema.safeParse({ ...validJobDraft, title: 'x'.repeat(513) }).success,
+    false,
+  );
+  assert.equal(
+    JobDraftSchema.safeParse({ ...validJobDraft, description: 'x'.repeat(100_001) }).success,
+    false,
+  );
+  assert.equal(
+    JobDraftSchema.safeParse({
+      ...validJobDraft,
+      locations: Array.from({ length: 101 }, () => ({ workplaceType: 'REMOTE' as const })),
+    }).success,
+    false,
+  );
+  assert.equal(
+    ExternalReferenceSchema.safeParse({ ...validSource, boardId: 'x'.repeat(513) }).success,
+    false,
+  );
+  assert.equal(
+    ExternalReferenceSchema.safeParse({
+      ...validSource,
+      canonicalUrl: `https://jobs.example/${'x'.repeat(4_100)}`,
+    }).success,
+    false,
+  );
+  assert.equal(
+    JobDraftSchema.safeParse({
+      ...validJobDraft,
+      applicationUrl: `https://jobs.example/${'x'.repeat(4_100)}`,
+    }).success,
+    false,
+  );
+});

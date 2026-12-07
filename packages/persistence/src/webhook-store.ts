@@ -16,6 +16,7 @@ import type { DeliveryClaimRow, OutboxClaimRow } from './webhook-mappers.ts';
 import { PostgresWebhookSubscriptionStore } from './webhook-subscription-store.ts';
 
 const WEBHOOK_FAILURE_DISABLE_THRESHOLD = 8;
+const DISABLED_DELIVERY_SWEEP_BATCH_SIZE = 500;
 
 export class PostgresWebhookStore
   extends PostgresWebhookSubscriptionStore
@@ -148,23 +149,41 @@ export class PostgresWebhookStore
         }
       }
 
-      const subscriptions = await tx.webhookSubscription.findMany({
-        where: { enabled: true },
-        select: { id: true, eventTypes: true },
-      });
-      const deliveries = events.flatMap(({ id, event }) =>
-        subscriptions
-          .filter((subscription) => subscription.eventTypes.includes(event.type))
-          .map((subscription) => ({
+      if (events.length > 0) {
+        // Filter at the database boundary; the GIN array index supports hasSome.
+        const eventTypes = [...new Set(events.map(({ event }) => event.type))];
+        const eventTypeSet = new Set<string>(eventTypes);
+        const subscriptions = await tx.webhookSubscription.findMany({
+          where: { enabled: true, eventTypes: { hasSome: eventTypes } },
+          select: { id: true, eventTypes: true },
+        });
+        const subscriptionsByEventType = new Map<string, typeof subscriptions>();
+
+        for (const subscription of subscriptions) {
+          for (const eventType of new Set(subscription.eventTypes)) {
+            if (!eventTypeSet.has(eventType)) {
+              continue;
+            }
+
+            const matching = subscriptionsByEventType.get(eventType) ?? [];
+
+            matching.push(subscription);
+            subscriptionsByEventType.set(eventType, matching);
+          }
+        }
+
+        const deliveries = events.flatMap(({ id, event }) =>
+          (subscriptionsByEventType.get(event.type) ?? []).map((subscription) => ({
             id: randomUUID(),
             eventId: id,
             subscriptionId: subscription.id,
             status: 'pending',
           })),
-      );
+        );
 
-      if (deliveries.length > 0) {
-        await tx.webhookDelivery.createMany({ data: deliveries, skipDuplicates: true });
+        if (deliveries.length > 0) {
+          await tx.webhookDelivery.createMany({ data: deliveries, skipDuplicates: true });
+        }
       }
 
       if (events.length > 0) {
@@ -435,6 +454,8 @@ export class PostgresWebhookStore
             AND (delivery.lease_until IS NULL OR delivery.lease_until < clock_timestamp())
           )
         )
+      ORDER BY delivery.created_at ASC, delivery.id ASC
+      LIMIT ${DISABLED_DELIVERY_SWEEP_BATCH_SIZE}
       FOR UPDATE OF delivery SKIP LOCKED
     `);
     const deliveryIds = deliveries.map(({ id }) => id);
@@ -454,21 +475,19 @@ export class PostgresWebhookStore
       },
     });
 
-    for (const delivery of deliveries) {
-      if (delivery.status === 'delivering') {
-        await tx.webhookDeliveryAttempt.updateMany({
-          where: {
-            deliveryId: delivery.id,
-            attemptNumber: delivery.attempts,
-            status: 'pending',
-          },
-          data: {
-            status: 'abandoned',
-            completedAt: new Date(),
-            error: 'Subscription was disabled before delivery completed',
-          },
-        });
-      }
+    const expiredDeliveryIds = deliveries
+      .filter((delivery) => delivery.status === 'delivering')
+      .map((delivery) => delivery.id);
+
+    if (expiredDeliveryIds.length > 0) {
+      await tx.webhookDeliveryAttempt.updateMany({
+        where: { deliveryId: { in: expiredDeliveryIds }, status: 'pending' },
+        data: {
+          status: 'abandoned',
+          completedAt: new Date(),
+          error: 'Subscription was disabled before delivery completed',
+        },
+      });
     }
   }
 }
