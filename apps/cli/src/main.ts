@@ -6,8 +6,10 @@ import { createDefaultAdapters } from '@relay/adapter-catalog';
 import { createRelayLogger } from '@relay/observability';
 import { RelayApplication } from '@relay/application';
 import { BoardStatusSchema, DiscoveryCandidateSchema } from '@relay/discovery';
+import { EmploymentTypeSchema, WorkplaceTypeSchema } from '@relay/domain';
 import type { DiscoveryCandidate } from '@relay/discovery';
 import { SyncRunStatusSchema } from '@relay/ingestion';
+import type { JobSearchPage } from '@relay/ingestion';
 import {
   PostgresBoardRegistry,
   PostgresIngestionStore,
@@ -56,6 +58,10 @@ Boards:
 
 Jobs and sync:
   jobs list [--provider <provider>] [--board-id <id>] [--limit <n>] [--offset <n>]
+  jobs search <query> [--provider <provider>] [--board-id <id>] [--employment-type <type> ...]
+              [--country-code <ISO-2> ...] [--workplace-type <type> ...]
+              [--published-after <timestamp>] [--published-before <timestamp>]
+              [--limit <1-50>] [--cursor <opaque-cursor>]
   sync board <provider> <board-id>
   sync verified
   sync-runs list [--provider <provider>] [--board-id <id>] [--status <status>] [--limit <n>] [--offset <n>]
@@ -69,6 +75,12 @@ Options:
       --board-id <id>    Filter by board ID
       --limit <n>        Page size (default 50, maximum 500)
       --offset <n>       Page offset (default 0)
+      --employment-type  Repeatable canonical employment type filter
+      --country-code     Repeatable ISO Alpha-2 country filter
+      --workplace-type   Repeatable workplace type filter
+      --published-after  Inclusive publication timestamp lower bound
+      --published-before Inclusive publication timestamp upper bound
+      --cursor           Opaque search continuation cursor
   -h, --help             Show this help
 
 Exit codes:
@@ -272,6 +284,60 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
         limit: parseLimit(invocation),
         offset: parseOffset(invocation),
       });
+    }
+
+    if (command === 'jobs' && subcommand === 'search') {
+      const query = invocation.positionals.join(' ').normalize('NFC').trim().replace(/\\s+/gu, ' ');
+      const provider = parseOptionalProvider(invocation.provider);
+      let page: JobSearchPage;
+
+      try {
+        page = await application.jobs.searchJobsPage({
+          query,
+          limit: Number(invocation.limit ?? 20),
+          ...(provider === undefined ? {} : { provider }),
+          ...(invocation.boardId === undefined ? {} : { boardId: invocation.boardId }),
+          ...(invocation.employmentTypes === undefined
+            ? {}
+            : {
+                employmentTypes: invocation.employmentTypes.map((value) =>
+                  EmploymentTypeSchema.parse(value),
+                ),
+              }),
+          ...(invocation.countryCodes === undefined
+            ? {}
+            : { countryCodes: invocation.countryCodes.map((value) => value.toUpperCase()) }),
+          ...(invocation.workplaceTypes === undefined
+            ? {}
+            : {
+                workplaceTypes: invocation.workplaceTypes.map((value) =>
+                  WorkplaceTypeSchema.parse(value),
+                ),
+              }),
+          ...(invocation.publishedAfter === undefined
+            ? {}
+            : { publishedAfter: invocation.publishedAfter }),
+          ...(invocation.publishedBefore === undefined
+            ? {}
+            : { publishedBefore: invocation.publishedBefore }),
+          ...(invocation.cursor === undefined ? {} : { cursor: invocation.cursor }),
+        });
+      } catch (error) {
+        if (error instanceof RangeError || error instanceof TypeError) {
+          throw new CliError(error.message, 'INVALID_SEARCH_REQUEST', 2);
+        }
+
+        throw error;
+      }
+
+      return {
+        data: page.jobs,
+        page: {
+          limit: Number(invocation.limit ?? 20),
+          hasMore: page.nextCursor !== undefined,
+          ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+        },
+      };
     }
 
     if (command === 'sync' && subcommand === 'board') {

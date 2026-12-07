@@ -853,7 +853,7 @@ function isUniqueConstraintError(error: unknown): boolean {
 }
 
 function normalizeSearchQuery(value: string): string {
-  const normalized = value.normalize('NFC').trim().replace(/\\s+/gu, ' ');
+  const normalized = value.normalize('NFC').trim().replace(/\s+/gu, ' ');
 
   if (normalized.length === 0 || Buffer.byteLength(normalized, 'utf8') > 256) {
     throw new RangeError('Search query must contain 1–256 UTF-8 bytes');
@@ -873,9 +873,7 @@ function normalizeSearchLimit(value: number | undefined): number {
 }
 
 function parseSearchDate(value: string, field: string): Date {
-  if (
-    !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$/u.test(value)
-  ) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value)) {
     throw new RangeError(`${field} must be an ISO timestamp with an explicit offset`);
   }
 

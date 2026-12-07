@@ -240,7 +240,7 @@ export class InMemoryIngestionStore implements IngestionStore {
 
   async searchJobs(filter: JobSearchFilter): Promise<readonly JobDraft[]> {
     const query = normalizeSearchText(filter.query);
-    const terms = query.split(/\\s+/u).filter(Boolean);
+    const terms = query.split(/\s+/u).filter(Boolean);
     const limit = normalizeSearchLimit(filter.limit);
 
     return [...this.jobs.values()]
@@ -316,7 +316,7 @@ export class InMemoryIngestionStore implements IngestionStore {
 }
 
 function normalizeSearchText(value: string): string {
-  const normalized = value.normalize('NFC').trim().replace(/\\s+/gu, ' ');
+  const normalized = value.normalize('NFC').trim().replace(/\s+/gu, ' ');
 
   if (normalized.length === 0 || Buffer.byteLength(normalized, 'utf8') > 256) {
     throw new RangeError('Search query must contain 1–256 UTF-8 bytes');

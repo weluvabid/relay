@@ -46,7 +46,7 @@ The search document is updated automatically when the indexed job columns change
 
 ### PostgreSQL search foundation and persistence query
 
-The PostgreSQL index migration and persistence search operation are implemented.
+The PostgreSQL index migration and persistence search operation are implemented. REST, GraphQL, and CLI now expose the same search filter and cursor-page contract.
 
 - `searchJobs` is a separate application/store operation; `listJobs` retains its existing offset-pagination contract.
 - Search input is normalized to NFC, whitespace is collapsed, and query size is bounded to 256 UTF-8 bytes.
@@ -66,6 +66,13 @@ The persistence layer now exposes a separate `searchJobsPage` operation with sig
 - PostgreSQL applies a lexicographic continuation predicate over the exact relevance ordering; it fetches one extra row to determine whether a next cursor exists.
 - The API requires an independently generated `RELAY_SEARCH_CURSOR_SECRET` (at least 32 characters). Configure the same secret across API instances to keep cursors portable.
 - Cursor pagination is eventually consistent across concurrent ingestion, as described below.
+
+### CLI search
+
+- Added `jobs search <query>` with repeatable `--employment-type`, `--country-code`, and `--workplace-type` filters, plus provider, board, publication-time, limit, and cursor options.
+- The CLI calls the application `searchJobsPage` use case directly; it does not duplicate search SQL or implement a second pagination format.
+- JSON output mirrors the REST/GraphQL page envelope (`data` and `page`); human output prints the result table and next cursor for continuation.
+- The CLI uses `RELAY_SEARCH_CURSOR_SECRET` through the PostgreSQL store. Configure the same secret used by API instances when continuing a cursor across CLI/API clients.
 
 ## Query and ranking
 
@@ -90,7 +97,7 @@ A search cursor is valid only for the exact normalized query/filter fingerprint.
 - Add a dedicated `searchJobs` application use case and persistence query contract.
 - Expose `GET /v1/jobs/search` with the same authentication and response conventions as existing REST routes.
 - Expose a GraphQL `searchJobs(input: JobSearchInput!)` field returning a page and opaque cursor.
-- Add `relay jobs search` to the CLI after REST/GraphQL semantics are stable.
+- Add `relay jobs search` to the CLI after REST/GraphQL semantics are stable. **Implemented:** the CLI now uses the same application-level `searchJobsPage` contract and signed cursor semantics.
 - Do not overload `listJobs`; its existing provider/board filters and offset pagination remain backward compatible.
 
 ## Acceptance tests

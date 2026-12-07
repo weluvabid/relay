@@ -671,6 +671,7 @@ await test(
         source: { provider, boardId, externalId, canonicalUrl: url },
         title,
         description,
+        publishedAt: '2026-06-01T00:00:00Z',
         department: 'Platform Engineering',
         employmentType: 'FULL_TIME',
         locations: [{ countryCode, workplaceType: 'REMOTE' }],
@@ -707,6 +708,20 @@ await test(
 
       assert.equal(titleResults[0]?.source.externalId, 'title-match');
       assert.equal(titleResults.length, 2);
+      assert.equal(
+        (
+          await store.searchJobs({
+            query: '  Staff   Platform Engineer  ',
+            publishedAfter: '2026-01-01T00:00:00Z',
+            publishedBefore: '2027-01-01T00:00:00+00:00',
+          })
+        ).length,
+        2,
+      );
+      await assert.rejects(
+        store.searchJobs({ query: 'engineer', publishedAfter: '2026-01-01T00:00:00' }),
+        /explicit offset/u,
+      );
 
       const firstPage = await store.searchJobsPage({
         query: 'Staff Platform Engineer',

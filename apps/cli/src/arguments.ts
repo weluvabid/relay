@@ -12,6 +12,12 @@ export interface CliInvocation {
   readonly boardId: string | undefined;
   readonly limit: string | undefined;
   readonly offset: string | undefined;
+  readonly cursor: string | undefined;
+  readonly employmentTypes: readonly string[] | undefined;
+  readonly countryCodes: readonly string[] | undefined;
+  readonly workplaceTypes: readonly string[] | undefined;
+  readonly publishedAfter: string | undefined;
+  readonly publishedBefore: string | undefined;
 }
 
 export function parseInvocation(args: readonly string[]): CliInvocation {
@@ -26,6 +32,12 @@ export function parseInvocation(args: readonly string[]): CliInvocation {
       'board-id': { type: 'string' },
       limit: { type: 'string' },
       offset: { type: 'string' },
+      cursor: { type: 'string' },
+      'employment-type': { type: 'string', multiple: true },
+      'country-code': { type: 'string', multiple: true },
+      'workplace-type': { type: 'string', multiple: true },
+      'published-after': { type: 'string' },
+      'published-before': { type: 'string' },
     },
     allowPositionals: true,
     strict: true,
@@ -45,6 +57,12 @@ export function parseInvocation(args: readonly string[]): CliInvocation {
     boardId: parsed.values['board-id'],
     limit: parsed.values.limit,
     offset: parsed.values.offset,
+    cursor: parsed.values.cursor,
+    employmentTypes: parsed.values['employment-type'],
+    countryCodes: parsed.values['country-code'],
+    workplaceTypes: parsed.values['workplace-type'],
+    publishedAfter: parsed.values['published-after'],
+    publishedBefore: parsed.values['published-before'],
   };
 }
 

@@ -1,4 +1,5 @@
 import { BoardStatusSchema } from '@relay/discovery';
+import { EmploymentTypeSchema, ISODateTimeSchema, WorkplaceTypeSchema } from '@relay/domain';
 import { SyncRunStatusSchema } from '@relay/ingestion';
 
 import type { CliInvocation } from './arguments.ts';
@@ -6,6 +7,7 @@ import {
   CliError,
   parseJsonStatus,
   parseLimit,
+  parseIntegerOptionForCli,
   parseOffset,
   parseOptionalProvider,
   parseProvider,
@@ -65,6 +67,84 @@ export function validateInvocation(invocation: CliInvocation): void {
     parseOptionalProvider(invocation.provider);
     parseLimit(invocation);
     parseOffset(invocation);
+
+    return;
+  }
+
+  if (command === 'jobs' && subcommand === 'search') {
+    if (invocation.positionals.length === 0) {
+      throw new CliError('jobs search requires a query', 'INVALID_ARGUMENTS', 2);
+    }
+
+    const query = invocation.positionals.join(' ').normalize('NFC').trim().replace(/\\s+/gu, ' ');
+
+    if (query.length === 0 || Buffer.byteLength(query, 'utf8') > 256) {
+      throw new CliError(
+        'Search query must contain 1–256 UTF-8 bytes after normalization',
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+
+    parseOptionalProvider(invocation.provider);
+
+    if (invocation.boardId !== undefined && invocation.boardId.trim().length === 0) {
+      throw new CliError('--board-id must not be blank', 'INVALID_ARGUMENTS', 2);
+    }
+
+    const limit = parseIntegerOptionForCli(invocation.limit, 'limit', 20, 50);
+
+    if (limit < 1) {
+      throw new CliError('--limit must be between 1 and 50', 'INVALID_ARGUMENTS', 2);
+    }
+
+    for (const values of [
+      invocation.employmentTypes,
+      invocation.countryCodes,
+      invocation.workplaceTypes,
+    ]) {
+      if (values !== undefined && values.length > 20) {
+        throw new CliError('Search filters accept at most 20 values each', 'INVALID_ARGUMENTS', 2);
+      }
+    }
+
+    for (const value of invocation.employmentTypes ?? []) {
+      if (!EmploymentTypeSchema.safeParse(value).success) {
+        throw new CliError(`Invalid employment type: ${value}`, 'INVALID_ARGUMENTS', 2);
+      }
+    }
+
+    for (const value of invocation.countryCodes ?? []) {
+      if (!/^[A-Za-z]{2}$/u.test(value)) {
+        throw new CliError(`Invalid country code: ${value}`, 'INVALID_ARGUMENTS', 2);
+      }
+    }
+
+    for (const value of invocation.workplaceTypes ?? []) {
+      if (!WorkplaceTypeSchema.safeParse(value).success) {
+        throw new CliError(`Invalid workplace type: ${value}`, 'INVALID_ARGUMENTS', 2);
+      }
+    }
+
+    for (const [name, value] of [
+      ['published-after', invocation.publishedAfter],
+      ['published-before', invocation.publishedBefore],
+    ] as const) {
+      if (value !== undefined && !ISODateTimeSchema.safeParse(value).success) {
+        throw new CliError(
+          `--${name} must be an ISO timestamp with an offset`,
+          'INVALID_ARGUMENTS',
+          2,
+        );
+      }
+    }
+
+    if (
+      invocation.cursor !== undefined &&
+      (invocation.cursor.length === 0 || invocation.cursor.length > 2_048)
+    ) {
+      throw new CliError('--cursor must contain 1–2048 characters', 'INVALID_ARGUMENTS', 2);
+    }
 
     return;
   }

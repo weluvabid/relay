@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { parseInvocation } from '../src/arguments.ts';
+import { CliError } from '../src/helpers.ts';
+import { validateInvocation } from '../src/validation.ts';
+
+await test('jobs search accepts a normalized query and repeated structured filters', () => {
+  const invocation = parseInvocation([
+    'jobs',
+    'search',
+    'senior',
+    'engineer',
+    '--employment-type',
+    'FULL_TIME',
+    '--employment-type',
+    'CONTRACT',
+    '--country-code',
+    'us',
+    '--workplace-type',
+    'REMOTE',
+    '--published-after',
+    '2026-01-01T00:00:00Z',
+    '--limit',
+    '25',
+  ]);
+
+  assert.doesNotThrow(() => validateInvocation(invocation));
+});
+
+await test('jobs search rejects a missing, oversized, or blank query', () => {
+  for (const args of [
+    ['jobs', 'search'],
+    ['jobs', 'search', '   '],
+    ['jobs', 'search', 'x'.repeat(257)],
+  ]) {
+    assert.throws(
+      () => validateInvocation(parseInvocation(args)),
+      (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+    );
+  }
+});
+
+await test('jobs search rejects invalid enum, country, date, and page-size filters', () => {
+  const invalidArguments = [
+    ['jobs', 'search', 'engineer', '--employment-type', 'PERMANENT'],
+    ['jobs', 'search', 'engineer', '--country-code', 'USA'],
+    ['jobs', 'search', 'engineer', '--workplace-type', 'ANYWHERE'],
+    ['jobs', 'search', 'engineer', '--published-after', 'yesterday'],
+    ['jobs', 'search', 'engineer', '--limit', '0'],
+    ['jobs', 'search', 'engineer', '--limit', '51'],
+  ];
+
+  for (const args of invalidArguments) {
+    assert.throws(
+      () => validateInvocation(parseInvocation(args)),
+      (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+    );
+  }
+});

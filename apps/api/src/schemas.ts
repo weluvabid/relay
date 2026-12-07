@@ -62,7 +62,7 @@ const SearchStringSet = <T extends z.ZodType>(itemSchema: T) =>
 
 export const JobSearchQuerySchema = z.strictObject({
   query: z.string().refine((value) => {
-    const normalized = value.normalize('NFC').trim().replace(/\\s+/gu, ' ');
+    const normalized = value.normalize('NFC').trim().replace(/\s+/gu, ' ');
 
     return normalized.length > 0 && Buffer.byteLength(normalized, 'utf8') <= 256;
   }, 'query must contain 1–256 UTF-8 bytes after normalization'),

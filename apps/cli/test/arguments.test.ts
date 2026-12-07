@@ -41,3 +41,32 @@ await test('integer options reject malformed and unsafe values', () => {
   assert.throws(() => parseIntegerOption('1.5', 'limit', 10, 500), /non-negative integer/);
   assert.throws(() => parseIntegerOption('501', 'limit', 10, 500), /between 0 and 500/);
 });
+
+await test('CLI parser preserves repeatable job-search filters and cursor options', () => {
+  const invocation = parseInvocation([
+    'jobs',
+    'search',
+    'senior',
+    'software',
+    'engineer',
+    '--employment-type',
+    'FULL_TIME',
+    '--employment-type=CONTRACT',
+    '--country-code',
+    'us',
+    '--country-code=GB',
+    '--workplace-type',
+    'REMOTE',
+    '--cursor',
+    'opaque-token',
+    '--limit',
+    '25',
+  ]);
+
+  assert.deepEqual(invocation.positionals, ['senior', 'software', 'engineer']);
+  assert.deepEqual(invocation.employmentTypes, ['FULL_TIME', 'CONTRACT']);
+  assert.deepEqual(invocation.countryCodes, ['us', 'GB']);
+  assert.deepEqual(invocation.workplaceTypes, ['REMOTE']);
+  assert.equal(invocation.cursor, 'opaque-token');
+  assert.equal(invocation.limit, '25');
+});

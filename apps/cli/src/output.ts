@@ -59,6 +59,46 @@ export function writeResult(value: unknown, json: boolean): void {
     return;
   }
 
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'data' in value &&
+    Array.isArray((value as { data?: unknown }).data) &&
+    'page' in value
+  ) {
+    const result = value as {
+      readonly data: readonly Record<string, unknown>[];
+      readonly page: {
+        readonly limit: number;
+        readonly hasMore: boolean;
+        readonly nextCursor?: string;
+      };
+    };
+    const rows = result.data;
+
+    if (rows.length > 0) {
+      writeHumanTable(rows, [
+        { label: 'provider', value: (row) => nestedValue(row, 'source', 'provider') },
+        { label: 'board', value: (row) => nestedValue(row, 'source', 'boardId') },
+        { label: 'title', value: (row) => row.title },
+        { label: 'employment', value: (row) => row.employmentType },
+        { label: 'location', value: (row) => row.locations },
+      ]);
+    } else {
+      process.stdout.write('No results.\n');
+    }
+
+    process.stdout.write(
+      `\n${rows.length} result(s); has more: ${result.page.hasMore ? 'yes' : 'no'}\n`,
+    );
+
+    if (result.page.nextCursor !== undefined) {
+      process.stdout.write(`Next cursor: ${result.page.nextCursor}\n`);
+    }
+
+    return;
+  }
+
   if (Array.isArray(value)) {
     if (value.length > 0 && typeof value[0] === 'object' && value[0] !== null) {
       const rows = value as readonly Record<string, unknown>[];
