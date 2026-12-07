@@ -5,6 +5,14 @@ const ALGORITHM = 'aes-256-gcm';
 const VERSION = 'enc:v1';
 const AAD = Buffer.from('relay:webhook-secret:v1');
 const Base64UrlSchema = z.base64url();
+const Base64KeySchema = z.base64();
+const EncryptedEnvelopeSchema = z.tuple([
+  z.literal('enc'),
+  z.literal('v1'),
+  Base64UrlSchema,
+  Base64UrlSchema,
+  Base64UrlSchema,
+]);
 
 export interface WebhookSecretCipher {
   encrypt(secret: string): string;
@@ -13,7 +21,9 @@ export interface WebhookSecretCipher {
 }
 
 export function createWebhookSecretCipher(encodedKey: string): WebhookSecretCipher {
-  const key = Buffer.from(encodedKey, 'base64');
+  const normalizedKey = encodedKey.endsWith('=') ? encodedKey : `${encodedKey}=`;
+  const parsedKey = Base64KeySchema.safeParse(normalizedKey);
+  const key = parsedKey.success ? Buffer.from(parsedKey.data, 'base64') : Buffer.alloc(0);
   const canonicalKey = key.toString('base64');
   const unpaddedCanonicalKey = canonicalKey.replaceAll('=', '');
 
@@ -52,29 +62,16 @@ export function createWebhookSecretCipher(encodedKey: string): WebhookSecretCiph
         throw new Error('Stored webhook secret has an unsupported encryption version');
       }
 
-      const [, version, nonceValue, tagValue, ciphertextValue, extra] = value.split(':');
+      const parsedEnvelope = EncryptedEnvelopeSchema.safeParse(value.split(':'));
 
-      if (
-        version !== 'v1' ||
-        nonceValue === undefined ||
-        tagValue === undefined ||
-        ciphertextValue === undefined ||
-        extra !== undefined
-      ) {
-        throw new Error('Stored webhook secret has an unsupported encryption envelope');
+      if (!parsedEnvelope.success) {
+        throw new Error('Stored webhook secret has an unsupported or invalid encryption envelope');
       }
 
-      const parsedNonce = Base64UrlSchema.safeParse(nonceValue);
-      const parsedTag = Base64UrlSchema.safeParse(tagValue);
-      const parsedCiphertext = Base64UrlSchema.safeParse(ciphertextValue);
-
-      if (!parsedNonce.success || !parsedTag.success || !parsedCiphertext.success) {
-        throw new Error('Stored webhook secret has an invalid encryption envelope');
-      }
-
-      const nonce = Buffer.from(parsedNonce.data, 'base64url');
-      const tag = Buffer.from(parsedTag.data, 'base64url');
-      const ciphertext = Buffer.from(parsedCiphertext.data, 'base64url');
+      const [, , nonceValue, tagValue, ciphertextValue] = parsedEnvelope.data;
+      const nonce = Buffer.from(nonceValue, 'base64url');
+      const tag = Buffer.from(tagValue, 'base64url');
+      const ciphertext = Buffer.from(ciphertextValue, 'base64url');
 
       if (nonce.length !== 12 || tag.length !== 16 || ciphertext.length === 0) {
         throw new Error('Stored webhook secret has an invalid encryption envelope');

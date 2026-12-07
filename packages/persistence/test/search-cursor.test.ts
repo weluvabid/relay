@@ -55,3 +55,14 @@ await test('search cursor validates secret strength and cursor lifetime', () => 
   assert.throws(() => createSearchCursorCodec('short'), /at least 32/u);
   assert.throws(() => createSearchCursorCodec(secret, { ttlMs: 100 }), /TTL/u);
 });
+
+await test('search fingerprints are stable across object key order and omit undefined fields', () => {
+  assert.equal(
+    fingerprintSearchInput({ query: 'engineer', filters: { country: 'IN', remote: true } }),
+    fingerprintSearchInput({ filters: { remote: true, country: 'IN' }, query: 'engineer' }),
+  );
+  assert.equal(
+    fingerprintSearchInput({ query: 'engineer', omitted: undefined }),
+    fingerprintSearchInput({ query: 'engineer' }),
+  );
+});

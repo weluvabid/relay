@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import stableStringify from 'fast-json-stable-stringify';
 import * as z from 'zod';
 
 import { ISODateTimeSchema } from '@relay/domain';
@@ -6,11 +7,13 @@ import { ISODateTimeSchema } from '@relay/domain';
 const CURSOR_VERSION = 1;
 const MAX_CURSOR_BYTES = 2_048;
 const DEFAULT_TTL_MS = 15 * 60 * 1_000;
-const FingerprintSchema = z.string().refine((value) => {
-  const bytes = Buffer.from(value, 'hex');
-
-  return bytes.byteLength === 32 && bytes.toString('hex') === value;
-}, 'Expected a SHA-256 hexadecimal digest');
+const FingerprintSchema = z
+  .hash('sha256')
+  .refine(
+    (value) => value === value.toLowerCase(),
+    'Expected a lowercase SHA-256 hexadecimal digest',
+  );
+const SearchCursorTokenSchema = z.tuple([z.base64url(), z.base64url()]);
 const SearchCursorPayloadSchema = z.strictObject({
   version: z.literal(CURSOR_VERSION),
   issuedAt: z.number().int().safe(),
@@ -90,28 +93,19 @@ export function createSearchCursorCodec(
     decode(token, expectedFingerprint) {
       validateFingerprint(expectedFingerprint);
 
-      const tokenParts = token.split('.');
-
-      if (
-        token.length === 0 ||
-        Buffer.byteLength(token, 'utf8') > MAX_CURSOR_BYTES ||
-        tokenParts.length !== 2 ||
-        tokenParts[0] === undefined ||
-        tokenParts[1] === undefined
-      ) {
+      if (token.length === 0 || Buffer.byteLength(token, 'utf8') > MAX_CURSOR_BYTES) {
         throw new TypeError('Search cursor is malformed or exceeds the maximum size');
       }
 
-      const [encodedPayload, encodedSignature] = tokenParts;
+      const parsedToken = SearchCursorTokenSchema.safeParse(token.split('.'));
+
+      if (!parsedToken.success) {
+        throw new TypeError('Search cursor is malformed or exceeds the maximum size');
+      }
+
+      const [encodedPayload, encodedSignature] = parsedToken.data;
       const payloadBytes = Buffer.from(encodedPayload, 'base64url');
       const suppliedSignature = Buffer.from(encodedSignature, 'base64url');
-
-      if (
-        payloadBytes.toString('base64url') !== encodedPayload ||
-        suppliedSignature.toString('base64url') !== encodedSignature
-      ) {
-        throw new TypeError('Search cursor is malformed or exceeds the maximum size');
-      }
 
       const expectedSignature = sign(encodedPayload);
 
@@ -155,7 +149,9 @@ export function createSearchCursorCodec(
 }
 
 export function fingerprintSearchInput(value: unknown): string {
-  return createHash('sha256').update(stableSerialize(value), 'utf8').digest('hex');
+  return createHash('sha256')
+    .update(stableStringify(value) ?? 'null', 'utf8')
+    .digest('hex');
 }
 
 function validateFingerprint(value: string): void {
@@ -168,22 +164,4 @@ function validatePosition(value: SearchCursorPosition): void {
   if (!SearchCursorPayloadSchema.shape.position.safeParse(value).success) {
     throw new TypeError('Search cursor position is invalid');
   }
-}
-
-function stableSerialize(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value) ?? 'null';
-  }
-
-  if (Array.isArray(value)) {
-    return `[${value.map(stableSerialize).join(',')}]`;
-  }
-
-  const entries = Object.entries(value)
-    .filter(([, entry]) => entry !== undefined)
-    .sort(([left], [right]) => left.localeCompare(right));
-
-  return `{${entries
-    .map(([key, entry]) => `${JSON.stringify(key)}:${stableSerialize(entry)}`)
-    .join(',')}}`;
 }

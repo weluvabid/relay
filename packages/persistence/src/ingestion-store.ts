@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import stableStringify from 'fast-json-stable-stringify';
 
 import { CountryCodeSchema, ISODateTimeSchema, JobDraftSchema } from '@relay/domain';
 import type { JobDraft } from '@relay/domain';
@@ -112,7 +113,7 @@ export class PostgresIngestionStore implements IngestionStore {
     const parsedJobs = input.jobs.map((job) => JobDraftSchema.parse(job));
     const cursorKey = input.cursor === undefined ? 'initial' : `cursor:${input.cursor}`;
     const contentHash = createHash('sha256')
-      .update(stableSerialize({ jobs: parsedJobs, nextCursor: input.nextCursor ?? null }))
+      .update(stableStringify({ jobs: parsedJobs, nextCursor: input.nextCursor ?? null }) ?? 'null')
       .digest('hex');
 
     try {
@@ -215,7 +216,7 @@ export class PostgresIngestionStore implements IngestionStore {
           const persistedJob = mergeJobDraft(existing?.job, job);
           const changed =
             existing === undefined ||
-            stableSerialize(existing.job) !== stableSerialize(persistedJob);
+            stableStringify(existing.job) !== stableStringify(persistedJob);
           const eventType =
             existing === undefined ? 'job.created' : changed ? 'job.updated' : undefined;
           const revision = existing === undefined ? 1 : existing.revision + (changed ? 1 : 0);
@@ -714,24 +715,6 @@ function buildSearchCursorPredicate(position: SearchCursorPosition): Prisma.Sql 
       )
     )
   `;
-}
-
-function stableSerialize(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value) ?? 'null';
-  }
-
-  if (Array.isArray(value)) {
-    return `[${value.map(stableSerialize).join(',')}]`;
-  }
-
-  const entries = Object.entries(value)
-    .filter(([, entryValue]) => entryValue !== undefined)
-    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-
-  return `{${entries
-    .map(([key, entryValue]) => `${JSON.stringify(key)}:${stableSerialize(entryValue)}`)
-    .join(',')}}`;
 }
 
 function mergeJobDraft(existing: JobDraft | undefined, incoming: JobDraft): JobDraft {

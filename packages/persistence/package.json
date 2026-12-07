@@ -11,6 +11,7 @@
     "@relay/domain": "workspace:*",
     "@relay/ingestion": "workspace:*",
     "@relay/events": "workspace:*",
+    "fast-json-stable-stringify": "2.1.0",
     "zod": "4.6.7"
   },
   "exports": {

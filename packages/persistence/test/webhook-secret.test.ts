@@ -37,3 +37,12 @@ await test('webhook secret cipher supports legacy plaintext during rolling migra
   assert.equal(cipher.isEncrypted('legacy-plaintext-secret'), false);
   assert.equal(cipher.decrypt('legacy-plaintext-secret'), 'legacy-plaintext-secret');
 });
+
+await test('webhook secret cipher accepts canonical padded and unpadded base64 keys', () => {
+  const paddedKey = Buffer.alloc(32, 9).toString('base64');
+  const unpaddedKey = paddedKey.replaceAll('=', '');
+  const cipher = createWebhookSecretCipher(unpaddedKey);
+  const encrypted = cipher.encrypt('whsec_unpadded-key');
+
+  assert.equal(cipher.decrypt(encrypted), 'whsec_unpadded-key');
+});
