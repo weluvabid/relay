@@ -57,7 +57,7 @@ The PostgreSQL index migration and persistence search operation are implemented.
 - Trigram similarity threshold is set transaction-locally for each search, avoiding pooled-connection configuration leakage.
 - Results use deterministic tie-breakers after relevance: publication time descending with nulls last, then provider, board, and external job identity ascending.
 
-The persistence layer now exposes a separate `searchJobsPage` operation with signed keyset continuation. The legacy `searchJobs` first-page method remains available, and `listJobs` retains its offset-pagination contract. Public REST/GraphQL contracts are the next implementation increment; do not expose offset pagination as a substitute for those contracts.
+The persistence layer now exposes a separate `searchJobsPage` operation with signed keyset continuation. The legacy `searchJobs` first-page method remains available, and `listJobs` retains its offset-pagination contract. REST `GET /v1/jobs/search` is now exposed with the dedicated cursor response contract. GraphQL `searchJobs(input)` remains the next API increment; do not expose offset pagination as a substitute for that contract.
 
 ### Signed keyset pagination
 

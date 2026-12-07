@@ -16,6 +16,8 @@ import {
   ImportCandidatesBodySchema,
   JobListQuerySchema,
   JobListResponseSchema,
+  JobSearchQuerySchema,
+  JobSearchResponseSchema,
   RunParamsSchema,
   SyncBoardResultSchema,
   SyncBoardResultsResponseSchema,
@@ -276,6 +278,60 @@ export function registerApiRoutes(
       });
 
       return pageResponse(jobs, limit, offset);
+    },
+  );
+
+  api.get(
+    '/v1/jobs/search',
+    {
+      schema: {
+        querystring: JobSearchQuerySchema,
+        response: { 200: JobSearchResponseSchema },
+      },
+    },
+    async (request) => {
+      const {
+        query,
+        limit,
+        cursor,
+        provider,
+        boardId,
+        employmentTypes,
+        countryCodes,
+        workplaceTypes,
+        publishedAfter,
+        publishedBefore,
+      } = request.query;
+
+      try {
+        const page = await application.jobs.searchJobsPage({
+          query,
+          limit,
+          ...(cursor === undefined ? {} : { cursor }),
+          ...(provider === undefined ? {} : { provider }),
+          ...(boardId === undefined ? {} : { boardId }),
+          ...(employmentTypes === undefined ? {} : { employmentTypes }),
+          ...(countryCodes === undefined ? {} : { countryCodes }),
+          ...(workplaceTypes === undefined ? {} : { workplaceTypes }),
+          ...(publishedAfter === undefined ? {} : { publishedAfter }),
+          ...(publishedBefore === undefined ? {} : { publishedBefore }),
+        });
+
+        return {
+          data: page.jobs,
+          page: {
+            limit,
+            hasMore: page.nextCursor !== undefined,
+            ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+          },
+        };
+      } catch (error) {
+        if (error instanceof RangeError || error instanceof TypeError) {
+          throw new ApiHttpError(400, 'INVALID_SEARCH_REQUEST', error.message);
+        }
+
+        throw error;
+      }
     },
   );
 }

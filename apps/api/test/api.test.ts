@@ -483,3 +483,51 @@ await test('GraphQL rejects invalid pagination and reports missing boards', asyn
     await server.close();
   }
 });
+
+await test('job search exposes a separate cursor-based REST contract', async () => {
+  const { server, application } = await createTestServer([
+    createJob('role-1'),
+    createJob('role-2'),
+  ]);
+
+  try {
+    await application.boards.discoverUrl('https://jobs.ashbyhq.com/acme');
+    await application.boards.verifyBoard('ashby', 'acme', {
+      signal: new AbortController().signal,
+    });
+    await application.jobs.syncBoard(
+      { provider: 'ashby', boardId: 'acme' },
+      new AbortController().signal,
+    );
+
+    const response = await server.inject({
+      method: 'GET',
+      url: '/v1/jobs/search?query=Job&provider=ashby&boardId=acme&limit=10',
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().data.length, 2);
+    assert.equal(response.json().page.limit, 10);
+    assert.equal(response.json().page.hasMore, false);
+    assert.equal(response.json().page.nextCursor, undefined);
+
+    const missingQuery = await server.inject({
+      method: 'GET',
+      url: '/v1/jobs/search?limit=10',
+    });
+    const oversizedQuery = await server.inject({
+      method: 'GET',
+      url: `/v1/jobs/search?query=${encodeURIComponent('é'.repeat(129))}`,
+    });
+    const invalidFilter = await server.inject({
+      method: 'GET',
+      url: '/v1/jobs/search?query=Job&countryCodes=USA',
+    });
+
+    assert.equal(missingQuery.statusCode, 400);
+    assert.equal(oversizedQuery.statusCode, 400);
+    assert.equal(invalidFilter.statusCode, 400);
+  } finally {
+    await server.close();
+  }
+});

@@ -3,9 +3,11 @@ import * as z from 'zod';
 import { BoardRecordSchema, BoardStatusSchema, DiscoveryCandidateSchema } from '@relay/discovery';
 import {
   ATSProviderSchema,
+  EmploymentTypeSchema,
   HttpUrlSchema,
-  NonBlankStringSchema,
   JobDraftSchema,
+  NonBlankStringSchema,
+  WorkplaceTypeSchema,
 } from '@relay/domain';
 import { SyncRunSchema, SyncRunStatusSchema, SyncFailureSchema } from '@relay/ingestion';
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_OFFSET, MAX_PAGE_SIZE } from './shared/pagination.ts';
@@ -50,6 +52,43 @@ export const BoardListQuerySchema = PaginationQuerySchema.extend({
 export const JobListQuerySchema = PaginationQuerySchema.extend({
   provider: ATSProviderSchema.optional(),
   boardId: NonBlankStringSchema.optional(),
+});
+
+const SearchStringSet = <T extends z.ZodType>(itemSchema: T) =>
+  z.preprocess(
+    (value: unknown) => (typeof value === 'string' ? [value] : value),
+    z.array(itemSchema).max(20).optional(),
+  );
+
+export const JobSearchQuerySchema = z.strictObject({
+  query: z.string().refine((value) => {
+    const normalized = value.normalize('NFC').trim().replace(/\\s+/gu, ' ');
+
+    return normalized.length > 0 && Buffer.byteLength(normalized, 'utf8') <= 256;
+  }, 'query must contain 1–256 UTF-8 bytes after normalization'),
+  provider: ATSProviderSchema.optional(),
+  boardId: NonBlankStringSchema.optional(),
+  employmentTypes: SearchStringSet(EmploymentTypeSchema),
+  countryCodes: SearchStringSet(
+    z
+      .string()
+      .regex(/^[A-Za-z]{2}$/u)
+      .transform((value) => value.toUpperCase()),
+  ),
+  workplaceTypes: SearchStringSet(WorkplaceTypeSchema),
+  publishedAfter: z.iso.datetime({ offset: true }).optional(),
+  publishedBefore: z.iso.datetime({ offset: true }).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+  cursor: z.string().min(1).max(2_048).optional(),
+});
+
+export const JobSearchResponseSchema = z.strictObject({
+  data: z.array(JobDraftSchema).readonly(),
+  page: z.strictObject({
+    limit: z.number().int().positive(),
+    hasMore: z.boolean(),
+    nextCursor: z.string().optional(),
+  }),
 });
 
 export const SyncRunListQuerySchema = PaginationQuerySchema.extend({
