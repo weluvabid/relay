@@ -55,7 +55,12 @@ if (testFiles.length === 0) {
 }
 
 const watch = process.argv.slice(2).includes('--watch');
-const args = ['--test', ...(watch ? ['--watch'] : []), ...testFiles];
+const args = [
+  ...(process.env.RELAY_COVERAGE === '1' ? ['--experimental-test-coverage'] : []),
+  '--test',
+  ...(watch ? ['--watch'] : []),
+  ...testFiles,
+];
 const result = spawnSync(process.execPath, args, {
   cwd: rootDirectory,
   stdio: 'inherit',

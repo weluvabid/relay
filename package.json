@@ -18,6 +18,7 @@
     "typecheck": "node scripts/typecheck.mjs",
     "test": "node scripts/test-unit.mjs",
     "test:watch": "node scripts/test-unit.mjs --watch",
+    "test:coverage": "node scripts/test-coverage.mjs",
     "security:audit": "pnpm audit --audit-level high",
     "precommit": "pnpm check",
     "prepare": "sh ./scripts/install-hooks.sh",
@@ -38,7 +39,7 @@
     "stack:up": "node scripts/compose.mjs up -d --build",
     "stack:down": "node scripts/compose.mjs down",
     "stack:logs": "node scripts/compose.mjs logs -f --tail=200",
-    "test:adapters": "node --test adapters/*/test/*.test.ts packages/adapter-readiness/test/*.test.ts",
+    "test:adapters": "node scripts/test-adapters.mjs",
     "test:integration": "node scripts/test-integration.mjs",
     "test:all": "pnpm test && pnpm test:adapters && pnpm test:integration",
     "stack:destroy": "node scripts/compose.mjs down --volumes",
@@ -55,10 +56,5 @@
     "typescript": "5.9.3",
     "typescript-eslint": "8.74.0",
     "prisma": "7.10.1"
-  },
-  "pnpm": {
-    "overrides": {
-      "effect": "3.22.1"
-    }
   }
 }

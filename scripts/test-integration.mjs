@@ -292,7 +292,16 @@ async function main() {
   }
 
   process.stdout.write(`Running ${integrationTests.length} integration test file(s)...\n`);
-  run(process.execPath, ['--test', '--test-concurrency=1', ...integrationTests], testEnvironment);
+  run(
+    process.execPath,
+    [
+      ...(process.env.RELAY_COVERAGE === '1' ? ['--experimental-test-coverage'] : []),
+      '--test',
+      '--test-concurrency=1',
+      ...integrationTests,
+    ],
+    testEnvironment,
+  );
 
   process.stdout.write('\nIntegration tests passed.\n');
 }
