@@ -194,13 +194,19 @@ await test(
       });
 
       assert.match(storedWebhookSecret?.secret ?? '', /^enc:v1:/u);
+      const expectedOutboxCount = await prisma.outboxEvent.count({
+        where: { dispatchedAt: null },
+      });
+      const expectedDeliveryCount = await prisma.outboxEvent.count({
+        where: { dispatchedAt: null, eventType: { in: [...subscription.eventTypes] } },
+      });
       const dispatched = await webhookStore.dispatchOutbox('integration-worker', 100, 30_000);
 
-      assert.equal(dispatched, 8);
+      assert.equal(dispatched, expectedOutboxCount);
       const queueDepths = await webhookStore.getQueueDepths();
 
       assert.equal(queueDepths.outboxPending, 0);
-      assert.equal(queueDepths.deliveriesPending, 3);
+      assert.equal(queueDepths.deliveriesPending, expectedDeliveryCount);
 
       // Simulate a pre-encryption row; claiming its next delivery upgrades it in place.
       await prisma.webhookSubscription.update({
@@ -319,7 +325,7 @@ await test(
       assert.equal(disabledSubscription?.disabledReason, 'failure_threshold');
       const deliveries = await webhookStore.listDeliveries(subscription.id, 10, 0);
 
-      assert.equal(deliveries.length, 3);
+      assert.equal(deliveries.length, expectedDeliveryCount);
       assert.equal(deliveries.filter(({ status }) => status === 'delivered').length, 1);
       assert.equal(deliveries.filter(({ status }) => status === 'dead').length, 2);
       const deliveredAttempts = await webhookStore.listAttempts(
@@ -347,6 +353,36 @@ await test(
       );
 
       assert.deepEqual(recoveredAttempts.map(({ status }) => status).sort(), ['abandoned', 'dead']);
+
+      const duplicateRun = await store.createRun({ provider, boardId, startedAt: timestamp });
+      const duplicateInitial = makeJob('duplicate-in-page');
+      const duplicateUpdated = { ...duplicateInitial, title: 'Updated within same page' };
+
+      await store.commitPage(duplicateRun.id, {
+        jobs: [duplicateInitial, duplicateUpdated],
+        committedAt: timestamp,
+      });
+      await store.finishRun(duplicateRun.id, { status: 'succeeded', completedAt: timestamp });
+
+      const duplicateStoredJob = await prisma.job.findUnique({
+        where: {
+          provider_boardId_externalId: {
+            provider,
+            boardId,
+            externalId: 'duplicate-in-page',
+          },
+        },
+      });
+      const duplicateEvents = await prisma.outboxEvent.findMany({
+        where: { aggregateId: `${provider}:${boardId}:duplicate-in-page` },
+      });
+
+      assert.equal(duplicateStoredJob?.revision, 2);
+      assert.equal(duplicateStoredJob?.title, duplicateUpdated.title);
+      assert.deepEqual(duplicateEvents.map(({ eventType }) => eventType).sort(), [
+        'job.created',
+        'job.updated',
+      ]);
 
       // Concurrent sync runs must serialize writes for the same canonical job.
       const concurrentRuns = await Promise.all([

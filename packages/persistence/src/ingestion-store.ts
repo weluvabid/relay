@@ -62,6 +62,8 @@ type JobRow = Prisma.JobGetPayload<{
   };
 }>;
 
+const PAGE_JOB_BATCH_SIZE = 500;
+
 export class PostgresIngestionStore implements IngestionStore {
   private readonly prisma: PrismaClient;
 
@@ -143,36 +145,68 @@ export class PostgresIngestionStore implements IngestionStore {
           }
         }
 
+        const externalIds = [...new Set(parsedJobs.map((job) => job.source.externalId))];
+        const aggregateIds = externalIds
+          .map((externalId) => [run.provider, run.boardId, externalId].join(':'))
+          .sort();
+        const existingByExternalId = new Map<
+          string,
+          { readonly job: JobDraft; readonly revision: number }
+        >();
+
+        // Keep each SQL statement comfortably below PostgreSQL's bind-parameter
+        // limit while preserving one global lock order across the page.
+        for (let offset = 0; offset < aggregateIds.length; offset += PAGE_JOB_BATCH_SIZE) {
+          const lockBatch = aggregateIds.slice(offset, offset + PAGE_JOB_BATCH_SIZE);
+
+          await tx.$queryRaw<{ acquired: number }[]>(Prisma.sql`
+            WITH lock_keys(aggregate_id) AS MATERIALIZED (
+              VALUES ${Prisma.join(lockBatch.map((id) => Prisma.sql`(${id})`))}
+            ),
+            acquired_locks AS MATERIALIZED (
+              SELECT pg_advisory_xact_lock(hashtextextended(aggregate_id, 0))
+              FROM lock_keys
+              ORDER BY aggregate_id
+            )
+            SELECT count(*)::int4 AS acquired FROM acquired_locks
+          `);
+        }
+
+        for (let offset = 0; offset < externalIds.length; offset += PAGE_JOB_BATCH_SIZE) {
+          const idBatch = externalIds.slice(offset, offset + PAGE_JOB_BATCH_SIZE);
+          const existingRows = await tx.job.findMany({
+            where: {
+              provider: run.provider,
+              boardId: run.boardId,
+              externalId: { in: idBatch },
+            },
+          });
+
+          for (const row of existingRows) {
+            existingByExternalId.set(row.externalId, {
+              job: toJobDraft(row),
+              revision: row.revision,
+            });
+          }
+        }
+
         for (const job of parsedJobs) {
           const aggregateId = [job.source.provider, job.source.boardId, job.source.externalId].join(
             ':',
           );
-          const where = {
-            provider_boardId_externalId: {
-              provider: job.source.provider,
-              boardId: job.source.boardId,
-              externalId: job.source.externalId,
-            },
-          };
-
-          // Serialize changes to one canonical job across concurrent board syncs.
-          // Keep PostgreSQL's `void` lock result inside the CTE: Prisma only
-          // receives the supported int4 projection from the outer query.
-          await tx.$queryRaw<{ acquired: number }[]>(Prisma.sql`
-            WITH advisory_lock AS MATERIALIZED (
-              SELECT pg_advisory_xact_lock(hashtextextended(${aggregateId}, 0))
-            )
-            SELECT 1::int4 AS acquired FROM advisory_lock
-          `);
-
-          const existing = await tx.job.findUnique({ where });
+          const existing = existingByExternalId.get(job.source.externalId);
           const changed =
-            existing === null || JSON.stringify(toJobDraft(existing)) !== JSON.stringify(job);
-          const eventType = existing === null ? 'job.created' : changed ? 'job.updated' : undefined;
-          const revision = existing === null ? 1 : existing.revision + (changed ? 1 : 0);
+            existing === undefined || JSON.stringify(existing.job) !== JSON.stringify(job);
+          const eventType =
+            existing === undefined ? 'job.created' : changed ? 'job.updated' : undefined;
+          const revision = existing === undefined ? 1 : existing.revision + (changed ? 1 : 0);
 
           if (changed) {
             await upsertJob(tx, job, revision);
+            // Pages can contain duplicate external IDs. Keep the in-memory
+            // view current so later entries retain the same revision/event
+            // behavior as sequential database reads.
+            existingByExternalId.set(job.source.externalId, { job, revision });
           }
 
           if (eventType !== undefined) {
