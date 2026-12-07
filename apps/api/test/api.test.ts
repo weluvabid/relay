@@ -69,21 +69,62 @@ function createAdapter(jobs: readonly JobDraft[] = []): ATSAdapter {
 async function createTestServer(
   jobs: readonly JobDraft[] = [],
   readinessCheck?: () => Promise<void>,
+  authToken?: string,
 ) {
   const application = new RelayApplication({
     adapters: [createAdapter(jobs)],
     boardRegistry: new InMemoryBoardRegistry(),
     ingestionStore: new InMemoryIngestionStore(),
   });
-  const server = createApiServer(
-    application,
-    readinessCheck === undefined ? { logger: false } : { logger: false, readinessCheck },
-  );
+  const server = createApiServer(application, {
+    logger: false,
+    ...(readinessCheck === undefined ? {} : { readinessCheck }),
+    ...(authToken === undefined ? {} : { authToken }),
+  });
 
   await server.ready();
 
   return { application, server };
 }
+
+await test('API bearer authentication protects application and metrics routes while health stays public', async () => {
+  const token = 'relay-test-token-with-at-least-32-characters';
+  const { server } = await createTestServer([], undefined, token);
+
+  try {
+    const unauthenticated = await server.inject({ method: 'GET', url: '/v1/boards' });
+    const graphql = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: { query: '{ __typename }' },
+    });
+    const invalid = await server.inject({
+      method: 'GET',
+      url: '/metrics',
+      headers: { authorization: `Bearer ${token}x` },
+    });
+    const authenticated = await server.inject({
+      method: 'GET',
+      url: '/v1/boards',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const metrics = await server.inject({
+      method: 'GET',
+      url: '/metrics',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const live = await server.inject({ method: 'GET', url: '/health/live' });
+
+    assert.equal(unauthenticated.statusCode, 401);
+    assert.equal(graphql.statusCode, 401);
+    assert.equal(invalid.statusCode, 401);
+    assert.equal(authenticated.statusCode, 200);
+    assert.equal(metrics.statusCode, 200);
+    assert.equal(live.statusCode, 200);
+  } finally {
+    await server.close();
+  }
+});
 
 await test('health endpoint responds without touching application services', async () => {
   const { server } = await createTestServer();

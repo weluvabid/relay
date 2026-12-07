@@ -103,8 +103,13 @@ export interface WebhookSubscription {
   readonly updatedAt: string;
 }
 
+export const WebhookDestinationUrlSchema = HttpUrlSchema.refine(
+  (value) => new URL(value).protocol === 'https:',
+  { error: 'Webhook destination must use HTTPS' },
+);
+
 export const WebhookSubscriptionInputSchema = z.strictObject({
-  url: HttpUrlSchema,
+  url: WebhookDestinationUrlSchema,
   description: z.string().trim().min(1).max(200).optional(),
   eventTypes: z.array(RelayEventTypeSchema).min(1).max(7),
   enabled: z.boolean().default(true),
@@ -162,7 +167,7 @@ export interface CreateWebhookSubscriptionInput {
 
 export const WebhookSubscriptionUpdateSchema = z
   .strictObject({
-    url: HttpUrlSchema.optional(),
+    url: WebhookDestinationUrlSchema.optional(),
     description: z.string().trim().min(1).max(200).nullable().optional(),
     eventTypes: z.array(RelayEventTypeSchema).min(1).max(7).optional(),
     enabled: z.boolean().optional(),

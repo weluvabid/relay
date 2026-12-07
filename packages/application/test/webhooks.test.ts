@@ -111,6 +111,14 @@ class InMemoryWebhookStore implements WebhookSubscriptionStore {
   }
 }
 
+await test('webhook subscriptions reject non-HTTPS destinations', async () => {
+  const service = new WebhookApplicationService(new InMemoryWebhookStore());
+
+  await assert.rejects(
+    service.create({ url: 'http://receiver.example/relay', eventTypes: ['job.created'] }),
+  );
+});
+
 await test('webhook creation returns a one-time secret but never exposes it in subscription reads', async () => {
   const store = new InMemoryWebhookStore();
   const service = new WebhookApplicationService(store);

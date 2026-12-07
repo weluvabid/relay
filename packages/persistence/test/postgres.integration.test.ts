@@ -162,7 +162,7 @@ await test(
         'job.updated',
       ]);
 
-      const webhookStore = new PostgresWebhookStore(prisma);
+      const webhookStore = new PostgresWebhookStore(prisma, Buffer.alloc(32, 7).toString('base64'));
       const subscription = await webhookStore.create({
         url: 'https://receiver.example/relay',
         eventTypes: ['job.created'],
@@ -171,6 +171,12 @@ await test(
       });
 
       webhookSubscriptionId = subscription.id;
+      const storedWebhookSecret = await prisma.webhookSubscription.findUnique({
+        where: { id: subscription.id },
+        select: { secret: true },
+      });
+
+      assert.match(storedWebhookSecret?.secret ?? '', /^enc:v1:/u);
       const dispatched = await webhookStore.dispatchOutbox('integration-worker', 100, 30_000);
 
       assert.equal(dispatched, 8);
@@ -179,6 +185,12 @@ await test(
       assert.equal(queueDepths.outboxPending, 0);
       assert.equal(queueDepths.deliveriesPending, 3);
 
+      // Simulate a pre-encryption row; claiming its next delivery upgrades it in place.
+      await prisma.webhookSubscription.update({
+        where: { id: subscription.id },
+        data: { secret: 'legacy-plaintext-secret' },
+      });
+
       const [firstClaim, secondClaim] = await Promise.all([
         webhookStore.claimDeliveries('integration-worker-a', 1, 30_000),
         webhookStore.claimDeliveries('integration-worker-b', 1, 30_000),
@@ -186,6 +198,13 @@ await test(
       const claimed = [...firstClaim, ...secondClaim];
 
       assert.equal(claimed.length, 2);
+      assert.ok(claimed.every(({ secret }) => secret === 'legacy-plaintext-secret'));
+      const upgradedSecret = await prisma.webhookSubscription.findUnique({
+        where: { id: subscription.id },
+        select: { secret: true },
+      });
+
+      assert.match(upgradedSecret?.secret ?? '', /^enc:v1:/u);
       assert.equal(new Set(claimed.map(({ id }) => id)).size, 2);
       const delivered = firstClaim[0];
       const retried = secondClaim[0];

@@ -22,6 +22,7 @@ import type {
 
 import { Prisma } from '../generated/prisma/client.ts';
 import type { PrismaClient } from '../generated/prisma/client.ts';
+import { createWebhookSecretCipher } from './webhook-secret.ts';
 
 type SubscriptionRow = {
   id: string;
@@ -73,9 +74,11 @@ type DeliveryClaimRow = {
 
 export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDeliveryStore {
   private readonly prisma: PrismaClient;
+  private readonly secretCipher: ReturnType<typeof createWebhookSecretCipher>;
 
-  constructor(prisma: PrismaClient) {
+  constructor(prisma: PrismaClient, secretEncryptionKey: string) {
     this.prisma = prisma;
+    this.secretCipher = createWebhookSecretCipher(secretEncryptionKey);
   }
 
   async create(input: CreateWebhookSubscriptionInput): Promise<WebhookSubscription> {
@@ -84,7 +87,7 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
         id: randomUUID(),
         url: input.url,
         description: input.description ?? null,
-        secret: input.secret,
+        secret: this.secretCipher.encrypt(input.secret),
         eventTypes: [...input.eventTypes],
         enabled: input.enabled,
         consecutiveFailures: 0,
@@ -334,6 +337,21 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
         });
       }
 
+      const legacySecrets = new Map<string, string>();
+
+      for (const row of claimed) {
+        if (!this.secretCipher.isEncrypted(row.secret)) {
+          legacySecrets.set(row.subscriptionId, row.secret);
+        }
+      }
+
+      for (const [subscriptionId, secret] of legacySecrets) {
+        await tx.webhookSubscription.updateMany({
+          where: { id: subscriptionId, secret },
+          data: { secret: this.secretCipher.encrypt(secret) },
+        });
+      }
+
       return claimed;
     });
 
@@ -343,7 +361,7 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
       event: RelayEventSchema.parse(parseJson(row.payload)),
       subscriptionId: row.subscriptionId,
       url: row.url,
-      secret: row.secret,
+      secret: this.secretCipher.decrypt(row.secret),
     }));
   }
 

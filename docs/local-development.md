@@ -11,8 +11,12 @@ Install dependencies and configure local environment:
 ```sh
 pnpm install
 cp .env.example .env
+# Generate and set WEBHOOK_SECRET_ENCRYPTION_KEY in .env:
+openssl rand -base64 32
 pnpm check
 ```
+
+The API and worker require the same `WEBHOOK_SECRET_ENCRYPTION_KEY` to encrypt webhook signing secrets at rest and decrypt them for delivery. For the full Compose stack, also set `API_AUTH_TOKEN` to at least 32 random characters (for example, `openssl rand -hex 32`). Host-run API defaults to loopback and can be used without an API token; any non-loopback bind requires one. Send the token as `Authorization: Bearer $API_AUTH_TOKEN` for REST, GraphQL and API metrics requests.
 
 `pnpm check` runs unit tests, the adapter readiness suite, and PostgreSQL integration tests. The integration runner starts only the Compose PostgreSQL service, creates `relay_test` if it does not exist, applies migrations to that database, and runs the integration test. It does not use the development database or start the API/worker.
 
@@ -48,7 +52,7 @@ Copy `.env.example` to `.env`, then run:
 pnpm stack:up
 ```
 
-Compose starts PostgreSQL, runs the migrations as a one-shot service, then starts the API and worker. The API readiness check is available at `http://localhost:3000/health/ready`; API liveness is `http://localhost:3000/health/live`. The worker Prometheus endpoint is `http://localhost:9464/metrics`.
+Compose starts PostgreSQL, runs the migrations as a one-shot service, then starts the API and worker. The API readiness check is available at `http://localhost:3000/health/ready`; API liveness is `http://localhost:3000/health/live`. Application routes and `/metrics` require `Authorization: Bearer $API_AUTH_TOKEN`; liveness and readiness remain public for container health checks. The worker metrics endpoint is bound to the Compose network at `worker:9464/metrics` and is not published to the host.
 
 ```sh
 pnpm stack:logs
@@ -57,7 +61,7 @@ pnpm stack:down
 
 The `relay_postgres_data` named volume is retained by `stack:down`. Use `pnpm stack:destroy` only when you explicitly want to destroy local database state.
 
-The Compose credentials are development-only. Do not expose this stack to an untrusted network or reuse these credentials outside local development. Production deployment and secret management are intentionally outside this phase.
+The Compose database credentials are development-only. API authentication uses a single shared bearer token; production deployments should place it behind a managed secret store and terminate TLS at a trusted ingress. Worker metrics are not host-published. Webhook destinations must use HTTPS and are resolved and pinned to a validated public IP for each delivery; redirects and private/reserved destinations are rejected. Webhook signing secrets are stored using AES-256-GCM with the externally supplied encryption key. Existing plaintext webhook secrets are upgraded when their next delivery is claimed. Back up this key securely; losing it makes encrypted webhook signing secrets unrecoverable.
 
 ## Test workflows
 
@@ -118,7 +122,7 @@ pnpm relay sync-runs get <run-id>
 
 Add `--json` (or `-j`) to emit machine-readable output on stdout. Errors are written to stderr. Exit codes are stable: `0` success, `1` operational failure, `2` invalid command or input, `3` missing resource, and `130` interrupted operation. `--limit` defaults to 50 and is capped at 500; `--offset` defaults to 0.
 
-The CLI reads `.env` using Node's `--env-file-if-exists` flag. When running the CLI on the host, use the host database URL (`localhost:5433`). Inside Compose, services use the internal `postgres:5432` address.
+The CLI reads `.env` using Node's `--env-file-if-exists` flag. It requires `WEBHOOK_SECRET_ENCRYPTION_KEY` because it shares webhook persistence with the API and worker. When running the CLI on the host, use the host database URL (`localhost:5433`). Inside Compose, services use the internal `postgres:5432` address.
 
 ### Provider credentials
 

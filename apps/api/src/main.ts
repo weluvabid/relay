@@ -20,9 +20,12 @@ import {
 } from '@relay/persistence';
 
 import { createApiServer } from './server.ts';
+import { isLoopbackHost } from './auth.ts';
 
 const EnvironmentSchema = z.object({
   HOST: z.string().min(1).default('127.0.0.1'),
+  API_AUTH_TOKEN: z.string().trim().min(32).optional(),
+  WEBHOOK_SECRET_ENCRYPTION_KEY: z.string().trim().min(43),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
@@ -53,6 +56,13 @@ const logger = pino({
 
 async function main(): Promise<void> {
   const environment = EnvironmentSchema.parse(process.env);
+
+  if (!isLoopbackHost(environment.HOST) && environment.API_AUTH_TOKEN === undefined) {
+    throw new Error(
+      'API_AUTH_TOKEN (at least 32 characters) is required when API HOST is not loopback',
+    );
+  }
+
   const adapterEnvironment = parseAdapterEnvironment(process.env);
   const prisma = createPrismaClient();
   let server: ReturnType<typeof createApiServer> | undefined;
@@ -62,7 +72,10 @@ async function main(): Promise<void> {
 
     const boardRegistry = new PostgresBoardRegistry(prisma);
     const ingestionStore = new PostgresIngestionStore(prisma);
-    const webhookStore = new PostgresWebhookStore(prisma);
+    const webhookStore = new PostgresWebhookStore(
+      prisma,
+      environment.WEBHOOK_SECRET_ENCRYPTION_KEY,
+    );
     const application = new RelayApplication({
       adapters: [
         createAshbyAdapter(),
@@ -90,6 +103,9 @@ async function main(): Promise<void> {
     });
 
     server = createApiServer(application, {
+      ...(environment.API_AUTH_TOKEN === undefined
+        ? {}
+        : { authToken: environment.API_AUTH_TOKEN }),
       logger: {
         level: environment.LOG_LEVEL,
         redact: {

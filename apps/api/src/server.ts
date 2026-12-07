@@ -4,6 +4,7 @@ import type { FastifyServerOptions } from 'fastify';
 import { serializerCompiler, validatorCompiler } from '@fastify/type-provider-zod';
 import type { RelayApplication } from '@relay/application';
 
+import { isPublicApiPath, isValidBearerToken } from './auth.ts';
 import { toApiError } from './errors.ts';
 import { createGraphQLHandler } from './graphql.ts';
 import { registerApiMetrics } from './metrics.ts';
@@ -12,6 +13,7 @@ import { registerWebhookRoutes } from './webhook-routes.ts';
 
 export interface ApiServerOptions extends FastifyServerOptions {
   readonly readinessCheck?: () => Promise<void>;
+  readonly authToken?: string;
 }
 
 const LOGGER_REDACTIONS = [
@@ -34,7 +36,7 @@ const LOGGER_REDACTIONS = [
 ];
 
 export function createApiServer(application: RelayApplication, options: ApiServerOptions = {}) {
-  const { readinessCheck, ...fastifyOptions } = options;
+  const { readinessCheck, authToken, ...fastifyOptions } = options;
   const server = Fastify({
     ...fastifyOptions,
     logger:
@@ -47,6 +49,28 @@ export function createApiServer(application: RelayApplication, options: ApiServe
 
   server.setValidatorCompiler(validatorCompiler);
   server.setSerializerCompiler(serializerCompiler);
+
+  if (authToken !== undefined) {
+    if (authToken.length < 32 || authToken.trim() !== authToken) {
+      throw new RangeError('API auth token must contain at least 32 characters');
+    }
+
+    server.addHook('onRequest', async (request, reply) => {
+      if (isPublicApiPath(request.url)) {
+        return;
+      }
+
+      if (!isValidBearerToken(request.headers.authorization, authToken)) {
+        return reply
+          .header('www-authenticate', 'Bearer realm="relay-api"')
+          .code(401)
+          .send({
+            error: { code: 'UNAUTHENTICATED', message: 'A valid bearer token is required' },
+            requestId: request.id,
+          });
+      }
+    });
+  }
 
   server.register(underPressure, {
     maxEventLoopDelay: 1_000,

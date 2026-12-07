@@ -41,7 +41,7 @@ pnpm dev:worker
 pnpm stack:up
 ```
 
-This starts PostgreSQL, applies migrations, and starts the API and worker. API readiness: `http://localhost:3000/health/ready`. Worker metrics: `http://localhost:9464/metrics`.
+This starts PostgreSQL, applies migrations, and starts the API and worker. API readiness: `http://localhost:3000/health/ready`. Worker metrics are available on the internal Compose network at `worker:9464/metrics` and are not published to the host.
 
 ## CLI
 

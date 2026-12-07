@@ -317,3 +317,21 @@ await test('shutdown reports retry-persistence failures when the database is una
 
   await assert.rejects(dispatch, AggregateError);
 });
+
+await test('unsafe webhook destinations are dead-lettered without network retries', async () => {
+  const delivery: ClaimedWebhookDelivery = {
+    id: randomUUID(),
+    event,
+    subscriptionId: randomUUID(),
+    url: 'https://127.0.0.1/internal',
+    secret: 'test-secret',
+    attempts: 1,
+  };
+  const { store, calls } = createStore(delivery);
+  const dispatcher = new WebhookDispatcher(store, { workerId: 'worker-ssrf' });
+
+  const result = await dispatcher.runOnce();
+
+  assert.equal(result.dead, 1);
+  assert.deepEqual(calls.retries, [{ id: delivery.id, terminal: true }]);
+});

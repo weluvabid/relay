@@ -12,6 +12,7 @@ import { closeMetricsServer, createWorkerMetrics, startWorkerMetricsServer } fro
 
 const EnvironmentSchema = z.object({
   WORKER_ID: z.string().trim().min(1).default(`${hostname()}-${process.pid}`),
+  WEBHOOK_SECRET_ENCRYPTION_KEY: z.string().trim().min(43),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60_000).default(1_000),
   WORKER_ERROR_BACKOFF_MAX_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
   WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(30_000),
@@ -85,7 +86,7 @@ async function main(): Promise<void> {
       maxDelayMilliseconds: 10_000,
     });
 
-    const store = new PostgresWebhookStore(prisma);
+    const store = new PostgresWebhookStore(prisma, environment.WEBHOOK_SECRET_ENCRYPTION_KEY);
     const metrics = createWorkerMetrics(store, workerLogger);
     const dispatcher = new WebhookDispatcher(store, {
       workerId: environment.WORKER_ID,

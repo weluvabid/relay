@@ -347,7 +347,10 @@ async function readJsonFile(path: string): Promise<unknown> {
   }
 }
 
-function createApplication(prisma: ReturnType<typeof createPrismaClient>): RelayApplication {
+function createApplication(
+  prisma: ReturnType<typeof createPrismaClient>,
+  webhookSecretEncryptionKey: string,
+): RelayApplication {
   const adapterEnvironment = parseAdapterEnvironment(process.env);
 
   return new RelayApplication({
@@ -373,7 +376,7 @@ function createApplication(prisma: ReturnType<typeof createPrismaClient>): Relay
     ],
     boardRegistry: new PostgresBoardRegistry(prisma),
     ingestionStore: new PostgresIngestionStore(prisma),
-    webhookStore: new PostgresWebhookStore(prisma),
+    webhookStore: new PostgresWebhookStore(prisma, webhookSecretEncryptionKey),
   });
 }
 
@@ -517,7 +520,17 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
 
   try {
     await prisma.$connect();
-    const application = createApplication(prisma);
+    const webhookSecretEncryptionKey = process.env.WEBHOOK_SECRET_ENCRYPTION_KEY?.trim();
+
+    if (webhookSecretEncryptionKey === undefined || webhookSecretEncryptionKey.length < 43) {
+      throw new CliError(
+        'WEBHOOK_SECRET_ENCRYPTION_KEY must be configured with a base64-encoded 32-byte key',
+        'INVALID_CONFIGURATION',
+        1,
+      );
+    }
+
+    const application = createApplication(prisma, webhookSecretEncryptionKey);
     const command = invocation.command;
     const subcommand = invocation.subcommand;
 

@@ -1,6 +1,13 @@
 import { createHmac, randomUUID } from 'node:crypto';
 
 import type { ClaimedWebhookDelivery, WebhookDeliveryStore } from '@relay/events';
+import { createSafeWebhookFetch, WebhookDestinationError } from './safe-fetch.ts';
+
+export {
+  createSafeWebhookFetch,
+  isPublicWebhookAddress,
+  WebhookDestinationError,
+} from './safe-fetch.ts';
 
 export interface WebhookDispatcherOptions {
   readonly workerId: string;
@@ -73,7 +80,7 @@ export class WebhookDispatcher {
       maxAttempts: options.maxAttempts ?? DEFAULTS.maxAttempts,
       baseRetryMilliseconds: options.baseRetryMilliseconds ?? DEFAULTS.baseRetryMilliseconds,
       maxRetryMilliseconds: options.maxRetryMilliseconds ?? DEFAULTS.maxRetryMilliseconds,
-      fetch: options.fetch ?? globalThis.fetch,
+      fetch: options.fetch ?? createSafeWebhookFetch(),
       now: options.now ?? (() => new Date()),
       random: options.random ?? Math.random,
       ...(options.onDeliveryResult === undefined
@@ -215,7 +222,11 @@ export class WebhookDispatcher {
           body,
         });
       } catch (error) {
-        outcome = await this.fail(delivery, errorMessage(error), true);
+        outcome = await this.fail(
+          delivery,
+          errorMessage(error),
+          !(error instanceof WebhookDestinationError),
+        );
 
         return outcome;
       }
