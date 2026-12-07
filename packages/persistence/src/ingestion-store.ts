@@ -134,9 +134,14 @@ export class PostgresIngestionStore implements IngestionStore {
           };
 
           // Serialize changes to one canonical job across concurrent board syncs.
-          await tx.$queryRaw(
-            Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${aggregateId}, 0))`,
-          );
+          // Keep PostgreSQL's `void` lock result inside the CTE: Prisma only
+          // receives the supported int4 projection from the outer query.
+          await tx.$queryRaw<{ acquired: number }[]>(Prisma.sql`
+            WITH advisory_lock AS MATERIALIZED (
+              SELECT pg_advisory_xact_lock(hashtextextended(${aggregateId}, 0))
+            )
+            SELECT 1::int4 AS acquired FROM advisory_lock
+          `);
 
           const existing = await tx.job.findUnique({ where });
           const changed =

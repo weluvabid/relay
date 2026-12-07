@@ -305,6 +305,32 @@ await test(
       );
 
       assert.deepEqual(recoveredAttempts.map(({ status }) => status).sort(), ['abandoned', 'dead']);
+
+      // Concurrent sync runs must serialize writes for the same canonical job.
+      const concurrentRuns = await Promise.all([
+        store.createRun({ provider, boardId, startedAt: timestamp }),
+        store.createRun({ provider, boardId, startedAt: timestamp }),
+      ]);
+      const concurrentJob = makeJob('concurrent');
+
+      await Promise.all(
+        concurrentRuns.map((concurrentRun) =>
+          store.commitPage(concurrentRun.id, { jobs: [concurrentJob], committedAt: timestamp }),
+        ),
+      );
+
+      const concurrentStoredJob = await prisma.job.findUnique({
+        where: {
+          provider_boardId_externalId: { provider, boardId, externalId: 'concurrent' },
+        },
+      });
+      const concurrentEvents = await prisma.outboxEvent.findMany({
+        where: { aggregateId: `${provider}:${boardId}:concurrent` },
+      });
+
+      assert.equal(concurrentStoredJob?.revision, 1);
+      assert.equal(concurrentEvents.length, 1);
+
       await prisma.webhookSubscription.delete({ where: { id: subscription.id } });
     } finally {
       try {
