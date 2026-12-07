@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { JobDraftSchema } from '@relay/domain';
+import { CountryCodeSchema, ISODateTimeSchema, JobDraftSchema } from '@relay/domain';
 import type { JobDraft } from '@relay/domain';
 import { SyncRunSchema } from '@relay/ingestion';
 import {
@@ -873,17 +873,13 @@ function normalizeSearchLimit(value: number | undefined): number {
 }
 
 function parseSearchDate(value: string, field: string): Date {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value)) {
-    throw new RangeError(`${field} must be an ISO timestamp with an explicit offset`);
+  const parsedValue = ISODateTimeSchema.safeParse(value);
+
+  if (!parsedValue.success) {
+    throw new RangeError(`${field} must be a valid ISO timestamp with an explicit offset`);
   }
 
-  const parsed = new Date(value);
-
-  if (!Number.isFinite(parsed.getTime())) {
-    throw new RangeError(`${field} must be a valid ISO timestamp`);
-  }
-
-  return parsed;
+  return new Date(parsedValue.data);
 }
 
 function normalizeCountryCodes(values: readonly string[] | undefined): string[] | undefined {
@@ -892,12 +888,12 @@ function normalizeCountryCodes(values: readonly string[] | undefined): string[] 
   }
 
   return values.map((value) => {
-    const normalized = value.toUpperCase();
+    const parsed = CountryCodeSchema.safeParse(value);
 
-    if (!/^[A-Z]{2}$/u.test(normalized)) {
-      throw new RangeError('Country codes must be ISO Alpha-2 values');
+    if (!parsed.success) {
+      throw new RangeError('Country codes must be valid ISO 3166-1 Alpha-2 values');
     }
 
-    return normalized;
+    return parsed.data;
   });
 }

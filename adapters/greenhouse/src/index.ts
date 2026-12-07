@@ -328,7 +328,11 @@ function parsePositivePageParameter(value: string | null, fallback: number, name
     return fallback;
   }
 
-  if (!/^\d+$/u.test(value)) {
+  let parsedBigInt: bigint;
+
+  try {
+    parsedBigInt = BigInt(value);
+  } catch {
     throw new AdapterError(
       'greenhouse',
       'fetch-jobs',
@@ -337,7 +341,7 @@ function parsePositivePageParameter(value: string | null, fallback: number, name
     );
   }
 
-  const parsed = Number(value);
+  const parsed = Number(parsedBigInt);
 
   if (!Number.isSafeInteger(parsed) || parsed < 1) {
     throw new AdapterError(

@@ -3,10 +3,11 @@ import { timingSafeEqual } from 'node:crypto';
 const PUBLIC_PATHS = new Set(['/health/live', '/health/ready']);
 
 export function isLoopbackHost(host: string): boolean {
-  const normalized = host
-    .trim()
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '');
+  const trimmedHost = host.trim().toLowerCase();
+  const normalized =
+    trimmedHost.startsWith('[') && trimmedHost.endsWith(']')
+      ? trimmedHost.slice(1, -1)
+      : trimmedHost;
 
   return normalized === 'localhost' || normalized === '::1' || normalized.startsWith('127.');
 }

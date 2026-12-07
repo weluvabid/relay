@@ -1,6 +1,7 @@
 export { ATS_PROVIDERS, ATSProviderSchema, isATSProvider } from './provider.ts';
 export type { ATSProvider } from './provider.ts';
 export {
+  CountryCodeSchema,
   CompensationIntervalSchema,
   CompensationSchema,
   EmploymentTypeSchema,

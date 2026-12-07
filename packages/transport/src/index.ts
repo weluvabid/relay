@@ -1,10 +1,3 @@
-const IMF_FIXDATE_PATTERN =
-  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/u;
-const RFC850_DATE_PATTERN =
-  /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT$/u;
-const ASCTIME_DATE_PATTERN =
-  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: [1-9]|\d{2}) \d{2}:\d{2}:\d{2} \d{4}$/u;
-
 /** Parse the HTTP Retry-After header into a non-negative millisecond delay. */
 export function parseRetryAfter(
   value: string | null,
@@ -16,27 +9,37 @@ export function parseRetryAfter(
 
   const normalized = value.trim();
 
-  if (/^\d+$/u.test(normalized)) {
-    const seconds = Number(normalized);
+  // RFC 9110 delta-seconds is one or more decimal digits. BigInt rejects
+  // signs, decimal points, exponents and other Number() coercions.
+  try {
+    const seconds = BigInt(normalized);
 
-    return Number.isSafeInteger(seconds) && seconds <= Number.MAX_SAFE_INTEGER / 1_000
-      ? seconds * 1_000
+    if (seconds < 0n) {
+      return undefined;
+    }
+
+    return seconds <= BigInt(Math.floor(Number.MAX_SAFE_INTEGER / 1_000))
+      ? Number(seconds) * 1_000
       : undefined;
+  } catch {
+    // Not delta-seconds; continue with the HTTP-date grammar.
   }
 
-  // Date.parse accepts non-date numeric strings such as decimals and exponents.
-  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/iu.test(normalized)) {
+  // Number() also recognises decimal/exponent forms which are not valid
+  // delta-seconds and which Date.parse otherwise interprets inconsistently.
+  if (Number.isFinite(Number(normalized))) {
     return undefined;
   }
 
-  if (
-    !IMF_FIXDATE_PATTERN.test(normalized) &&
-    !RFC850_DATE_PATTERN.test(normalized) &&
-    !ASCTIME_DATE_PATTERN.test(normalized)
-  ) {
+  const weekday = normalized.slice(0, 3);
+  const hasHttpWeekday =
+    normalized.includes(',') || ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].includes(weekday);
+
+  if (!hasHttpWeekday) {
     return undefined;
   }
 
+  // Date.parse accepts IMF-fixdate and the two obsolete HTTP-date forms.
   const timestamp = Date.parse(normalized);
 
   if (Number.isNaN(timestamp) || !Number.isFinite(nowMilliseconds)) {

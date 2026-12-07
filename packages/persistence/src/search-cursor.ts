@@ -1,8 +1,29 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import * as z from 'zod';
+
+import { ISODateTimeSchema } from '@relay/domain';
 
 const CURSOR_VERSION = 1;
 const MAX_CURSOR_BYTES = 2_048;
 const DEFAULT_TTL_MS = 15 * 60 * 1_000;
+const FingerprintSchema = z.string().refine((value) => {
+  const bytes = Buffer.from(value, 'hex');
+
+  return bytes.byteLength === 32 && bytes.toString('hex') === value;
+}, 'Expected a SHA-256 hexadecimal digest');
+const SearchCursorPayloadSchema = z.strictObject({
+  version: z.literal(CURSOR_VERSION),
+  issuedAt: z.number().int().safe(),
+  expiresAt: z.number().int().safe(),
+  fingerprint: FingerprintSchema,
+  position: z.strictObject({
+    score: z.number().finite(),
+    publishedAt: ISODateTimeSchema.nullable(),
+    provider: z.string().min(1),
+    boardId: z.string().min(1),
+    externalId: z.string().min(1),
+  }),
+});
 
 export interface SearchCursorPosition {
   readonly score: number;
@@ -69,17 +90,29 @@ export function createSearchCursorCodec(
     decode(token, expectedFingerprint) {
       validateFingerprint(expectedFingerprint);
 
+      const tokenParts = token.split('.');
+
       if (
         token.length === 0 ||
         Buffer.byteLength(token, 'utf8') > MAX_CURSOR_BYTES ||
-        !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(token)
+        tokenParts.length !== 2 ||
+        tokenParts[0] === undefined ||
+        tokenParts[1] === undefined
       ) {
         throw new TypeError('Search cursor is malformed or exceeds the maximum size');
       }
 
-      const separator = token.indexOf('.');
-      const encodedPayload = token.slice(0, separator);
-      const suppliedSignature = Buffer.from(token.slice(separator + 1), 'base64url');
+      const [encodedPayload, encodedSignature] = tokenParts;
+      const payloadBytes = Buffer.from(encodedPayload, 'base64url');
+      const suppliedSignature = Buffer.from(encodedSignature, 'base64url');
+
+      if (
+        payloadBytes.toString('base64url') !== encodedPayload ||
+        suppliedSignature.toString('base64url') !== encodedSignature
+      ) {
+        throw new TypeError('Search cursor is malformed or exceeds the maximum size');
+      }
+
       const expectedSignature = sign(encodedPayload);
 
       if (
@@ -92,28 +125,31 @@ export function createSearchCursorCodec(
       let value: unknown;
 
       try {
-        value = JSON.parse(Buffer.from(encodedPayload, 'base64url').toString('utf8'));
+        value = JSON.parse(payloadBytes.toString('utf8'));
       } catch {
         throw new TypeError('Search cursor payload is invalid');
       }
 
-      if (!isPayload(value)) {
+      const parsedPayload = SearchCursorPayloadSchema.safeParse(value);
+
+      if (!parsedPayload.success) {
         throw new TypeError('Search cursor payload has an unsupported shape');
       }
 
+      const payload = parsedPayload.data;
       const timestamp = now();
 
-      if (value.expiresAt <= timestamp || value.issuedAt > timestamp + 30_000) {
+      if (payload.expiresAt <= timestamp || payload.issuedAt > timestamp + 30_000) {
         throw new TypeError('Search cursor has expired or was issued in the future');
       }
 
-      if (value.fingerprint !== expectedFingerprint) {
+      if (payload.fingerprint !== expectedFingerprint) {
         throw new TypeError('Search cursor does not match the current query and filters');
       }
 
-      validatePosition(value.position);
+      validatePosition(payload.position);
 
-      return value.position;
+      return payload.position;
     },
   };
 }
@@ -123,58 +159,15 @@ export function fingerprintSearchInput(value: unknown): string {
 }
 
 function validateFingerprint(value: string): void {
-  if (!/^[a-f0-9]{64}$/u.test(value)) {
+  if (!FingerprintSchema.safeParse(value).success) {
     throw new TypeError('Search cursor fingerprint must be a SHA-256 hex digest');
   }
 }
 
 function validatePosition(value: SearchCursorPosition): void {
-  if (
-    !Number.isFinite(value.score) ||
-    (value.publishedAt !== null && !Number.isFinite(Date.parse(value.publishedAt))) ||
-    value.provider.length === 0 ||
-    value.boardId.length === 0 ||
-    value.externalId.length === 0
-  ) {
+  if (!SearchCursorPayloadSchema.shape.position.safeParse(value).success) {
     throw new TypeError('Search cursor position is invalid');
   }
-}
-
-function isPayload(value: unknown): value is SearchCursorPayload {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-
-  const payload = value as Record<string, unknown>;
-
-  return (
-    payload.version === CURSOR_VERSION &&
-    Number.isSafeInteger(payload.issuedAt) &&
-    Number.isSafeInteger(payload.expiresAt) &&
-    typeof payload.fingerprint === 'string' &&
-    /^[a-f0-9]{64}$/u.test(payload.fingerprint) &&
-    typeof payload.position === 'object' &&
-    payload.position !== null &&
-    isPosition(payload.position)
-  );
-}
-
-function isPosition(value: object): value is SearchCursorPosition {
-  const position = value as Record<string, unknown>;
-
-  return (
-    typeof position.score === 'number' &&
-    Number.isFinite(position.score) &&
-    (position.publishedAt === null ||
-      (typeof position.publishedAt === 'string' &&
-        Number.isFinite(Date.parse(position.publishedAt)))) &&
-    typeof position.provider === 'string' &&
-    position.provider.length > 0 &&
-    typeof position.boardId === 'string' &&
-    position.boardId.length > 0 &&
-    typeof position.externalId === 'string' &&
-    position.externalId.length > 0
-  );
 }
 
 function stableSerialize(value: unknown): string {

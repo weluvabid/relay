@@ -375,9 +375,13 @@ await test('SmartRecruiters rejects non-decimal offset cursors before making a r
     }),
   });
 
-  await assert.rejects(
-    adapter.fetchJobs({ provider: 'smartrecruiters', boardId: 'acme' }, '0x64', context),
-    /SmartRecruiters cursor is invalid/u,
-  );
+  for (const cursor of ['0x64', '1e2', '+100', ' 100', '', '-1', '9007199254740992']) {
+    await assert.rejects(
+      adapter.fetchJobs({ provider: 'smartrecruiters', boardId: 'acme' }, cursor, context),
+      /SmartRecruiters cursor is invalid/u,
+      `Expected cursor ${JSON.stringify(cursor)} to be rejected`,
+    );
+  }
+
   assert.equal(requested, false);
 });

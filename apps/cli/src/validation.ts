@@ -1,5 +1,10 @@
 import { BoardStatusSchema } from '@relay/discovery';
-import { EmploymentTypeSchema, ISODateTimeSchema, WorkplaceTypeSchema } from '@relay/domain';
+import {
+  CountryCodeSchema,
+  EmploymentTypeSchema,
+  ISODateTimeSchema,
+  WorkplaceTypeSchema,
+} from '@relay/domain';
 import { SyncRunStatusSchema } from '@relay/ingestion';
 
 import type { CliInvocation } from './arguments.ts';
@@ -76,7 +81,13 @@ export function validateInvocation(invocation: CliInvocation): void {
       throw new CliError('jobs search requires a query', 'INVALID_ARGUMENTS', 2);
     }
 
-    const query = invocation.positionals.join(' ').normalize('NFC').trim().replace(/\\s+/gu, ' ');
+    const query = invocation.positionals
+      .join(' ')
+      .normalize('NFC')
+      .trim()
+      .split(' ')
+      .filter(Boolean)
+      .join(' ');
 
     if (query.length === 0 || Buffer.byteLength(query, 'utf8') > 256) {
       throw new CliError(
@@ -115,7 +126,7 @@ export function validateInvocation(invocation: CliInvocation): void {
     }
 
     for (const value of invocation.countryCodes ?? []) {
-      if (!/^[A-Za-z]{2}$/u.test(value)) {
+      if (!CountryCodeSchema.safeParse(value).success) {
         throw new CliError(`Invalid country code: ${value}`, 'INVALID_ARGUMENTS', 2);
       }
     }

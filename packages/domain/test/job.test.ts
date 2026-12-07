@@ -74,6 +74,13 @@ await test('job location country codes are normalized to uppercase without rejec
     }).success,
     false,
   );
+  assert.equal(
+    JobDraftSchema.safeParse({
+      ...validJobDraft,
+      locations: [{ city: 'Pune', countryCode: 'ZZ', workplaceType: 'HYBRID' }],
+    }).success,
+    false,
+  );
 });
 
 await test('job drafts require timezone-qualified dates and reject invalid URLs and enums', () => {

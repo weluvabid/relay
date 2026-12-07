@@ -3,6 +3,7 @@ import * as z from 'zod';
 import { BoardRecordSchema, BoardStatusSchema, DiscoveryCandidateSchema } from '@relay/discovery';
 import {
   ATSProviderSchema,
+  CountryCodeSchema,
   EmploymentTypeSchema,
   HttpUrlSchema,
   JobDraftSchema,
@@ -69,12 +70,7 @@ export const JobSearchQuerySchema = z.strictObject({
   provider: ATSProviderSchema.optional(),
   boardId: NonBlankStringSchema.optional(),
   employmentTypes: SearchStringSet(EmploymentTypeSchema),
-  countryCodes: SearchStringSet(
-    z
-      .string()
-      .regex(/^[A-Za-z]{2}$/u)
-      .transform((value) => value.toUpperCase()),
-  ),
+  countryCodes: SearchStringSet(CountryCodeSchema),
   workplaceTypes: SearchStringSet(WorkplaceTypeSchema),
   publishedAfter: z.iso.datetime({ offset: true }).optional(),
   publishedBefore: z.iso.datetime({ offset: true }).optional(),

@@ -637,6 +637,9 @@ importers:
 
   packages/domain:
     dependencies:
+      countries-list:
+        specifier: 3.4.1
+        version: 3.4.1
       zod:
         specifier: 4.6.7
         version: 4.6.7

@@ -76,11 +76,19 @@ export function parseIntegerOption(
     return fallback;
   }
 
-  if (!/^(0|[1-9]\d*)$/.test(value)) {
+  let parsedBigInt: bigint;
+
+  try {
+    parsedBigInt = BigInt(value);
+  } catch {
     throw new Error(`--${name} must be a non-negative integer`);
   }
 
-  const parsed = Number(value);
+  if (parsedBigInt < 0n || parsedBigInt.toString() !== value) {
+    throw new Error(`--${name} must be a non-negative integer`);
+  }
+
+  const parsed = Number(parsedBigInt);
 
   if (!Number.isSafeInteger(parsed) || parsed > maximum) {
     throw new Error(`--${name} must be between 0 and ${maximum}`);

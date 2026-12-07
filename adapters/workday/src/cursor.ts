@@ -45,17 +45,42 @@ export function parseCursor(cursor: string | undefined): WorkdayCursor {
     };
   }
 
-  if (/^\d+$/u.test(cursor)) {
+  let legacyOffset: bigint | undefined;
+
+  try {
+    legacyOffset = BigInt(cursor);
+  } catch {
+    legacyOffset = undefined;
+  }
+
+  if (legacyOffset !== undefined && legacyOffset >= 0n) {
     return {
-      pendingQueries: [{ appliedFacets: {}, offset: validateOffset(Number(cursor)), depth: 0 }],
+      pendingQueries: [
+        { appliedFacets: {}, offset: validateOffset(Number(legacyOffset)), depth: 0 },
+      ],
     };
   }
 
-  const legacyMatch = /^v1:(\d+):(\d*)$/u.exec(cursor);
+  const legacyParts = cursor.split(':');
 
-  if (legacyMatch !== null) {
-    const offset = validateOffset(Number(legacyMatch[1]));
-    const total = legacyMatch[2] === '' ? undefined : Number(legacyMatch[2]);
+  if (
+    legacyParts.length === 3 &&
+    legacyParts[0] === 'v1' &&
+    legacyParts[1] !== undefined &&
+    legacyParts[2] !== undefined
+  ) {
+    let offsetValue: bigint;
+    let totalValue: bigint | undefined;
+
+    try {
+      offsetValue = BigInt(legacyParts[1]);
+      totalValue = legacyParts[2] === '' ? undefined : BigInt(legacyParts[2]);
+    } catch {
+      throw invalidWorkdayCursor();
+    }
+
+    const offset = validateOffset(Number(offsetValue));
+    const total = totalValue === undefined ? undefined : Number(totalValue);
 
     if (total !== undefined && (!Number.isSafeInteger(total) || total < 0)) {
       throw invalidWorkdayCursor();
@@ -80,13 +105,14 @@ export function parseCursor(cursor: string | undefined): WorkdayCursor {
   try {
     const encoded = cursor.slice(3);
 
-    if (!/^[A-Za-z0-9_-]+$/u.test(encoded)) {
+    if (encoded.length === 0) {
       throw invalidWorkdayCursor();
     }
 
-    const decoded = Buffer.from(encoded, 'base64url').toString('utf8');
+    const decodedBytes = Buffer.from(encoded, 'base64url');
+    const decoded = decodedBytes.toString('utf8');
 
-    if (Buffer.from(decoded).toString('base64url') !== encoded) {
+    if (decodedBytes.toString('base64url') !== encoded) {
       throw invalidWorkdayCursor();
     }
 

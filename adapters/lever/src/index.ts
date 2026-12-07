@@ -227,11 +227,15 @@ function parseOffset(cursor: string | undefined): number {
     return 0;
   }
 
-  if (!/^\d+$/u.test(cursor)) {
+  let offsetValue: bigint;
+
+  try {
+    offsetValue = BigInt(cursor);
+  } catch {
     throw new AdapterError('lever', 'fetch-jobs', 'INVALID_RESPONSE', 'Lever cursor is invalid');
   }
 
-  const offset = Number(cursor);
+  const offset = Number(offsetValue);
 
   if (!Number.isSafeInteger(offset) || offset < 0) {
     throw new AdapterError('lever', 'fetch-jobs', 'INVALID_RESPONSE', 'Lever cursor is invalid');

@@ -1,5 +1,7 @@
 import * as z from 'zod';
 
+import { countries } from 'countries-list';
+
 import { ATSProviderSchema } from './provider.ts';
 
 export const NonBlankStringSchema = z.string().refine((value) => value.trim().length > 0, {
@@ -19,6 +21,17 @@ export const HttpUrlSchema = z.httpUrl().refine(
   { error: 'URL must not contain embedded credentials' },
 );
 export const ISODateTimeSchema = z.iso.datetime({ offset: true });
+export const CountryCodeSchema = z.string().transform((value, ctx) => {
+  const normalized = value.toUpperCase();
+
+  if (!Object.hasOwn(countries, normalized)) {
+    ctx.addIssue({ code: 'custom', message: 'Must be a valid ISO 3166-1 Alpha-2 country code' });
+
+    return z.NEVER;
+  }
+
+  return normalized;
+});
 
 export const EmploymentTypeSchema = z.enum([
   'FULL_TIME',
@@ -57,11 +70,7 @@ export const JobLocationSchema = z
     name: NonBlankStringSchema.optional(),
     city: NonBlankStringSchema.optional(),
     region: NonBlankStringSchema.optional(),
-    countryCode: z
-      .string()
-      .regex(/^[A-Za-z]{2}$/u)
-      .transform((value) => value.toUpperCase())
-      .optional(),
+    countryCode: CountryCodeSchema.optional(),
     workplaceType: WorkplaceTypeSchema,
   })
   .readonly();

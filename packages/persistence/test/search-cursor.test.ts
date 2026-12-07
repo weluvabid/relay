@@ -25,9 +25,12 @@ await test('search cursor rejects tampering and query/filter mismatch', () => {
   const fingerprint = fingerprintSearchInput({ query: 'staff engineer' });
   const token = codec.encode(fingerprint, position);
   const [payload, signature] = token.split('.');
+  const tamperedSignature = Buffer.from(signature ?? '', 'base64url');
+
+  tamperedSignature[0] = (tamperedSignature[0] ?? 0) ^ 1;
 
   assert.throws(
-    () => codec.decode(`${payload}.${signature?.slice(0, -1)}x`, fingerprint),
+    () => codec.decode(`${payload}.${tamperedSignature.toString('base64url')}`, fingerprint),
     /signature/u,
   );
   assert.throws(

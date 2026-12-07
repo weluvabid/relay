@@ -306,12 +306,20 @@ export class SmartRecruitersAdapter implements ATSAdapter {
   }
 }
 
+const SmartRecruitersOffsetCursorSchema = z
+  .string()
+  .regex(/^(0|[1-9]\d*)$/u, 'SmartRecruiters cursor is invalid')
+  .transform(Number)
+  .pipe(z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER));
+
 function parseOffset(cursor: string | undefined): number {
   if (cursor === undefined) {
     return 0;
   }
 
-  if (!/^\d+$/u.test(cursor)) {
+  const parsed = SmartRecruitersOffsetCursorSchema.safeParse(cursor);
+
+  if (!parsed.success) {
     throw new AdapterError(
       'smartrecruiters',
       'fetch-jobs',
@@ -320,18 +328,7 @@ function parseOffset(cursor: string | undefined): number {
     );
   }
 
-  const offset = Number(cursor);
-
-  if (!Number.isSafeInteger(offset) || offset < 0) {
-    throw new AdapterError(
-      'smartrecruiters',
-      'fetch-jobs',
-      'INVALID_RESPONSE',
-      'SmartRecruiters cursor is invalid',
-    );
-  }
-
-  return offset;
+  return parsed.data;
 }
 
 export function createSmartRecruitersAdapter(

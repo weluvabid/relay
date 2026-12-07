@@ -50,10 +50,34 @@ export function parseWorkdayBoard(board: BoardConfig): WorkdayBoardDetails {
   }
 
   const url = new URL(board.careerSiteUrl);
-  const rawAuthority = /^https:\/\/([^/?#]+)/iu.exec(board.careerSiteUrl)?.[1];
-  const rawHostname = rawAuthority?.split('@').at(-1)?.replace(/:\d+$/u, '');
-  const rawLabels = rawHostname?.split('.');
+  const authorityStart = board.careerSiteUrl.indexOf('://') + 3;
+  const authorityEndCandidates = [
+    board.careerSiteUrl.indexOf('/', authorityStart),
+    board.careerSiteUrl.indexOf('?', authorityStart),
+    board.careerSiteUrl.indexOf('#', authorityStart),
+  ].filter((index) => index >= 0);
+  const authorityEnd =
+    authorityEndCandidates.length === 0
+      ? board.careerSiteUrl.length
+      : Math.min(...authorityEndCandidates);
+  const rawHostname = board.careerSiteUrl
+    .slice(authorityStart, authorityEnd)
+    .split('@')
+    .at(-1)
+    ?.split(':')[0];
   const labels = url.hostname.split('.');
+  const rawLabels = rawHostname?.split('.');
+  const workdayVersion = labels[1]?.startsWith('wd') ? labels[1].slice(2) : '';
+  let hasValidWorkdayVersion = false;
+
+  try {
+    const version = BigInt(workdayVersion);
+
+    hasValidWorkdayVersion = workdayVersion.length > 0 && version >= 0n;
+  } catch {
+    hasValidWorkdayVersion = false;
+  }
+
   const isWorkdayHost =
     url.protocol === 'https:' &&
     url.username.length === 0 &&
@@ -61,8 +85,7 @@ export function parseWorkdayBoard(board: BoardConfig): WorkdayBoardDetails {
     labels.length === 4 &&
     labels[0] !== '' &&
     rawLabels?.length === 4 &&
-    labels[1] !== undefined &&
-    /^wd\d+$/u.test(labels[1]) &&
+    hasValidWorkdayVersion &&
     labels[2] === 'myworkdayjobs' &&
     labels[3] === 'com';
   const segments = url.pathname.split('/').filter((segment) => segment.length > 0);
@@ -107,7 +130,12 @@ export function parseWorkdayBoard(board: BoardConfig): WorkdayBoardDetails {
   }
 
   // URL.hostname is normalized to lowercase, but Workday's CXS tenant path is case-sensitive.
-  const sitePath = url.pathname.replace(/\/+$/u, '');
+  let sitePath = url.pathname;
+
+  while (sitePath.endsWith('/')) {
+    sitePath = sitePath.slice(0, -1);
+  }
+
   const apiSitePath = `/wday/cxs/${encodeURIComponent(tenant)}/${encodeURIComponent(site)}`;
 
   return { tenant, site, origin: url.origin, sitePath, apiSitePath };

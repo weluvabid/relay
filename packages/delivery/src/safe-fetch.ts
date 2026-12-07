@@ -129,7 +129,9 @@ export function createSafeWebhookFetch(
 
     const addresses = await resolveWithSignal(
       resolver,
-      url.hostname.replace(/^\[|\]$/gu, ''),
+      url.hostname.startsWith('[') && url.hostname.endsWith(']')
+        ? url.hostname.slice(1, -1)
+        : url.hostname,
       signal,
     );
 
@@ -155,7 +157,10 @@ export function createSafeWebhookFetch(
     headers.set('host', url.host);
 
     const requestHeaders = Object.fromEntries(headers.entries());
-    const hostname = url.hostname.replace(/^\[|\]$/gu, '');
+    const hostname =
+      url.hostname.startsWith('[') && url.hostname.endsWith(']')
+        ? url.hostname.slice(1, -1)
+        : url.hostname;
     const servername = isIP(hostname) === 0 ? hostname : undefined;
 
     return new Promise<Response>((resolve, reject) => {
