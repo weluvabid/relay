@@ -13,6 +13,7 @@
     "@relay/adapter-pinpoint": "workspace:*",
     "@relay/adapter-recruitee": "workspace:*",
     "@relay/adapter-sdk": "workspace:*",
+    "@relay/adapter-utils": "workspace:*",
     "@relay/adapter-smartrecruiters": "workspace:*",
     "@relay/adapter-teamtailor": "workspace:*",
     "@relay/adapter-workable": "workspace:*",

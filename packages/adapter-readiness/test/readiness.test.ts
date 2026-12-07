@@ -225,14 +225,30 @@ const readinessCases: readonly AdapterReadinessCase[] = [
   },
   {
     adapter: new WorkdayAdapter({
-      httpClient: client({
-        total: 1,
-        jobPostings: [
-          {
-            title: 'Readiness Engineer',
-            externalPath: '/job/Remote/Readiness-Engineer_R123',
-          },
-        ],
+      httpClient: new HttpClient({
+        fetch: async (input) => {
+          const url = new URL(String(input));
+
+          if (url.pathname.endsWith('/jobs')) {
+            return jsonResponse({
+              total: 1,
+              jobPostings: [
+                {
+                  title: 'Readiness Engineer',
+                  externalPath: '/job/Remote/Readiness-Engineer_R123',
+                },
+              ],
+            });
+          }
+
+          return jsonResponse({
+            jobPostingInfo: {
+              title: 'Readiness Engineer',
+              location: 'Remote',
+              timeType: 'Full time',
+            },
+          });
+        },
       }),
     }),
     board: {

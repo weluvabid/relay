@@ -33,7 +33,7 @@ const AshbyAddressSchema = z.object({
 });
 
 const AshbyJobSchema = z.object({
-  id: z.string().optional(),
+  id: z.string().nullish(),
   title: z.string(),
   location: z.string().nullish(),
   secondaryLocations: z
@@ -43,10 +43,10 @@ const AshbyJobSchema = z.object({
         address: AshbyAddressSchema.nullish(),
       }),
     )
-    .optional(),
+    .nullish(),
   department: z.string().nullish(),
   team: z.string().nullish(),
-  isListed: z.boolean().optional(),
+  isListed: z.boolean().nullish(),
   isRemote: z.boolean().nullish(),
   workplaceType: z.string().nullish(),
   employmentType: z.string().nullish(),
@@ -63,7 +63,7 @@ const AshbyJobSchema = z.object({
           z.object({
             components: z.array(
               z.object({
-                compensationType: z.string().optional(),
+                compensationType: z.string().nullish(),
                 interval: z.string().nullish(),
                 currencyCode: z.string().nullish(),
                 minValue: z.number().nullish(),
@@ -72,18 +72,18 @@ const AshbyJobSchema = z.object({
             ),
           }),
         )
-        .optional(),
+        .nullish(),
       summaryComponents: z
         .array(
           z.object({
-            compensationType: z.string().optional(),
+            compensationType: z.string().nullish(),
             interval: z.string().nullish(),
             currencyCode: z.string().nullish(),
             minValue: z.number().nullish(),
             maxValue: z.number().nullish(),
           }),
         )
-        .optional(),
+        .nullish(),
     })
     .nullish(),
 });
@@ -187,12 +187,9 @@ export class AshbyAdapter implements ATSAdapter {
     }
 
     const locations: JobLocation[] = [];
-    const workplaceType =
-      job.workplaceType === undefined || job.workplaceType === null
-        ? normalizeWorkplaceType(undefined, {
-            ...(typeof job.isRemote === 'boolean' ? { remote: job.isRemote } : {}),
-          })
-        : normalizeWorkplaceType(job.workplaceType);
+    // Ashby documents isRemote=true for both Remote and Hybrid. It cannot
+    // distinguish the two, so only the explicit workplaceType is authoritative.
+    const workplaceType = normalizeWorkplaceType(job.workplaceType);
     const primaryAddress = job.address?.postalAddress;
     const primaryLocation = createLocation(job.location, workplaceType, {
       ...(primaryAddress?.addressLocality !== undefined
@@ -224,9 +221,9 @@ export class AshbyAdapter implements ATSAdapter {
     }
 
     const salaryComponents =
-      job.compensation?.summaryComponents ??
-      job.compensation?.compensationTiers?.flatMap((tier) => tier.components) ??
-      [];
+      (job.compensation?.summaryComponents?.length ?? 0) > 0
+        ? (job.compensation?.summaryComponents ?? [])
+        : (job.compensation?.compensationTiers?.flatMap((tier) => tier.components) ?? []);
     const salary = salaryComponents.find(
       (component) => component.compensationType?.toLowerCase() === 'salary',
     );
@@ -238,11 +235,11 @@ export class AshbyAdapter implements ATSAdapter {
     });
 
     return createJobDraft(this.provider, board.boardId, {
-      externalId: job.id ?? canonicalUrl,
+      externalId: optionalString(job.id) ?? canonicalUrl,
       canonicalUrl,
       applicationUrl: optionalString(job.applyUrl) ?? canonicalUrl,
       title: job.title,
-      description: optionalString(job.descriptionPlain ?? job.descriptionHtml),
+      description: optionalString(job.descriptionPlain) ?? optionalString(job.descriptionHtml),
       department: optionalString(job.department),
       team: optionalString(job.team),
       employmentType: normalizeEmploymentType(job.employmentType),

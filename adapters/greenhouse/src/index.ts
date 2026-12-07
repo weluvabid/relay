@@ -31,7 +31,7 @@ const GreenhouseJobSchema = z.object({
   absolute_url: z.string().nullish(),
   content: z.string().nullish(),
   location: z.object({ name: z.string().nullish() }).nullish(),
-  departments: z.array(z.object({ name: z.string().nullish() })).optional(),
+  departments: z.array(z.object({ name: z.string().nullish() })).nullish(),
   offices: z
     .array(
       z.object({
@@ -39,7 +39,7 @@ const GreenhouseJobSchema = z.object({
         location: z.string().nullish(),
       }),
     )
-    .optional(),
+    .nullish(),
 });
 
 const GreenhouseResponseSchema = z.object({

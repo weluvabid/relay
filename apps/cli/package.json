@@ -15,6 +15,7 @@
     "@relay/adapter-recruitee": "workspace:*",
     "@relay/adapter-smartrecruiters": "workspace:*",
     "@relay/adapter-teamtailor": "workspace:*",
+    "@relay/adapter-utils": "workspace:*",
     "@relay/adapter-workable": "workspace:*",
     "@relay/adapter-workday": "workspace:*",
     "@relay/application": "workspace:*",

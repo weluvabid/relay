@@ -39,7 +39,7 @@ const PinpointPostingSchema = z.object({
   employment_type_text: z.string().nullish(),
   workplace_type: z.string().nullish(),
   workplace_type_text: z.string().nullish(),
-  compensation_visible: z.boolean().optional(),
+  compensation_visible: z.boolean().nullish(),
   compensation_minimum: z.number().nullish(),
   compensation_maximum: z.number().nullish(),
   compensation_currency: z.string().nullish(),

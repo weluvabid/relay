@@ -32,7 +32,8 @@ const WorkableLocationSchema = z.object({
   region: z.string().nullish(),
   country: z.string().nullish(),
   country_code: z.string().nullish(),
-  telecommuting: z.boolean().optional(),
+  telecommuting: z.boolean().nullish(),
+  workplace_type: z.string().nullish(),
 });
 
 const WorkableJobSchema = z.object({
@@ -44,9 +45,9 @@ const WorkableJobSchema = z.object({
   created_at: z.string().nullish(),
   employment_type: z.string().nullish(),
   department: z.string().nullish(),
-  telecommuting: z.boolean().optional(),
+  telecommuting: z.boolean().nullish(),
   location: z.union([z.string(), WorkableLocationSchema]).nullish(),
-  locations: z.array(z.union([z.string(), WorkableLocationSchema])).optional(),
+  locations: z.array(z.union([z.string(), WorkableLocationSchema])).nullish(),
   city: z.string().nullish(),
   state: z.string().nullish(),
   region: z.string().nullish(),
@@ -186,7 +187,7 @@ export class WorkableAdapter implements ATSAdapter {
 
         location = createLocation(
           item.name,
-          normalizeWorkplaceType(undefined, {
+          normalizeWorkplaceType(item.workplace_type, {
             remote: item.telecommuting ?? remote,
           }),
           {
@@ -212,11 +213,17 @@ export class WorkableAdapter implements ATSAdapter {
       } else if (job.location !== null && job.location !== undefined) {
         const region = job.location.state ?? job.location.region;
         const countryCode = job.location.country_code ?? job.location.country;
-        const location = createLocation(job.location.name, workplaceType, {
-          ...(job.location.city !== undefined ? { city: job.location.city } : {}),
-          ...(region !== undefined ? { region } : {}),
-          ...(countryCode !== undefined ? { countryCode } : {}),
-        });
+        const location = createLocation(
+          job.location.name,
+          normalizeWorkplaceType(job.location.workplace_type, {
+            remote: job.location.telecommuting ?? remote,
+          }),
+          {
+            ...(job.location.city !== undefined ? { city: job.location.city } : {}),
+            ...(region !== undefined ? { region } : {}),
+            ...(countryCode !== undefined ? { countryCode } : {}),
+          },
+        );
 
         if (location !== undefined) {
           locations.push(location);
@@ -241,11 +248,11 @@ export class WorkableAdapter implements ATSAdapter {
       canonicalUrl,
       applicationUrl: canonicalUrl,
       title: job.title,
-      description: optionalString(job.full_description ?? job.description),
+      description: optionalString(job.full_description) ?? optionalString(job.description),
       department: optionalString(job.department),
       employmentType: normalizeEmploymentType(job.employment_type),
       locations,
-      publishedAt: dateToIso(job.published_on ?? job.created_at),
+      publishedAt: dateToIso(job.published_on) ?? dateToIso(job.created_at),
     });
   }
 }
@@ -281,6 +288,8 @@ function extractLocations(job: WorkableJob): z.infer<typeof WorkableLocationSche
       location.city ?? '',
       location.state ?? '',
       location.country_code ?? '',
+      location.workplace_type ?? '',
+      location.telecommuting === true ? 'remote' : '',
     ].join('|');
 
     if (seen.has(key)) {

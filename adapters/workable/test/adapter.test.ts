@@ -75,3 +75,64 @@ await test('Workable rejects unsupported pagination cursors', async () => {
       error.message === 'Workable widget API returns the complete published job list',
   );
 });
+
+await test('Workable treats null telecommuting flags and location collections as unknown', async () => {
+  const adapter = new WorkableAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                title: 'Engineer',
+                shortcode: 'NULLREMOTE',
+                url: 'https://apply.workable.com/acme/j/NULLREMOTE/',
+                telecommuting: null,
+                locations: null,
+                location: { name: 'Pune', telecommuting: null },
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'workable', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'UNSPECIFIED');
+});
+
+await test('Workable prefers the explicit workplace type over the telecommuting flag', async () => {
+  const adapter = new WorkableAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                title: 'Engineer',
+                shortcode: 'HYBRID1',
+                url: 'https://apply.workable.com/acme/j/HYBRID1/',
+                telecommuting: false,
+                location: { name: 'Pune', telecommuting: false, workplace_type: 'hybrid' },
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'workable', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'HYBRID');
+});

@@ -213,6 +213,17 @@ export class TeamtailorAdapter implements ATSAdapter {
     included: ReadonlyMap<string, TeamtailorIncluded>,
   ): JobDraft {
     const attributes = resource.attributes;
+    const title = optionalString(attributes.title);
+
+    if (title === undefined) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Teamtailor posting is missing a non-empty title',
+      );
+    }
+
     const links = resource.links ?? {};
     const externalApplicationUrl =
       optionalString(links['careersite-job-apply-url']) ??
@@ -222,6 +233,7 @@ export class TeamtailorAdapter implements ATSAdapter {
       externalApplicationUrl ??
       this.buildCareerSiteUrl(board, resource.id);
     const applicationUrl = externalApplicationUrl ?? careersiteUrl;
+
     const locations: JobLocation[] = [];
     const locationRelations = resource.relationships?.locations?.data ?? [];
 
@@ -265,7 +277,7 @@ export class TeamtailorAdapter implements ATSAdapter {
       externalId: resource.id,
       canonicalUrl: careersiteUrl,
       applicationUrl,
-      title: attributes.title ?? '',
+      title,
       description: optionalString(
         [attributes.pitch, attributes.body]
           .filter((section) => section !== null && section !== undefined)

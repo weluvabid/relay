@@ -75,7 +75,7 @@ pnpm test:all
 
 The integration runner uses `RELAY_TEST_DATABASE_URL` when explicitly supplied. For local Compose PostgreSQL, it defaults to the `relay_test` database on the configured `POSTGRES_PORT`. It refuses to target the same host, port and database as `DATABASE_URL` or `DIRECT_URL`. For a remote PostgreSQL server, provision a dedicated test database first and set `RELAY_TEST_DATABASE_URL`; remote database creation is intentionally not attempted.
 
-The adapter readiness suite uses deterministic provider-shaped fixtures. It verifies each adapter's declared capabilities, fetches and normalizes one job into the canonical `JobDraft` contract, and verifies the board. These fixtures exercise the current adapter contracts; they are not captured live provider responses. The suite does not make live requests or claim current upstream compatibility. Live provider smoke checks will remain a separate opt-in workflow.
+The adapter readiness suite uses deterministic provider-shaped fixtures. It verifies each adapter's declared capabilities, fetches and normalizes one job into the canonical `JobDraft` contract, and verifies the board. These fixtures exercise the current adapter contracts; they are not captured live provider responses. The suite does not make live requests or claim current upstream compatibility. A live provider smoke runner is not included yet; live checks require a separately configured board and credential matrix.
 
 ## CLI
 
@@ -119,6 +119,15 @@ pnpm relay sync-runs get <run-id>
 Add `--json` (or `-j`) to emit machine-readable output on stdout. Errors are written to stderr. Exit codes are stable: `0` success, `1` operational failure, `2` invalid command or input, `3` missing resource, and `130` interrupted operation. `--limit` defaults to 50 and is capped at 500; `--offset` defaults to 0.
 
 The CLI reads `.env` using Node's `--env-file-if-exists` flag. When running the CLI on the host, use the host database URL (`localhost:5433`). Inside Compose, services use the internal `postgres:5432` address.
+
+### Provider credentials
+
+The API and CLI use the same provider environment configuration:
+
+- `TEAMTAILOR_API_TOKEN` is the customer-issued Public Read token. Set `TEAMTAILOR_REGION` to `eu`, `na` or `au` for that Teamtailor account. A Relay process currently uses one Teamtailor region.
+- `RECRUITEE_CAREERS_SITE_TOKEN` is the customer-issued Careers Site API token. Recruitee's documented enforcement date is 10 February 2027; configure the token before then.
+
+Keep these values in `.env` or your deployment secret manager. Do not commit populated credentials.
 
 ## Prisma Postgres
 

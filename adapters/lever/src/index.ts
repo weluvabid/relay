@@ -201,7 +201,7 @@ export class LeverAdapter implements ATSAdapter {
       canonicalUrl,
       applicationUrl: optionalString(posting.applyUrl) ?? canonicalUrl,
       title: posting.text,
-      description: optionalString(posting.descriptionPlain ?? posting.description),
+      description: optionalString(posting.descriptionPlain) ?? optionalString(posting.description),
       department: optionalString(posting.categories?.department),
       team: optionalString(posting.categories?.team),
       employmentType: normalizeEmploymentType(posting.categories?.commitment),

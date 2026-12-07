@@ -15,6 +15,25 @@ import type {
 import { HttpClient, HttpRequestError } from '@relay/transport';
 import type { HttpRequestOptions, RuntimeSchema } from '@relay/transport';
 
+const OptionalSecretSchema = z.preprocess(
+  (value: unknown) => (typeof value === 'string' && value.trim().length === 0 ? undefined : value),
+  z.string().trim().min(1).optional(),
+);
+
+export const AdapterEnvironmentSchema = z.object({
+  RECRUITEE_CAREERS_SITE_TOKEN: OptionalSecretSchema,
+  TEAMTAILOR_API_TOKEN: OptionalSecretSchema,
+  TEAMTAILOR_REGION: z.enum(['eu', 'na', 'au']).default('eu'),
+});
+
+export type AdapterEnvironment = z.infer<typeof AdapterEnvironmentSchema>;
+
+export function parseAdapterEnvironment(
+  environment: Record<string, string | undefined>,
+): AdapterEnvironment {
+  return AdapterEnvironmentSchema.parse(environment);
+}
+
 export interface AdapterDependencies {
   readonly httpClient?: HttpClient;
 }
@@ -427,10 +446,18 @@ export async function verifyUsingFirstPage(
   board: BoardInput,
   fetchFirstPage: () => Promise<readonly JobDraft[]>,
 ) {
-  try {
-    const jobs = await fetchFirstPage();
+  return verifyUsingCount(provider, board, async () => (await fetchFirstPage()).length);
+}
 
-    return createVerification(provider, board.boardId, 'verified', jobs.length);
+export async function verifyUsingCount(
+  provider: ATSProvider,
+  board: BoardInput,
+  fetchCount: () => Promise<number>,
+) {
+  try {
+    const jobCount = await fetchCount();
+
+    return createVerification(provider, board.boardId, 'verified', jobCount);
   } catch (error) {
     if (error instanceof AdapterError && error.code === 'BOARD_NOT_FOUND') {
       return createVerification(provider, board.boardId, 'not-found');
@@ -438,6 +465,10 @@ export async function verifyUsingFirstPage(
 
     if (error instanceof AdapterError && error.code === 'AUTH_REQUIRED') {
       return createVerification(provider, board.boardId, 'authentication-required');
+    }
+
+    if (error instanceof AdapterError && error.code === 'UNSUPPORTED_OPERATION') {
+      return createVerification(provider, board.boardId, 'unsupported');
     }
 
     throw error;

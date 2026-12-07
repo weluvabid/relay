@@ -167,3 +167,65 @@ await test('Ashby maps 404 and 429 responses to provider-specific errors', async
       error.retryAfterMs === 5_000,
   );
 });
+
+await test('Ashby tolerates null optional listing and location metadata', async () => {
+  const adapter = new AshbyAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                id: 'job-null-optionals',
+                title: 'Engineer',
+                isListed: null,
+                isRemote: null,
+                secondaryLocations: null,
+                jobUrl: 'https://jobs.ashbyhq.com/acme/job-null-optionals',
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'ashby', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.equal(result.jobs.length, 1);
+  assert.equal(result.jobs[0]?.locations.length, 0);
+});
+
+await test('Ashby does not misclassify the combined isRemote flag as fully remote', async () => {
+  const adapter = new AshbyAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                id: 'job-ambiguous-remote',
+                title: 'Engineer',
+                isRemote: true,
+                location: 'Pune',
+                jobUrl: 'https://jobs.ashbyhq.com/acme/job-ambiguous-remote',
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'ashby', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'UNSPECIFIED');
+});

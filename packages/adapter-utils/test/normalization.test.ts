@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { AdapterError } from '@relay/adapter-sdk';
+
 import {
   dateToIso,
-  normalizeCompensationInterval,
   normalizeCompensation,
+  normalizeCompensationInterval,
   normalizeEmploymentType,
   normalizeWorkplaceType,
+  parseAdapterEnvironment,
+  verifyUsingFirstPage,
 } from '../src/index.ts';
 
 await test('employment and workplace normalization preserves unknown values', () => {
@@ -68,4 +72,47 @@ await test('compensation normalization drops incomplete or inconsistent salary d
     }),
     undefined,
   );
+});
+
+await test('adapter environment parses credentials and defaults Teamtailor to the EU region', () => {
+  const defaults = parseAdapterEnvironment({
+    PATH: '/usr/bin',
+    TEAMTAILOR_API_TOKEN: '   ',
+    RECRUITEE_CAREERS_SITE_TOKEN: '',
+  });
+
+  assert.equal(defaults.TEAMTAILOR_REGION, 'eu');
+  assert.equal(defaults.TEAMTAILOR_API_TOKEN, undefined);
+  assert.equal(defaults.RECRUITEE_CAREERS_SITE_TOKEN, undefined);
+  assert.deepEqual(
+    parseAdapterEnvironment({
+      TEAMTAILOR_API_TOKEN: '  teamtailor-token  ',
+      TEAMTAILOR_REGION: 'na',
+      RECRUITEE_CAREERS_SITE_TOKEN: '  recruitee-token  ',
+    }),
+    {
+      TEAMTAILOR_API_TOKEN: 'teamtailor-token',
+      TEAMTAILOR_REGION: 'na',
+      RECRUITEE_CAREERS_SITE_TOKEN: 'recruitee-token',
+    },
+  );
+  assert.throws(() => parseAdapterEnvironment({ TEAMTAILOR_REGION: 'us' }));
+});
+
+await test('board verification reports unsupported when the provider cannot verify completeness', async () => {
+  const verification = await verifyUsingFirstPage(
+    'workday',
+    { boardId: 'LargeBoard' },
+    async () => {
+      throw new AdapterError(
+        'workday',
+        'fetch-jobs',
+        'UNSUPPORTED_OPERATION',
+        'Facet partitioning is required',
+      );
+    },
+  );
+
+  assert.equal(verification.status, 'unsupported');
+  assert.equal(verification.jobCount, undefined);
 });

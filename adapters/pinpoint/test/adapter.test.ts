@@ -41,6 +41,10 @@ await test('Pinpoint reads postings.json and preserves published compensation', 
                 url: 'https://acme.pinpointhq.com/postings/posting-2',
                 employment_type: 'fixed_term_full_time',
                 workplace_type: 'hybrid',
+                compensation_visible: null,
+                compensation_minimum: 100_000,
+                compensation_maximum: 200_000,
+                compensation_currency: 'USD',
                 job: {
                   department: { id: 'department-2', name: 'Creative' },
                   division: { id: 'division-2', name: 'Design' },
@@ -70,6 +74,7 @@ await test('Pinpoint reads postings.json and preserves published compensation', 
   assert.equal(result.jobs[1]?.department, 'Creative');
   assert.equal(result.jobs[1]?.team, 'Design');
   assert.equal(result.jobs[1]?.employmentType, 'CONTRACT');
+  assert.equal(result.jobs[1]?.compensation, undefined);
   assert.equal(result.jobs[1]?.locations[0]?.workplaceType, 'HYBRID');
 });
 

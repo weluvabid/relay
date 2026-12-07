@@ -67,3 +67,36 @@ await test('Greenhouse rejects unsupported pagination cursors', async () => {
       error.message === 'Greenhouse returns all published jobs in one response',
   );
 });
+
+await test('Greenhouse tolerates null optional office and department collections', async () => {
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                id: 456,
+                title: 'Engineer',
+                absolute_url: 'https://boards.greenhouse.io/acme/jobs/456',
+                location: { name: 'Pune' },
+                departments: null,
+                offices: null,
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'greenhouse', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.equal(result.jobs.length, 1);
+  assert.equal(result.jobs[0]?.locations[0]?.name, 'Pune');
+  assert.equal(result.jobs[0]?.department, undefined);
+});

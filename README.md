@@ -53,6 +53,7 @@ pnpm relay sync verified --json
 ```
 
 The CLI delegates to the shared application layer. Use `--json` for machine-readable output and stable process exit codes for automation. See [Local development and operations](docs/local-development.md) for the full command reference, database setup, Compose lifecycle and environment configuration.
+See [Adapter compatibility and provider constraints](docs/adapter-compatibility.md) for endpoint contracts, authentication transitions and known completeness boundaries.
 
 ## Quality checks
 

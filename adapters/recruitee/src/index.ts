@@ -45,16 +45,16 @@ const RecruiteeOfferSchema = z.object({
   requirements: z.string().nullish(),
   highlight: z.string().nullish(),
   department: z.string().nullish(),
-  locations: z.array(RecruiteeLocationSchema).optional(),
+  locations: z.array(RecruiteeLocationSchema).nullish(),
   location: z.string().nullish(),
   city: z.string().nullish(),
   state: z.string().nullish(),
   state_name: z.string().nullish(),
   country: z.string().nullish(),
   country_code: z.string().nullish(),
-  remote: z.boolean().optional(),
-  hybrid: z.boolean().optional(),
-  on_site: z.boolean().optional(),
+  remote: z.boolean().nullish(),
+  hybrid: z.boolean().nullish(),
+  on_site: z.boolean().nullish(),
   employment_type_code: z.string().nullish(),
   published_at: z.string().nullish(),
   created_at: z.string().nullish(),
@@ -191,9 +191,9 @@ export class RecruiteeAdapter implements ATSAdapter {
     }
 
     const workplaceType = normalizeWorkplaceType(undefined, {
-      ...(offer.remote !== undefined ? { remote: offer.remote } : {}),
-      ...(offer.hybrid !== undefined ? { hybrid: offer.hybrid } : {}),
-      ...(offer.on_site !== undefined ? { onsite: offer.on_site } : {}),
+      ...(typeof offer.remote === 'boolean' ? { remote: offer.remote } : {}),
+      ...(typeof offer.hybrid === 'boolean' ? { hybrid: offer.hybrid } : {}),
+      ...(typeof offer.on_site === 'boolean' ? { onsite: offer.on_site } : {}),
     });
     const locations: JobLocation[] = [];
 
@@ -247,7 +247,7 @@ export class RecruiteeAdapter implements ATSAdapter {
       employmentType: normalizeEmploymentType(offer.employment_type_code),
       locations,
       compensation,
-      publishedAt: dateToIso(offer.published_at ?? offer.created_at),
+      publishedAt: dateToIso(offer.published_at) ?? dateToIso(offer.created_at),
       updatedAt: dateToIso(offer.updated_at),
     });
   }

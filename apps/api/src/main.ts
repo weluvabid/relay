@@ -9,6 +9,7 @@ import { createRecruiteeAdapter } from '@relay/adapter-recruitee';
 import { createSmartRecruitersAdapter } from '@relay/adapter-smartrecruiters';
 import { createTeamtailorAdapter } from '@relay/adapter-teamtailor';
 import { createWorkableAdapter } from '@relay/adapter-workable';
+import { parseAdapterEnvironment } from '@relay/adapter-utils';
 import { createWorkdayAdapter } from '@relay/adapter-workday';
 import { RelayApplication } from '@relay/application';
 import {
@@ -52,6 +53,7 @@ const logger = pino({
 
 async function main(): Promise<void> {
   const environment = EnvironmentSchema.parse(process.env);
+  const adapterEnvironment = parseAdapterEnvironment(process.env);
   const prisma = createPrismaClient();
   let server: ReturnType<typeof createApiServer> | undefined;
 
@@ -69,8 +71,17 @@ async function main(): Promise<void> {
         createWorkdayAdapter(),
         createSmartRecruitersAdapter(),
         createWorkableAdapter(),
-        createRecruiteeAdapter(),
-        createTeamtailorAdapter(),
+        createRecruiteeAdapter({
+          ...(adapterEnvironment.RECRUITEE_CAREERS_SITE_TOKEN === undefined
+            ? {}
+            : { careersSiteToken: adapterEnvironment.RECRUITEE_CAREERS_SITE_TOKEN }),
+        }),
+        createTeamtailorAdapter({
+          ...(adapterEnvironment.TEAMTAILOR_API_TOKEN === undefined
+            ? {}
+            : { apiToken: adapterEnvironment.TEAMTAILOR_API_TOKEN }),
+          region: adapterEnvironment.TEAMTAILOR_REGION,
+        }),
         createPinpointAdapter(),
       ],
       boardRegistry,

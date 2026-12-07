@@ -404,6 +404,9 @@ importers:
       '@relay/adapter-sdk':
         specifier: workspace:*
         version: link:../../packages/adapter-sdk
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../../packages/adapter-utils
       '@relay/adapter-smartrecruiters':
         specifier: workspace:*
         version: link:../../adapters/smartrecruiters
@@ -473,6 +476,9 @@ importers:
       '@relay/adapter-teamtailor':
         specifier: workspace:*
         version: link:../../adapters/teamtailor
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../../packages/adapter-utils
       '@relay/adapter-workable':
         specifier: workspace:*
         version: link:../../adapters/workable

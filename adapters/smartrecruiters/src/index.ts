@@ -32,7 +32,7 @@ const SmartRecruitersLocationSchema = z
     country: z.string().nullish(),
     region: z.string().nullish(),
     city: z.string().nullish(),
-    remote: z.boolean().optional(),
+    remote: z.boolean().nullish(),
   })
   .nullish();
 
@@ -211,14 +211,26 @@ export class SmartRecruitersAdapter implements ATSAdapter {
     const canonicalUrl =
       optionalString(detail.postingUrl) ?? this.createPublicJobUrl(board, posting.id);
     const applicationUrl = optionalString(detail.applyUrl) ?? canonicalUrl;
-    const sourceLocation = detail.location ?? posting.location;
+    const sourceLocation = {
+      fullLocation:
+        optionalString(detail.location?.fullLocation) ??
+        optionalString(posting.location?.fullLocation),
+      city: optionalString(detail.location?.city) ?? optionalString(posting.location?.city),
+      region: optionalString(detail.location?.region) ?? optionalString(posting.location?.region),
+      country:
+        optionalString(detail.location?.country) ?? optionalString(posting.location?.country),
+      remote:
+        typeof detail.location?.remote === 'boolean'
+          ? detail.location.remote
+          : posting.location?.remote,
+    };
     const workplaceType = normalizeWorkplaceType(undefined, {
-      ...(sourceLocation?.remote !== undefined ? { remote: sourceLocation.remote } : {}),
+      ...(typeof sourceLocation.remote === 'boolean' ? { remote: sourceLocation.remote } : {}),
     });
-    const location = createLocation(sourceLocation?.fullLocation, workplaceType, {
-      ...(sourceLocation?.city !== undefined ? { city: sourceLocation.city } : {}),
-      ...(sourceLocation?.region !== undefined ? { region: sourceLocation.region } : {}),
-      ...(sourceLocation?.country !== undefined ? { countryCode: sourceLocation.country } : {}),
+    const location = createLocation(sourceLocation.fullLocation, workplaceType, {
+      ...(sourceLocation.city !== undefined ? { city: sourceLocation.city } : {}),
+      ...(sourceLocation.region !== undefined ? { region: sourceLocation.region } : {}),
+      ...(sourceLocation.country !== undefined ? { countryCode: sourceLocation.country } : {}),
     });
     const locations: JobLocation[] = [];
 
@@ -243,12 +255,14 @@ export class SmartRecruitersAdapter implements ATSAdapter {
       applicationUrl,
       title: optionalString(detail.name) ?? posting.name,
       description,
-      department: optionalString(detail.department?.label ?? posting.department?.label),
+      department:
+        optionalString(detail.department?.label) ?? optionalString(posting.department?.label),
       employmentType: normalizeEmploymentType(
-        detail.typeOfEmployment?.label ?? posting.typeOfEmployment?.label,
+        optionalString(detail.typeOfEmployment?.label) ??
+          optionalString(posting.typeOfEmployment?.label),
       ),
       locations,
-      publishedAt: dateToIso(detail.releasedDate ?? posting.releasedDate),
+      publishedAt: dateToIso(detail.releasedDate) ?? dateToIso(posting.releasedDate),
     });
   }
 

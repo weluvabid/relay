@@ -203,3 +203,86 @@ await test('SmartRecruiters bounds concurrent detail requests', async () => {
   assert.equal(result.jobs[8]?.source.externalId, 'posting-8');
   assert.equal(maxActiveRequests, 4);
 });
+
+await test('SmartRecruiters treats a null remote flag as unspecified', async () => {
+  const adapter = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+
+        if (url.pathname.endsWith('/postings/null-remote')) {
+          return new Response(
+            JSON.stringify({
+              id: 'null-remote',
+              name: 'Engineer',
+              postingUrl: 'https://jobs.smartrecruiters.com/acme/null-remote',
+              location: { fullLocation: 'Pune', remote: null },
+            }),
+            { headers: { 'content-type': 'application/json' } },
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            totalFound: 1,
+            content: [{ id: 'null-remote', name: 'Engineer' }],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'smartrecruiters', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'UNSPECIFIED');
+});
+
+await test('SmartRecruiters fills null detail location fields from the listing response', async () => {
+  const adapter = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+
+        if (url.pathname.endsWith('/postings/listing-fallback')) {
+          return new Response(
+            JSON.stringify({
+              id: 'listing-fallback',
+              name: 'Engineer',
+              postingUrl: 'https://jobs.smartrecruiters.com/acme/listing-fallback',
+              location: { fullLocation: 'Pune, India', country: 'IN', remote: true },
+            }),
+            { headers: { 'content-type': 'application/json' } },
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            totalFound: 1,
+            content: [
+              {
+                id: 'listing-fallback',
+                name: 'Engineer',
+                location: { fullLocation: '', country: null, remote: null },
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'smartrecruiters', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.equal(result.jobs[0]?.locations[0]?.name, 'Pune, India');
+  assert.equal(result.jobs[0]?.locations[0]?.countryCode, 'IN');
+});

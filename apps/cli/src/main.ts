@@ -12,6 +12,7 @@ import { createRecruiteeAdapter } from '@relay/adapter-recruitee';
 import { createSmartRecruitersAdapter } from '@relay/adapter-smartrecruiters';
 import { createTeamtailorAdapter } from '@relay/adapter-teamtailor';
 import { createWorkableAdapter } from '@relay/adapter-workable';
+import { parseAdapterEnvironment } from '@relay/adapter-utils';
 import { createWorkdayAdapter } from '@relay/adapter-workday';
 import { RelayApplication } from '@relay/application';
 import { BoardStatusSchema, DiscoveryCandidateSchema } from '@relay/discovery';
@@ -347,6 +348,8 @@ async function readJsonFile(path: string): Promise<unknown> {
 }
 
 function createApplication(prisma: ReturnType<typeof createPrismaClient>): RelayApplication {
+  const adapterEnvironment = parseAdapterEnvironment(process.env);
+
   return new RelayApplication({
     adapters: [
       createAshbyAdapter(),
@@ -355,8 +358,17 @@ function createApplication(prisma: ReturnType<typeof createPrismaClient>): Relay
       createWorkdayAdapter(),
       createSmartRecruitersAdapter(),
       createWorkableAdapter(),
-      createRecruiteeAdapter(),
-      createTeamtailorAdapter(),
+      createRecruiteeAdapter({
+        ...(adapterEnvironment.RECRUITEE_CAREERS_SITE_TOKEN === undefined
+          ? {}
+          : { careersSiteToken: adapterEnvironment.RECRUITEE_CAREERS_SITE_TOKEN }),
+      }),
+      createTeamtailorAdapter({
+        ...(adapterEnvironment.TEAMTAILOR_API_TOKEN === undefined
+          ? {}
+          : { apiToken: adapterEnvironment.TEAMTAILOR_API_TOKEN }),
+        region: adapterEnvironment.TEAMTAILOR_REGION,
+      }),
       createPinpointAdapter(),
     ],
     boardRegistry: new PostgresBoardRegistry(prisma),
