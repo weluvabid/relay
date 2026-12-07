@@ -1,4 +1,11 @@
 import { parseArgs } from 'node:util';
+import * as z from 'zod';
+
+const CliDecimalIntegerSchema = z
+  .string()
+  .regex(/^(0|[1-9]\d*)$/u)
+  .transform(Number)
+  .pipe(z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER));
 
 export interface CliInvocation {
   readonly command: string | undefined;
@@ -76,23 +83,15 @@ export function parseIntegerOption(
     return fallback;
   }
 
-  let parsedBigInt: bigint;
+  const parsed = CliDecimalIntegerSchema.safeParse(value);
 
-  try {
-    parsedBigInt = BigInt(value);
-  } catch {
+  if (!parsed.success) {
     throw new Error(`--${name} must be a non-negative integer`);
   }
 
-  if (parsedBigInt < 0n || parsedBigInt.toString() !== value) {
-    throw new Error(`--${name} must be a non-negative integer`);
-  }
-
-  const parsed = Number(parsedBigInt);
-
-  if (!Number.isSafeInteger(parsed) || parsed > maximum) {
+  if (parsed.data > maximum) {
     throw new Error(`--${name} must be between 0 and ${maximum}`);
   }
 
-  return parsed;
+  return parsed.data;
 }

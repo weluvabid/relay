@@ -287,7 +287,7 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
     }
 
     if (command === 'jobs' && subcommand === 'search') {
-      const query = invocation.positionals.join(' ').normalize('NFC').trim().replace(/\\s+/gu, ' ');
+      const query = invocation.positionals.join(' ').normalize('NFC').trim().replace(/\s+/gu, ' ');
       const provider = parseOptionalProvider(invocation.provider);
       let page: JobSearchPage;
 

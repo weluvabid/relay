@@ -109,9 +109,13 @@ await test('Lever rejects non-decimal offset cursors before making a request', a
     }),
   });
 
-  await assert.rejects(
-    adapter.fetchJobs({ provider: 'lever', boardId: 'acme' }, '1e2', context),
-    /Lever cursor is invalid/u,
-  );
+  for (const cursor of ['1e2', '0x10', '+1', '-1', '1.5', '9007199254740992']) {
+    await assert.rejects(
+      adapter.fetchJobs({ provider: 'lever', boardId: 'acme' }, cursor, context),
+      /Lever cursor is invalid/u,
+      `expected ${JSON.stringify(cursor)} to be rejected`,
+    );
+  }
+
   assert.equal(requested, false);
 });

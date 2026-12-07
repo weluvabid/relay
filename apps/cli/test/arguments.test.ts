@@ -37,9 +37,21 @@ await test('CLI parser preserves positional URLs following command options', () 
 
 await test('integer options reject malformed and unsafe values', () => {
   assert.equal(parseIntegerOption('50', 'limit', 10, 500), 50);
-  assert.throws(() => parseIntegerOption('-1', 'limit', 10, 500), /non-negative integer/);
-  assert.throws(() => parseIntegerOption('1.5', 'limit', 10, 500), /non-negative integer/);
-  assert.throws(() => parseIntegerOption('501', 'limit', 10, 500), /between 0 and 500/);
+  assert.equal(parseIntegerOption('0', 'limit', 10, 500), 0);
+
+  for (const value of ['-1', '+1', '01', '1.5', '1e2', '0x10', ' 1', '']) {
+    assert.throws(
+      () => parseIntegerOption(value, 'limit', 10, 500),
+      /non-negative integer/u,
+      `expected ${JSON.stringify(value)} to be rejected`,
+    );
+  }
+
+  assert.throws(() => parseIntegerOption('501', 'limit', 10, 500), /between 0 and 500/u);
+  assert.throws(
+    () => parseIntegerOption('9007199254740992', 'offset', 0, Number.MAX_SAFE_INTEGER),
+    /non-negative integer/u,
+  );
 });
 
 await test('CLI parser preserves repeatable job-search filters and cursor options', () => {

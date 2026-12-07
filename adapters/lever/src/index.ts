@@ -27,6 +27,12 @@ import {
 } from '@relay/adapter-utils';
 import type { AdapterDependencies } from '@relay/adapter-utils';
 
+const LeverOffsetCursorSchema = z
+  .string()
+  .regex(/^\d+$/u)
+  .transform(Number)
+  .pipe(z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER));
+
 const LeverPostingSchema = z.object({
   id: z.string(),
   text: z.string(),
@@ -227,21 +233,13 @@ function parseOffset(cursor: string | undefined): number {
     return 0;
   }
 
-  let offsetValue: bigint;
+  const parsed = LeverOffsetCursorSchema.safeParse(cursor);
 
-  try {
-    offsetValue = BigInt(cursor);
-  } catch {
+  if (!parsed.success) {
     throw new AdapterError('lever', 'fetch-jobs', 'INVALID_RESPONSE', 'Lever cursor is invalid');
   }
 
-  const offset = Number(offsetValue);
-
-  if (!Number.isSafeInteger(offset) || offset < 0) {
-    throw new AdapterError('lever', 'fetch-jobs', 'INVALID_RESPONSE', 'Lever cursor is invalid');
-  }
-
-  return offset;
+  return parsed.data;
 }
 
 export function createLeverAdapter(options: LeverAdapterOptions = {}): LeverAdapter {
