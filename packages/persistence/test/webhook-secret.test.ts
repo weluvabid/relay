@@ -17,9 +17,13 @@ await test('webhook secret cipher encrypts with authenticated versioned envelope
 await test('webhook secret cipher rejects tampering and incorrect keys', () => {
   const cipher = createWebhookSecretCipher(key);
   const encrypted = cipher.encrypt('whsec_example-secret');
-  const tampered = `${encrypted.slice(0, -1)}${encrypted.endsWith('a') ? 'b' : 'a'}`;
+  const parts = encrypted.split(':');
+  const tag = parts[3];
 
-  assert.throws(() => cipher.decrypt(tampered));
+  assert.ok(tag);
+  parts[3] = `${tag.charAt(0) === 'A' ? 'B' : 'A'}${tag.slice(1)}`;
+
+  assert.throws(() => cipher.decrypt(parts.join(':')));
   assert.throws(() => cipher.decrypt('enc:v2:unsupported'));
   assert.throws(() => createWebhookSecretCipher(Buffer.alloc(16).toString('base64')));
   assert.throws(() =>

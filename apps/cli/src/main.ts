@@ -1,15 +1,12 @@
 import pino from 'pino';
-import { readFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
-import { inspect } from 'node:util';
 import * as z from 'zod';
+import { randomUUID } from 'node:crypto';
 
 import { createDefaultAdapters } from '@relay/adapter-catalog';
 import { createRelayLogger } from '@relay/observability';
 import { RelayApplication } from '@relay/application';
 import { BoardStatusSchema, DiscoveryCandidateSchema } from '@relay/discovery';
 import type { DiscoveryCandidate } from '@relay/discovery';
-import { ATSProviderSchema } from '@relay/domain';
 import { SyncRunStatusSchema } from '@relay/ingestion';
 import {
   PostgresBoardRegistry,
@@ -18,8 +15,21 @@ import {
   createPrismaClient,
 } from '@relay/persistence';
 
-import { parseIntegerOption, parseInvocation } from './arguments.ts';
+import { parseInvocation } from './arguments.ts';
+import { writeResult } from './output.ts';
 import type { CliInvocation } from './arguments.ts';
+import {
+  CliError,
+  parseJsonStatus,
+  parseLimit,
+  parseOffset,
+  parseOptionalProvider,
+  parseProvider,
+  positional,
+  readJsonFile,
+  requiredPositionals,
+} from './helpers.ts';
+import { validateInvocation } from './validation.ts';
 
 const logger = createRelayLogger(
   'cli',
@@ -65,228 +75,6 @@ Exit codes:
   0 success  1 operational failure  2 invalid usage  3 resource not found  130 interrupted
 `;
 
-class CliError extends Error {
-  readonly exitCode: number;
-  readonly code: string;
-
-  constructor(message: string, code: string, exitCode: number) {
-    super(message);
-    this.name = 'CliError';
-    this.code = code;
-    this.exitCode = exitCode;
-  }
-}
-
-function requiredPositionals(invocation: CliInvocation, count: number): void {
-  if (invocation.positionals.length !== count) {
-    throw new CliError(
-      `Expected ${count} positional argument(s), received ${invocation.positionals.length}`,
-      'INVALID_ARGUMENTS',
-      2,
-    );
-  }
-}
-
-function positional(invocation: CliInvocation, index: number): string {
-  const value = invocation.positionals[index];
-
-  if (value === undefined) {
-    throw new CliError(`Missing positional argument at index ${index}`, 'INVALID_ARGUMENTS', 2);
-  }
-
-  return value;
-}
-
-function parseProvider(value: string | undefined) {
-  const parsed = ATSProviderSchema.safeParse(value);
-
-  if (!parsed.success) {
-    throw new CliError(
-      `Invalid or missing provider. Supported providers: ${ATSProviderSchema.options.join(', ')}`,
-      'INVALID_PROVIDER',
-      2,
-    );
-  }
-
-  return parsed.data;
-}
-
-function parseIntegerOptionForCli(
-  value: string | undefined,
-  name: string,
-  fallback: number,
-  maximum: number,
-): number {
-  try {
-    return parseIntegerOption(value, name, fallback, maximum);
-  } catch (error) {
-    throw new CliError(
-      error instanceof Error ? error.message : `Invalid --${name} value`,
-      'INVALID_ARGUMENTS',
-      2,
-    );
-  }
-}
-
-function parseLimit(invocation: CliInvocation): number {
-  return parseIntegerOptionForCli(invocation.limit, 'limit', 50, 500);
-}
-
-function parseOffset(invocation: CliInvocation): number {
-  return parseIntegerOptionForCli(invocation.offset, 'offset', 0, Number.MAX_SAFE_INTEGER);
-}
-
-function parseOptionalProvider(value: string | undefined) {
-  if (value === undefined) {
-    return undefined;
-  }
-
-  return parseProvider(value);
-}
-
-function parseJsonStatus<T extends z.ZodType>(schema: T, value: string | undefined, label: string) {
-  if (value === undefined) {
-    return undefined;
-  }
-
-  const parsed = schema.safeParse(value);
-
-  if (!parsed.success) {
-    throw new CliError(`Invalid ${label}: ${value}`, 'INVALID_ARGUMENTS', 2);
-  }
-
-  return parsed.data;
-}
-
-function nestedValue(row: Record<string, unknown>, field: string, key: string): unknown {
-  const nested = row[field];
-
-  if (typeof nested !== 'object' || nested === null) {
-    return undefined;
-  }
-
-  return (nested as Record<string, unknown>)[key];
-}
-
-function writeHumanTable(
-  rows: readonly Record<string, unknown>[],
-  columns: readonly {
-    readonly label: string;
-    readonly value: (row: Record<string, unknown>) => unknown;
-  }[],
-): void {
-  if (rows.length === 0) {
-    process.stdout.write('No results.\n');
-
-    return;
-  }
-
-  const values = rows.map((row) =>
-    columns.map(({ value: getValue }) => {
-      const value = getValue(row);
-
-      if (value === null || value === undefined) {
-        return '-';
-      }
-
-      if (typeof value === 'object') {
-        return JSON.stringify(value) ?? String(value);
-      }
-
-      return String(value);
-    }),
-  );
-  const widths = columns.map(({ label }, index) =>
-    Math.min(32, Math.max(label.length, ...values.map((row) => (row[index] ?? '').length))),
-  );
-  const render = (cells: readonly string[]) =>
-    cells.map((cell, index) => cell.slice(0, widths[index]).padEnd(widths[index] ?? 0)).join('  ');
-
-  process.stdout.write(`${render(columns.map(({ label }) => label.toUpperCase()))}\n`);
-  process.stdout.write(`${widths.map((width) => '-'.repeat(width)).join('  ')}\n`);
-
-  for (const row of values) {
-    process.stdout.write(`${render(row)}\n`);
-  }
-}
-
-function writeResult(value: unknown, json: boolean): void {
-  if (json) {
-    process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
-
-    return;
-  }
-
-  if (Array.isArray(value)) {
-    if (value.length > 0 && typeof value[0] === 'object' && value[0] !== null) {
-      const rows = value as readonly Record<string, unknown>[];
-      const first = rows[0] ?? {};
-
-      if ('provider' in first && 'boardId' in first && 'status' in first && 'startedAt' in first) {
-        writeHumanTable(rows, [
-          { label: 'id', value: (row) => row.id },
-          { label: 'provider', value: (row) => row.provider },
-          { label: 'board', value: (row) => row.boardId },
-          { label: 'status', value: (row) => row.status },
-          { label: 'started', value: (row) => row.startedAt },
-          { label: 'jobs', value: (row) => row.jobsFetched },
-          { label: 'pages', value: (row) => row.pagesFetched },
-        ]);
-      } else if ('source' in first && 'title' in first) {
-        writeHumanTable(rows, [
-          { label: 'provider', value: (row) => nestedValue(row, 'source', 'provider') },
-          { label: 'board', value: (row) => nestedValue(row, 'source', 'boardId') },
-          { label: 'external id', value: (row) => nestedValue(row, 'source', 'externalId') },
-          { label: 'title', value: (row) => row.title },
-          { label: 'location', value: (row) => row.locations },
-        ]);
-      } else if (
-        'provider' in first &&
-        'boardId' in first &&
-        'status' in first &&
-        ('companyName' in first || 'updatedAt' in first)
-      ) {
-        writeHumanTable(rows, [
-          { label: 'provider', value: (row) => row.provider },
-          { label: 'board', value: (row) => row.boardId },
-          { label: 'status', value: (row) => row.status },
-          { label: 'company', value: (row) => row.companyName },
-          { label: 'jobs', value: (row) => row.jobCount },
-          { label: 'updated', value: (row) => row.updatedAt },
-        ]);
-      } else if ('provider' in first && 'boardId' in first && 'status' in first) {
-        writeHumanTable(rows, [
-          { label: 'provider', value: (row) => row.provider },
-          { label: 'board', value: (row) => row.boardId },
-          { label: 'status', value: (row) => row.status },
-          { label: 'jobs', value: (row) => row.jobsFetched },
-          { label: 'failure', value: (row) => row.failure },
-        ]);
-      } else {
-        writeHumanTable(
-          rows,
-          Object.keys(first)
-            .slice(0, 7)
-            .map((key) => ({
-              label: key,
-              value: (row: Record<string, unknown>) => row[key],
-            })),
-        );
-      }
-    } else {
-      const output = value.length === 0 ? 'No results.\n' : `${value.map(String).join('\n')}\n`;
-
-      process.stdout.write(output);
-    }
-
-    return;
-  }
-
-  process.stdout.write(
-    `${inspect(value, { colors: process.stdout.isTTY, depth: 6, compact: false })}\n`,
-  );
-}
-
 function writeError(error: unknown, json: boolean): number {
   const cliError = error instanceof CliError ? error : undefined;
   const message = error instanceof Error ? error.message : 'Unknown error';
@@ -307,30 +95,6 @@ function writeError(error: unknown, json: boolean): number {
   return exitCode;
 }
 
-async function readJsonFile(path: string): Promise<unknown> {
-  let source: string;
-
-  try {
-    source = await readFile(path, 'utf8');
-  } catch (error) {
-    throw new CliError(
-      `Unable to read ${path}: ${error instanceof Error ? error.message : 'unknown error'}`,
-      'FILE_READ_FAILED',
-      1,
-    );
-  }
-
-  try {
-    return JSON.parse(source) as unknown;
-  } catch (error) {
-    throw new CliError(
-      `Invalid JSON in ${path}: ${error instanceof Error ? error.message : 'unknown error'}`,
-      'INVALID_JSON',
-      2,
-    );
-  }
-}
-
 function createApplication(
   prisma: ReturnType<typeof createPrismaClient>,
   webhookSecretEncryptionKey: string,
@@ -341,91 +105,6 @@ function createApplication(
     ingestionStore: new PostgresIngestionStore(prisma),
     webhookStore: new PostgresWebhookStore(prisma, webhookSecretEncryptionKey),
   });
-}
-
-function validateInvocation(invocation: CliInvocation): void {
-  const { command, subcommand } = invocation;
-
-  if (command === 'boards' && subcommand === 'discover') {
-    requiredPositionals(invocation, 1);
-
-    return;
-  }
-
-  if (command === 'boards' && subcommand === 'discover-many') {
-    if (invocation.positionals.length === 0) {
-      throw new CliError('Provide at least one career board URL', 'INVALID_ARGUMENTS', 2);
-    }
-
-    return;
-  }
-
-  if (command === 'boards' && subcommand === 'import') {
-    requiredPositionals(invocation, 0);
-
-    if (invocation.file === undefined) {
-      throw new CliError('boards import requires --file <path>', 'INVALID_ARGUMENTS', 2);
-    }
-
-    return;
-  }
-
-  if (command === 'boards' && subcommand === 'list') {
-    requiredPositionals(invocation, 0);
-    parseOptionalProvider(invocation.provider);
-    parseJsonStatus(BoardStatusSchema, invocation.status, 'board status');
-    parseLimit(invocation);
-    parseOffset(invocation);
-
-    return;
-  }
-
-  if (
-    (command === 'boards' && (subcommand === 'get' || subcommand === 'verify')) ||
-    (command === 'sync' && subcommand === 'board')
-  ) {
-    requiredPositionals(invocation, 2);
-    parseProvider(positional(invocation, 0));
-
-    return;
-  }
-
-  if (command === 'jobs' && subcommand === 'list') {
-    requiredPositionals(invocation, 0);
-    parseOptionalProvider(invocation.provider);
-    parseLimit(invocation);
-    parseOffset(invocation);
-
-    return;
-  }
-
-  if (command === 'sync' && subcommand === 'verified') {
-    requiredPositionals(invocation, 0);
-
-    return;
-  }
-
-  if (command === 'sync-runs' && subcommand === 'list') {
-    requiredPositionals(invocation, 0);
-    parseOptionalProvider(invocation.provider);
-    parseJsonStatus(SyncRunStatusSchema, invocation.status, 'sync-run status');
-    parseLimit(invocation);
-    parseOffset(invocation);
-
-    return;
-  }
-
-  if (command === 'sync-runs' && subcommand === 'get') {
-    requiredPositionals(invocation, 1);
-
-    return;
-  }
-
-  throw new CliError(
-    `Unknown command: ${[command, subcommand].filter(Boolean).join(' ') || '(none)'}`,
-    'UNKNOWN_COMMAND',
-    2,
-  );
 }
 
 async function execute(invocation: CliInvocation): Promise<unknown> {

@@ -1,170 +1,25 @@
 import { randomUUID } from 'node:crypto';
 
-import * as z from 'zod';
-
-import {
-  RelayEventSchema,
-  RelayEventTypeSchema,
-  WebhookDeliveryAttemptStatusSchema,
-  WebhookDeliveryStatusSchema,
-  WebhookSubscriptionDisabledReasonSchema,
-} from '@relay/events';
+import { RelayEventSchema } from '@relay/events';
 import type {
   ClaimedWebhookDelivery,
-  CreateWebhookSubscriptionInput,
-  UpdateWebhookSubscriptionInput,
   WebhookDeliveryAttemptRecord,
   WebhookDeliveryRecord,
   WebhookDeliveryStore,
-  WebhookSubscription,
   WebhookSubscriptionStore,
 } from '@relay/events';
 
 import { Prisma } from '../generated/prisma/client.ts';
-import type { PrismaClient } from '../generated/prisma/client.ts';
-import { createWebhookSecretCipher } from './webhook-secret.ts';
-
-type SubscriptionRow = {
-  id: string;
-  url: string;
-  description: string | null;
-  eventTypes: string[];
-  enabled: boolean;
-  consecutiveFailures: number;
-  lastFailureAt: Date | null;
-  disabledReason: string | null;
-  createdAt: Date;
-  updatedAt: Date;
-};
-
-type DeliveryRow = {
-  id: string;
-  eventId: string;
-  subscriptionId: string;
-  status: string;
-  attempts: number;
-  nextAttemptAt: Date | null;
-  deliveredAt: Date | null;
-  lastError: string | null;
-  createdAt: Date;
-};
-
-type DeliveryAttemptRow = {
-  id: string;
-  deliveryId: string;
-  attemptNumber: number;
-  status: string;
-  startedAt: Date;
-  completedAt: Date | null;
-  httpStatus: number | null;
-  error: string | null;
-};
+import { parseJson, toDelivery, toDeliveryAttempt } from './webhook-mappers.ts';
+import type { DeliveryClaimRow, OutboxClaimRow } from './webhook-mappers.ts';
+import { PostgresWebhookSubscriptionStore } from './webhook-subscription-store.ts';
 
 const WEBHOOK_FAILURE_DISABLE_THRESHOLD = 8;
 
-type OutboxClaimRow = { id: string; payload: unknown };
-type DeliveryClaimRow = {
-  id: string;
-  attempts: number;
-  payload: unknown;
-  subscriptionId: string;
-  url: string;
-  secret: string;
-};
-
-export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDeliveryStore {
-  private readonly prisma: PrismaClient;
-  private readonly secretCipher: ReturnType<typeof createWebhookSecretCipher>;
-
-  constructor(prisma: PrismaClient, secretEncryptionKey: string) {
-    this.prisma = prisma;
-    this.secretCipher = createWebhookSecretCipher(secretEncryptionKey);
-  }
-
-  async create(input: CreateWebhookSubscriptionInput): Promise<WebhookSubscription> {
-    const row = await this.prisma.webhookSubscription.create({
-      data: {
-        id: randomUUID(),
-        url: input.url,
-        description: input.description ?? null,
-        secret: this.secretCipher.encrypt(input.secret),
-        eventTypes: [...input.eventTypes],
-        enabled: input.enabled,
-        consecutiveFailures: 0,
-        disabledReason: input.enabled ? null : 'manual',
-      },
-    });
-
-    return toSubscription(row);
-  }
-
-  async get(id: string): Promise<WebhookSubscription | undefined> {
-    const row = await this.prisma.webhookSubscription.findUnique({ where: { id } });
-
-    return row === null ? undefined : toSubscription(row);
-  }
-
-  async list(limit: number, offset: number): Promise<readonly WebhookSubscription[]> {
-    const rows = await this.prisma.webhookSubscription.findMany({
-      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-      take: limit,
-      skip: offset,
-    });
-
-    return rows.map(toSubscription);
-  }
-
-  async update(
-    id: string,
-    input: UpdateWebhookSubscriptionInput,
-  ): Promise<WebhookSubscription | undefined> {
-    return this.prisma.$transaction(async (tx) => {
-      const result = await tx.webhookSubscription.updateMany({
-        where: { id },
-        data: {
-          ...(input.url === undefined ? {} : { url: input.url }),
-          ...(input.description === undefined ? {} : { description: input.description }),
-          ...(input.eventTypes === undefined ? {} : { eventTypes: [...input.eventTypes] }),
-          ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
-          ...(input.enabled === true
-            ? { consecutiveFailures: 0, lastFailureAt: null, disabledReason: null }
-            : input.enabled === false
-              ? { disabledReason: 'manual' }
-              : {}),
-        },
-      });
-
-      if (result.count === 0) {
-        return undefined;
-      }
-
-      if (input.enabled === false) {
-        await this.cancelUndelivered(tx, id);
-      }
-
-      const row = await tx.webhookSubscription.findUnique({ where: { id } });
-
-      return row === null ? undefined : toSubscription(row);
-    });
-  }
-
-  async delete(id: string): Promise<boolean> {
-    return this.prisma.$transaction(async (tx) => {
-      const result = await tx.webhookSubscription.updateMany({
-        where: { id },
-        data: { enabled: false, disabledReason: 'revoked' },
-      });
-
-      if (result.count === 0) {
-        return false;
-      }
-
-      await this.cancelUndelivered(tx, id);
-
-      return true;
-    });
-  }
-
+export class PostgresWebhookStore
+  extends PostgresWebhookSubscriptionStore
+  implements WebhookSubscriptionStore, WebhookDeliveryStore
+{
   async listDeliveries(
     subscriptionId: string,
     limit: number,
@@ -560,106 +415,4 @@ export class PostgresWebhookStore implements WebhookSubscriptionStore, WebhookDe
       }
     }
   }
-
-  private async cancelUndelivered(
-    tx: Prisma.TransactionClient,
-    subscriptionId: string,
-  ): Promise<void> {
-    const deliveries = await tx.$queryRaw<
-      Array<{ id: string; attempts: number; status: string }>
-    >(Prisma.sql`
-      SELECT id, attempts, status
-      FROM webhook_deliveries
-      WHERE subscription_id = ${subscriptionId}
-        AND (
-          status IN ('pending', 'retry')
-          OR (
-            status = 'delivering'
-            AND (lease_until IS NULL OR lease_until < clock_timestamp())
-          )
-        )
-      FOR UPDATE
-    `);
-    const deliveryIds = deliveries.map(({ id }) => id);
-
-    if (deliveryIds.length === 0) {
-      return;
-    }
-
-    await tx.webhookDelivery.updateMany({
-      where: { id: { in: deliveryIds } },
-      data: {
-        status: 'dead',
-        nextAttemptAt: null,
-        leaseOwner: null,
-        leaseUntil: null,
-        lastError: 'Subscription was disabled before delivery',
-      },
-    });
-
-    for (const delivery of deliveries) {
-      if (delivery.status === 'delivering') {
-        await tx.webhookDeliveryAttempt.updateMany({
-          where: {
-            deliveryId: delivery.id,
-            attemptNumber: delivery.attempts,
-            status: 'pending',
-          },
-          data: {
-            status: 'abandoned',
-            completedAt: new Date(),
-            error: 'Subscription was disabled before delivery completed',
-          },
-        });
-      }
-    }
-  }
-}
-
-function toSubscription(row: SubscriptionRow): WebhookSubscription {
-  return {
-    id: row.id,
-    url: row.url,
-    ...(row.description === null ? {} : { description: row.description }),
-    eventTypes: z.array(RelayEventTypeSchema).parse(row.eventTypes),
-    enabled: row.enabled,
-    consecutiveFailures: row.consecutiveFailures,
-    ...(row.lastFailureAt === null ? {} : { lastFailureAt: row.lastFailureAt.toISOString() }),
-    ...(row.disabledReason === null
-      ? {}
-      : { disabledReason: WebhookSubscriptionDisabledReasonSchema.parse(row.disabledReason) }),
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-function toDelivery(row: DeliveryRow): WebhookDeliveryRecord {
-  return {
-    id: row.id,
-    eventId: row.eventId,
-    subscriptionId: row.subscriptionId,
-    status: WebhookDeliveryStatusSchema.parse(row.status),
-    attempts: row.attempts,
-    ...(row.nextAttemptAt === null ? {} : { nextAttemptAt: row.nextAttemptAt.toISOString() }),
-    ...(row.deliveredAt === null ? {} : { deliveredAt: row.deliveredAt.toISOString() }),
-    ...(row.lastError === null ? {} : { lastError: row.lastError }),
-    createdAt: row.createdAt.toISOString(),
-  };
-}
-
-function toDeliveryAttempt(row: DeliveryAttemptRow): WebhookDeliveryAttemptRecord {
-  return {
-    id: row.id,
-    deliveryId: row.deliveryId,
-    attemptNumber: row.attemptNumber,
-    status: WebhookDeliveryAttemptStatusSchema.parse(row.status),
-    startedAt: row.startedAt.toISOString(),
-    ...(row.completedAt === null ? {} : { completedAt: row.completedAt.toISOString() }),
-    ...(row.httpStatus === null ? {} : { httpStatus: row.httpStatus }),
-    ...(row.error === null ? {} : { error: row.error }),
-  };
-}
-
-function parseJson(value: unknown): unknown {
-  return typeof value === 'string' ? JSON.parse(value) : value;
 }

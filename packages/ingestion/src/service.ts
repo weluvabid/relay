@@ -1,24 +1,16 @@
-import * as z from 'zod';
-
-import { AdapterError, AdapterPageSchema } from '@relay/adapter-sdk';
-import type { ATSAdapter, AdapterExecutionContext } from '@relay/adapter-sdk';
+import { AdapterError } from '@relay/adapter-sdk';
+import type { ATSAdapter } from '@relay/adapter-sdk';
 import { mapWithConcurrency } from '@relay/async';
 import type { BoardRegistry } from '@relay/discovery';
 import type { ATSProvider } from '@relay/domain';
 
+import { Semaphore } from './concurrency.ts';
 import { IngestionError, toSyncFailure } from './errors.ts';
+import { abortableSleep, DEFAULT_SYNC_OPTIONS, validateSyncOptions } from './runtime.ts';
+import { fetchPageWithRetry } from './page-retry.ts';
 import type { SyncBoardInput, SyncBoardResult, SyncOptions } from './types.ts';
 import type { IngestionStore } from './store.ts';
 import type { SyncFailure, SyncRun } from './schemas.ts';
-
-const DEFAULT_OPTIONS: Required<SyncOptions> = {
-  maxConcurrentBoards: 4,
-  maxConcurrentPerProvider: 2,
-  maxPagesPerBoard: 1_000,
-  maxAttemptsPerPage: 3,
-  retryBaseDelayMs: 250,
-  retryMaxDelayMs: 5_000,
-};
 
 export interface IngestionServiceDependencies {
   readonly adapters: readonly ATSAdapter[];
@@ -49,13 +41,13 @@ export class IngestionService {
     this.adapters = createAdapterMap(dependencies.adapters);
     this.registry = dependencies.registry;
     this.store = dependencies.store;
-    this.options = { ...DEFAULT_OPTIONS, ...dependencies.options };
+    this.options = { ...DEFAULT_SYNC_OPTIONS, ...dependencies.options };
     this.now = dependencies.now ?? (() => new Date());
     this.random = dependencies.random ?? Math.random;
     this.sleep = dependencies.sleep ?? abortableSleep;
     this.globalGate = new Semaphore(this.options.maxConcurrentBoards);
 
-    validateOptions(this.options);
+    validateSyncOptions(this.options);
 
     for (const provider of this.adapters.keys()) {
       this.providerGates.set(provider, new Semaphore(this.options.maxConcurrentPerProvider));
@@ -238,7 +230,7 @@ export class IngestionService {
           );
         }
 
-        const page = await this.fetchPageWithRetry(
+        const page = await fetchPageWithRetry(
           adapter,
           {
             provider: board.provider,
@@ -248,6 +240,9 @@ export class IngestionService {
           },
           cursor,
           signal,
+          this.options,
+          this.random,
+          this.sleep,
         );
 
         if (page.nextCursor !== undefined) {
@@ -358,108 +353,6 @@ export class IngestionService {
     }
   }
 
-  private async fetchPageWithRetry(
-    adapter: ATSAdapter,
-    board: {
-      readonly provider: ATSProvider;
-      readonly boardId: string;
-      readonly companyName?: string;
-      readonly careerSiteUrl?: string;
-    },
-    cursor: string | undefined,
-    signal: AbortSignal,
-  ) {
-    let attempt = 0;
-
-    while (true) {
-      if (signal.aborted) {
-        throw new AdapterError(
-          adapter.provider,
-          'fetch-jobs',
-          'ABORTED',
-          'Ingestion was cancelled by the caller',
-        );
-      }
-
-      attempt += 1;
-
-      try {
-        const rawPage = await adapter.fetchJobs(board, cursor, {
-          signal,
-        } satisfies AdapterExecutionContext);
-
-        const page = AdapterPageSchema.parse(rawPage);
-
-        if (adapter.capabilities.pagination === 'none' && page.nextCursor !== undefined) {
-          throw new IngestionError(
-            'INVALID_PAGE',
-            'Adapter declared no pagination but returned a next cursor',
-            false,
-          );
-        }
-
-        for (const job of page.jobs) {
-          if (job.source.provider !== board.provider || job.source.boardId !== board.boardId) {
-            throw new IngestionError(
-              'INVALID_PAGE',
-              'Adapter returned a job for a different provider or board',
-              false,
-            );
-          }
-        }
-
-        return page;
-      } catch (error) {
-        if (
-          error instanceof AdapterError &&
-          error.retryable &&
-          attempt < this.options.maxAttemptsPerPage &&
-          !signal.aborted
-        ) {
-          const exponentialCap = Math.min(
-            this.options.retryMaxDelayMs,
-            this.options.retryBaseDelayMs * 2 ** (attempt - 1),
-          );
-
-          if (
-            error.retryAfterMs !== undefined &&
-            error.retryAfterMs > this.options.retryMaxDelayMs
-          ) {
-            throw error;
-          }
-
-          const randomValue = Math.min(1 - Number.EPSILON, Math.max(0, this.random()));
-          const delay = error.retryAfterMs ?? Math.floor(randomValue * (exponentialCap + 1));
-
-          await this.sleep(delay, signal);
-          continue;
-        }
-
-        if (
-          !(error instanceof AdapterError) &&
-          error instanceof Error &&
-          error.name === 'AbortError'
-        ) {
-          throw new AdapterError(
-            adapter.provider,
-            'fetch-jobs',
-            'ABORTED',
-            'Ingestion request was aborted',
-            { cause: error },
-          );
-        }
-
-        if (error instanceof z.ZodError) {
-          throw new IngestionError('INVALID_PAGE', 'Adapter returned an invalid page', false, {
-            cause: error,
-          });
-        }
-
-        throw error;
-      }
-    }
-  }
-
   private timestamp(): string {
     return this.now().toISOString();
   }
@@ -511,142 +404,4 @@ function isAbortError(error: unknown, signal: AbortSignal): boolean {
     (error instanceof AdapterError && error.code === 'ABORTED') ||
     (error instanceof Error && error.name === 'AbortError')
   );
-}
-
-function validateOptions(options: Required<SyncOptions>): void {
-  const positiveOptions: readonly [string, number][] = [
-    ['maxConcurrentBoards', options.maxConcurrentBoards],
-    ['maxConcurrentPerProvider', options.maxConcurrentPerProvider],
-    ['maxPagesPerBoard', options.maxPagesPerBoard],
-    ['maxAttemptsPerPage', options.maxAttemptsPerPage],
-    ['retryBaseDelayMs', options.retryBaseDelayMs],
-    ['retryMaxDelayMs', options.retryMaxDelayMs],
-  ];
-
-  for (const [name, value] of positiveOptions) {
-    if (!Number.isSafeInteger(value) || value < 1) {
-      throw new RangeError(`${name} must be a positive safe integer`);
-    }
-  }
-
-  if (options.retryMaxDelayMs < options.retryBaseDelayMs) {
-    throw new RangeError('retryMaxDelayMs must be greater than or equal to retryBaseDelayMs');
-  }
-
-  if (options.retryMaxDelayMs > 2_147_483_647) {
-    throw new RangeError('retryMaxDelayMs must not exceed the Node.js timer limit');
-  }
-}
-
-async function abortableSleep(milliseconds: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) {
-    throw new IngestionError('ABORTED', 'Retry delay was cancelled', false);
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, milliseconds);
-
-    const onAbort = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', onAbort);
-      reject(new IngestionError('ABORTED', 'Retry delay was cancelled', false));
-    };
-
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-interface SemaphoreWaiter {
-  readonly resolve: () => void;
-  readonly reject: (error: unknown) => void;
-  readonly signal: AbortSignal;
-  readonly onAbort: () => void;
-}
-
-class Semaphore {
-  private active = 0;
-  private readonly waiters: SemaphoreWaiter[] = [];
-  private readonly limit: number;
-
-  constructor(limit: number) {
-    this.limit = limit;
-  }
-
-  async run<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
-    const release = await this.acquire(signal);
-
-    try {
-      return await operation();
-    } finally {
-      release();
-    }
-  }
-
-  private acquire(signal: AbortSignal): Promise<() => void> {
-    if (signal.aborted) {
-      return Promise.reject(new IngestionError('ABORTED', 'Concurrency wait was cancelled', false));
-    }
-
-    if (this.active < this.limit) {
-      this.active += 1;
-
-      return Promise.resolve(this.createRelease());
-    }
-
-    return new Promise((resolve, reject) => {
-      const waiter: SemaphoreWaiter = {
-        resolve: () => resolve(this.createRelease()),
-        reject,
-        signal,
-        onAbort: () => {
-          const index = this.waiters.indexOf(waiter);
-
-          if (index !== -1) {
-            this.waiters.splice(index, 1);
-          }
-
-          reject(new IngestionError('ABORTED', 'Concurrency wait was cancelled', false));
-        },
-      };
-
-      this.waiters.push(waiter);
-      signal.addEventListener('abort', waiter.onAbort, { once: true });
-    });
-  }
-
-  private createRelease(): () => void {
-    let released = false;
-
-    return () => {
-      if (released) {
-        return;
-      }
-
-      released = true;
-
-      while (this.waiters.length > 0) {
-        const waiter = this.waiters.shift();
-
-        if (waiter === undefined) {
-          continue;
-        }
-
-        waiter.signal.removeEventListener('abort', waiter.onAbort);
-
-        if (waiter.signal.aborted) {
-          waiter.reject(new IngestionError('ABORTED', 'Concurrency wait was cancelled', false));
-          continue;
-        }
-
-        waiter.resolve();
-
-        return;
-      }
-
-      this.active -= 1;
-    };
-  }
 }
