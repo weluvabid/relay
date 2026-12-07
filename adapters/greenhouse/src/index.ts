@@ -13,13 +13,14 @@ import type {
 import type { HttpClient } from '@relay/transport';
 import type { JobDraft, JobLocation } from '@relay/domain';
 import {
+  createAdapterPage,
   createJobDraft,
   createLocation,
   dateToIso,
   getHttpClient,
   optionalString,
-  requestJson,
-  verifyUsingFirstPage,
+  requestJsonWithMetadata,
+  verifyUsingCount,
 } from '@relay/adapter-utils';
 import type { AdapterDependencies } from '@relay/adapter-utils';
 
@@ -44,7 +45,11 @@ const GreenhouseJobSchema = z.object({
 
 const GreenhouseResponseSchema = z.object({
   jobs: z.array(GreenhouseJobSchema),
-  meta: z.object({ total: z.number().int().nonnegative().optional() }).optional(),
+  meta: z
+    .object({
+      total: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullish(),
+    })
+    .nullish(),
 });
 
 type GreenhouseJob = z.infer<typeof GreenhouseJobSchema>;
@@ -55,7 +60,7 @@ export class GreenhouseAdapter implements ATSAdapter {
   readonly provider = 'greenhouse' as const;
   readonly capabilities: AdapterCapabilities = {
     access: 'public',
-    pagination: 'none',
+    pagination: 'cursor',
     supportsBoardVerification: true,
   };
 
@@ -71,14 +76,28 @@ export class GreenhouseAdapter implements ATSAdapter {
   ): Promise<BoardVerification> {
     const parsedBoard = BoardInputSchema.parse(board);
 
-    return verifyUsingFirstPage(this.provider, parsedBoard, async () => {
-      const page = await this.fetchJobs(
-        { ...parsedBoard, provider: this.provider },
-        undefined,
+    return verifyUsingCount(this.provider, parsedBoard, async () => {
+      const response = await requestJsonWithMetadata(
+        this.provider,
+        'verify-board',
+        this.httpClient,
+        { url: this.createInitialUrl({ ...parsedBoard, provider: this.provider }) },
+        GreenhouseResponseSchema,
         context,
       );
 
-      return page.jobs;
+      const total = response.data.meta?.total ?? response.data.jobs.length;
+
+      if (total < response.data.jobs.length || (total > 0 && response.data.jobs.length === 0)) {
+        throw new AdapterError(
+          this.provider,
+          'verify-board',
+          'INVALID_RESPONSE',
+          'Greenhouse returned an inconsistent first-page total',
+        );
+      }
+
+      return total;
     });
   }
 
@@ -98,22 +117,11 @@ export class GreenhouseAdapter implements ATSAdapter {
       );
     }
 
-    if (cursor !== undefined) {
-      throw new AdapterError(
-        this.provider,
-        'fetch-jobs',
-        'UNSUPPORTED_OPERATION',
-        'Greenhouse returns all published jobs in one response',
-      );
-    }
-
-    const url = new URL(
-      `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(parsedBoard.boardId)}/jobs`,
-    );
-
-    url.searchParams.set('content', 'true');
-
-    const response = await requestJson<z.infer<typeof GreenhouseResponseSchema>>(
+    const url =
+      cursor === undefined
+        ? this.createInitialUrl(parsedBoard)
+        : this.validateCursor(parsedBoard, cursor);
+    const response = await requestJsonWithMetadata(
       this.provider,
       'fetch-jobs',
       this.httpClient,
@@ -121,8 +129,144 @@ export class GreenhouseAdapter implements ATSAdapter {
       GreenhouseResponseSchema,
       context,
     );
+    const nextUrl = this.extractNextLink(response.headers.get('link'), parsedBoard);
 
-    return { jobs: response.jobs.map((job) => this.normalizeJob(parsedBoard, job)) };
+    const total = response.data.meta?.total;
+
+    if (total !== undefined && total !== null) {
+      const pageNumber = parsePositivePageParameter(url.searchParams.get('page'), 1, 'page');
+      const pageSize = parsePositivePageParameter(
+        url.searchParams.get('per_page'),
+        100,
+        'per_page',
+      );
+      const startOffset = (pageNumber - 1) * pageSize;
+      const returnedThrough = startOffset + response.data.jobs.length;
+
+      if (
+        !Number.isSafeInteger(startOffset) ||
+        !Number.isSafeInteger(returnedThrough) ||
+        returnedThrough > total ||
+        (response.data.jobs.length === 0 && startOffset < total) ||
+        (nextUrl === undefined && returnedThrough < total) ||
+        (nextUrl !== undefined && returnedThrough >= total)
+      ) {
+        throw new AdapterError(
+          this.provider,
+          'fetch-jobs',
+          'INVALID_RESPONSE',
+          'Greenhouse returned an inconsistent pagination page',
+        );
+      }
+    }
+
+    return createAdapterPage(this.provider, parsedBoard, cursor, {
+      jobs: response.data.jobs.map((job) => this.normalizeJob(parsedBoard, job)),
+      ...(nextUrl === undefined ? {} : { nextCursor: nextUrl.toString() }),
+    });
+  }
+
+  private createInitialUrl(board: BoardConfig): URL {
+    const url = new URL(
+      `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(board.boardId)}/jobs`,
+    );
+
+    url.searchParams.set('content', 'true');
+
+    return url;
+  }
+
+  private validateCursor(board: BoardConfig, cursor: string): URL {
+    if (cursor.trim().length === 0) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Greenhouse pagination cursor is empty',
+      );
+    }
+
+    let url: URL;
+
+    try {
+      url = new URL(cursor, this.createInitialUrl(board));
+    } catch (cause) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Greenhouse pagination cursor is not a valid URL',
+        { cause },
+      );
+    }
+
+    const expectedPath = this.createInitialUrl(board).pathname;
+
+    if (
+      url.origin !== 'https://boards-api.greenhouse.io' ||
+      url.pathname !== expectedPath ||
+      url.username.length > 0 ||
+      url.password.length > 0 ||
+      url.hash.length > 0
+    ) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Greenhouse pagination cursor points outside the configured jobs endpoint',
+      );
+    }
+
+    const allowedQueryParameters = new Set(['content', 'page', 'per_page']);
+
+    if (
+      [...url.searchParams.keys()].some((key) => !allowedQueryParameters.has(key)) ||
+      ['content', 'page', 'per_page'].some((key) => url.searchParams.getAll(key).length > 1)
+    ) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Greenhouse pagination cursor contains unsupported query parameters',
+      );
+    }
+
+    const page = parsePositivePageParameter(url.searchParams.get('page'), 1, 'page');
+
+    parsePositivePageParameter(url.searchParams.get('per_page'), 100, 'per_page');
+
+    if (page <= 1) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Greenhouse pagination cursor did not advance to a later page',
+      );
+    }
+
+    url.searchParams.set('content', 'true');
+
+    return url;
+  }
+
+  private extractNextLink(header: string | null, board: BoardConfig): URL | undefined {
+    if (header === null) {
+      return undefined;
+    }
+
+    for (const match of header.matchAll(/<([^>]+)>([^<]*)/gu)) {
+      const parameters = match[2] ?? '';
+      const relation = /\brel\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\s,]+))/iu.exec(parameters);
+      const relations = (relation?.[1] ?? relation?.[2] ?? relation?.[3] ?? '')
+        .toLowerCase()
+        .split(/\s+/u);
+
+      if (match[1] !== undefined && relations.includes('next')) {
+        return this.validateCursor(board, match[1]);
+      }
+    }
+
+    return undefined;
   }
 
   private normalizeJob(board: BoardConfig, job: GreenhouseJob): JobDraft {
@@ -169,6 +313,25 @@ export class GreenhouseAdapter implements ATSAdapter {
       updatedAt: dateToIso(job.updated_at),
     });
   }
+}
+
+function parsePositivePageParameter(value: string | null, fallback: number, name: string): number {
+  if (value === null) {
+    return fallback;
+  }
+
+  const parsed = Number(value);
+
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new AdapterError(
+      'greenhouse',
+      'fetch-jobs',
+      'INVALID_RESPONSE',
+      `Greenhouse pagination parameter ${name} is invalid`,
+    );
+  }
+
+  return parsed;
 }
 
 export function createGreenhouseAdapter(options: GreenhouseAdapterOptions = {}): GreenhouseAdapter {

@@ -1,7 +1,13 @@
 import * as z from 'zod';
 
-import { AdapterError } from '@relay/adapter-sdk';
-import type { AdapterExecutionContext, AdapterOperation, BoardInput } from '@relay/adapter-sdk';
+import { AdapterError, AdapterPageSchema } from '@relay/adapter-sdk';
+import type {
+  AdapterExecutionContext,
+  AdapterOperation,
+  AdapterPage,
+  BoardConfig,
+  BoardInput,
+} from '@relay/adapter-sdk';
 import { CompensationSchema, JobDraftSchema } from '@relay/domain';
 import type {
   ATSProvider,
@@ -13,7 +19,7 @@ import type {
   WorkplaceType,
 } from '@relay/domain';
 import { HttpClient, HttpRequestError } from '@relay/transport';
-import type { HttpRequestOptions, RuntimeSchema } from '@relay/transport';
+import type { HttpRequestOptions, HttpResponse, RuntimeSchema } from '@relay/transport';
 
 const OptionalSecretSchema = z.preprocess(
   (value: unknown) => (typeof value === 'string' && value.trim().length === 0 ? undefined : value),
@@ -117,9 +123,9 @@ export function normalizeWorkplaceType(
   value: string | null | undefined,
   flags: { readonly remote?: boolean; readonly hybrid?: boolean; readonly onsite?: boolean } = {},
 ): WorkplaceType {
-  const normalized = value?.toLowerCase();
+  const normalized = value?.toLowerCase().replace(/[\s_-]+/gu, '');
 
-  if (normalized === 'remote' || normalized === 'fully' || normalized === 'temporary') {
+  if (['remote', 'fully', 'fullyremote', 'workfromhome', 'wfh'].includes(normalized ?? '')) {
     return 'REMOTE';
   }
 
@@ -127,7 +133,7 @@ export function normalizeWorkplaceType(
     return 'HYBRID';
   }
 
-  if (normalized === 'onsite' || normalized === 'on-site' || normalized === 'on_site') {
+  if (normalized === 'onsite' || normalized === 'officebased') {
     return 'ONSITE';
   }
 
@@ -281,6 +287,86 @@ export function normalizeCompensationInterval(
   return 'UNKNOWN';
 }
 
+export function dedupeLocations(locations: readonly JobLocation[]): JobLocation[] {
+  const seen = new Set<string>();
+  const result: JobLocation[] = [];
+
+  for (const location of locations) {
+    const key = [
+      location.name,
+      location.city,
+      location.region,
+      location.countryCode,
+      location.workplaceType,
+    ]
+      .map((value) => value?.trim().toLocaleLowerCase('en-US') ?? '')
+      .join('|');
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(location);
+    }
+  }
+
+  return result;
+}
+
+export function createAdapterPage(
+  provider: ATSProvider,
+  board: BoardConfig,
+  currentCursor: string | undefined,
+  page: AdapterPage,
+): AdapterPage {
+  let parsed: AdapterPage;
+
+  try {
+    parsed = AdapterPageSchema.parse(page);
+  } catch (cause) {
+    throw new AdapterError(
+      provider,
+      'fetch-jobs',
+      'INVALID_RESPONSE',
+      'Adapter returned a page outside the canonical adapter contract',
+      { cause },
+    );
+  }
+
+  const externalIds = new Set<string>();
+
+  for (const job of parsed.jobs) {
+    if (job.source.provider !== provider || job.source.boardId !== board.boardId) {
+      throw new AdapterError(
+        provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Adapter returned a job belonging to a different provider or board',
+      );
+    }
+
+    if (externalIds.has(job.source.externalId)) {
+      throw new AdapterError(
+        provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        `Adapter returned duplicate external ID ${job.source.externalId} within one page`,
+      );
+    }
+
+    externalIds.add(job.source.externalId);
+  }
+
+  if (parsed.nextCursor !== undefined && parsed.nextCursor === currentCursor) {
+    throw new AdapterError(
+      provider,
+      'fetch-jobs',
+      'INVALID_RESPONSE',
+      'Adapter pagination cursor did not advance',
+    );
+  }
+
+  return parsed;
+}
+
 export function createJobDraft(
   provider: ATSProvider,
   boardId: string,
@@ -303,12 +389,12 @@ export function createJobDraft(
     source: {
       provider,
       boardId,
-      externalId: input.externalId,
+      externalId: input.externalId.trim(),
       canonicalUrl: input.canonicalUrl,
     },
-    title: input.title,
+    title: input.title.trim(),
     employmentType: input.employmentType ?? 'UNKNOWN',
-    locations: input.locations ?? [],
+    locations: dedupeLocations(input.locations ?? []),
     applicationUrl: input.applicationUrl,
   };
 
@@ -351,24 +437,22 @@ export function createJobDraft(
   return parsed.data;
 }
 
-export async function requestJson<T>(
+export async function requestJsonWithMetadata<T>(
   provider: ATSProvider,
   operation: AdapterOperation,
   client: HttpClient,
   request: HttpRequestOptions,
   schema: RuntimeSchema<T>,
   context: AdapterExecutionContext,
-): Promise<T> {
+): Promise<HttpResponse<T>> {
   try {
-    const response = await client.requestJson(
+    return await client.requestJson(
       {
         ...request,
         signal: context.signal,
       },
       schema,
     );
-
-    return response.data;
   } catch (cause) {
     if (cause instanceof AdapterError) {
       throw cause;
@@ -386,6 +470,18 @@ export async function requestJson<T>(
       { cause },
     );
   }
+}
+
+export async function requestJson<T>(
+  provider: ATSProvider,
+  operation: AdapterOperation,
+  client: HttpClient,
+  request: HttpRequestOptions,
+  schema: RuntimeSchema<T>,
+  context: AdapterExecutionContext,
+): Promise<T> {
+  return (await requestJsonWithMetadata(provider, operation, client, request, schema, context))
+    .data;
 }
 
 export function toAdapterError(
@@ -407,6 +503,10 @@ export function toAdapterError(
         code = 'AUTH_REQUIRED';
       } else if (error.statusCode === 404) {
         code = 'BOARD_NOT_FOUND';
+      } else if (error.statusCode === 408) {
+        code = 'UPSTREAM_TIMEOUT';
+      } else if (error.statusCode === 425) {
+        code = 'UPSTREAM_UNAVAILABLE';
       } else if (error.statusCode === 429) {
         code = 'RATE_LIMITED';
       } else if (error.statusCode !== undefined && error.statusCode >= 500) {

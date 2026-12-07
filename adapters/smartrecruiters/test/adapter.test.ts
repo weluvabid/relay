@@ -286,3 +286,79 @@ await test('SmartRecruiters fills null detail location fields from the listing r
   assert.equal(result.jobs[0]?.locations[0]?.name, 'Pune, India');
   assert.equal(result.jobs[0]?.locations[0]?.countryCode, 'IN');
 });
+
+await test('SmartRecruiters rejects a detail response for a different posting ID', async () => {
+  const adapter = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+
+        if (url.pathname.endsWith('/postings/expected-id')) {
+          return new Response(JSON.stringify({ id: 'different-id', name: 'Engineer' }), {
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+
+        return new Response(
+          JSON.stringify({
+            totalFound: 1,
+            content: [{ id: 'expected-id', name: 'Engineer' }],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs({ provider: 'smartrecruiters', boardId: 'acme' }, undefined, context),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message.includes('detail ID does not match the requested posting'),
+  );
+});
+
+await test('SmartRecruiters rejects pagination pages that skip records or repeat an offset', async () => {
+  const adapter = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            limit: 100,
+            offset: 100,
+            totalFound: 250,
+            content: [],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs({ provider: 'smartrecruiters', boardId: 'acme' }, '0', context),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message.includes('response offset does not match the requested offset'),
+  );
+
+  const emptyPage = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            limit: 100,
+            offset: 0,
+            totalFound: 1,
+            content: [],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  await assert.rejects(
+    emptyPage.fetchJobs({ provider: 'smartrecruiters', boardId: 'acme' }, undefined, context),
+    (error: unknown) =>
+      error instanceof Error && error.message.includes('inconsistent pagination page'),
+  );
+});

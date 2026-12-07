@@ -164,3 +164,28 @@ await test('Teamtailor rejects a posting without a non-empty title as invalid pr
       error instanceof Error && error.message === 'Teamtailor posting is missing a non-empty title',
   );
 });
+
+await test('Teamtailor rejects pagination links containing embedded credentials', async () => {
+  const adapter = new TeamtailorAdapter({
+    apiToken: 'token',
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            data: [],
+            links: {
+              next: 'https://user:password@api.teamtailor.com/v1/jobs?page%5Bafter%5D=next',
+            },
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs({ provider: 'teamtailor', boardId: 'acme' }, undefined, context),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message === 'Teamtailor pagination cursor points outside the configured jobs endpoint',
+  );
+});

@@ -59,7 +59,7 @@ await test('Recruitee maps offers and sends the optional Careers Site token', as
                 id: 9003,
                 slug: 'support-specialist',
                 title: 'Support Specialist',
-                status: 'published',
+                status: 'Published',
                 remote: null,
                 hybrid: null,
                 on_site: null,

@@ -13,6 +13,7 @@ import type {
 import type { HttpClient } from '@relay/transport';
 import type { JobDraft, JobLocation } from '@relay/domain';
 import {
+  createAdapterPage,
   createJobDraft,
   createTenantUrl,
   createLocation,
@@ -163,12 +164,15 @@ export class RecruiteeAdapter implements ATSAdapter {
       context,
     );
 
-    const offers = response.offers.filter(
-      (offer) =>
-        offer.status === undefined || offer.status === null || offer.status === 'published',
-    );
+    const offers = response.offers.filter((offer) => {
+      const status = offer.status?.trim().toLowerCase();
 
-    return { jobs: offers.map((offer) => this.normalizeJob(parsedBoard, offer)) };
+      return status === undefined || status === 'published';
+    });
+
+    return createAdapterPage(this.provider, parsedBoard, cursor, {
+      jobs: offers.map((offer) => this.normalizeJob(parsedBoard, offer)),
+    });
   }
 
   private normalizeJob(board: BoardConfig, offer: RecruiteeOffer): JobDraft {

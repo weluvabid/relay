@@ -13,6 +13,7 @@ import type {
 import type { HttpClient } from '@relay/transport';
 import type { JobDraft, JobLocation } from '@relay/domain';
 import {
+  createAdapterPage,
   createJobDraft,
   createLocation,
   dateToIso,
@@ -77,9 +78,9 @@ const SmartRecruitersDetailSchema = z.object({
 });
 
 const SmartRecruitersResponseSchema = z.object({
-  limit: z.number().int().nonnegative().optional(),
-  offset: z.number().int().nonnegative().optional(),
-  totalFound: z.number().int().nonnegative(),
+  limit: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullish(),
+  offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullish(),
+  totalFound: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   content: z.array(SmartRecruitersPostingSchema),
 });
 
@@ -154,6 +155,31 @@ export class SmartRecruitersAdapter implements ATSAdapter {
       context,
     );
 
+    if (response.offset !== undefined && response.offset !== null && response.offset !== offset) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'SmartRecruiters response offset does not match the requested offset',
+      );
+    }
+
+    if (
+      response.content.length > 100 ||
+      (response.limit !== undefined &&
+        response.limit !== null &&
+        response.content.length > response.limit) ||
+      response.totalFound < offset + response.content.length ||
+      (response.content.length === 0 && offset < response.totalFound)
+    ) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'SmartRecruiters returned an inconsistent pagination page',
+      );
+    }
+
     const detailAbortController = new AbortController();
     const detailContext: AdapterExecutionContext = {
       ...context,
@@ -175,12 +201,12 @@ export class SmartRecruitersAdapter implements ATSAdapter {
 
     const nextOffset = offset + response.content.length;
 
-    return {
+    return createAdapterPage(this.provider, parsedBoard, cursor, {
       jobs,
       ...(nextOffset < response.totalFound && response.content.length > 0
         ? { nextCursor: String(nextOffset) }
         : {}),
-    };
+    });
   }
 
   private async fetchPostingDetail(
@@ -193,7 +219,7 @@ export class SmartRecruitersAdapter implements ATSAdapter {
       'https://api.smartrecruiters.com',
     );
 
-    return requestJson<z.infer<typeof SmartRecruitersDetailSchema>>(
+    const detail = await requestJson<z.infer<typeof SmartRecruitersDetailSchema>>(
       this.provider,
       'fetch-jobs',
       this.httpClient,
@@ -201,6 +227,17 @@ export class SmartRecruitersAdapter implements ATSAdapter {
       SmartRecruitersDetailSchema,
       context,
     );
+
+    if (detail.id !== posting.id) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'SmartRecruiters detail ID does not match the requested posting',
+      );
+    }
+
+    return detail;
   }
 
   private normalizeJob(

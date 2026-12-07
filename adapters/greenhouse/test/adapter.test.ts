@@ -55,16 +55,112 @@ await test('Greenhouse requests job descriptions and maps offices and department
   assert.equal(result.jobs[0]?.employmentType, 'UNKNOWN');
 });
 
-await test('Greenhouse rejects unsupported pagination cursors', async () => {
+await test('Greenhouse follows the provider Link header and preserves pagination state', async () => {
+  const requests: string[] = [];
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+
+        requests.push(url.toString());
+
+        const page = Number(url.searchParams.get('page') ?? '1');
+
+        return new Response(
+          JSON.stringify({
+            jobs:
+              page === 1
+                ? Array.from({ length: 100 }, (_, index) => ({
+                    id: index + 1,
+                    title: `Engineer ${index + 1}`,
+                    absolute_url: `https://boards.greenhouse.io/acme/jobs/${index + 1}`,
+                  }))
+                : [
+                    {
+                      id: 101,
+                      title: 'Engineer 101',
+                      absolute_url: 'https://boards.greenhouse.io/acme/jobs/101',
+                    },
+                  ],
+            meta: { total: 101 },
+          }),
+          {
+            headers: {
+              'content-type': 'application/json',
+              ...(page === 1
+                ? {
+                    link:
+                      '</v1/boards/acme/jobs?page=1&per_page=100>; rel="prev", ' +
+                      '</v1/boards/acme/jobs?page=2&per_page=100>; rel="next"',
+                  }
+                : {}),
+            },
+          },
+        );
+      },
+    }),
+  });
+
+  const board = { provider: 'greenhouse' as const, boardId: 'acme' };
+  const firstPage = await adapter.fetchJobs(board, undefined, context);
+
+  assert.equal(firstPage.jobs[0]?.source.externalId, '1');
+  assert.equal(
+    firstPage.nextCursor,
+    'https://boards-api.greenhouse.io/v1/boards/acme/jobs?page=2&per_page=100&content=true',
+  );
+
+  const secondPage = await adapter.fetchJobs(board, firstPage.nextCursor, context);
+
+  assert.equal(secondPage.jobs[0]?.source.externalId, '101');
+  assert.equal(secondPage.nextCursor, undefined);
+  assert.deepEqual(
+    requests.map((request) => new URL(request).searchParams.get('page')),
+    [null, '2'],
+  );
+});
+
+await test('Greenhouse rejects pagination cursors outside its board jobs endpoint', async () => {
   const adapter = new GreenhouseAdapter({
     httpClient: new HttpClient({ fetch: async () => new Response('{}') }),
   });
 
   await assert.rejects(
-    adapter.fetchJobs({ provider: 'greenhouse', boardId: 'acme' }, '10', context),
+    adapter.fetchJobs(
+      { provider: 'greenhouse', boardId: 'acme' },
+      'https://attacker.example/v1/boards/acme/jobs?page=2',
+      context,
+    ),
     (error: unknown) =>
       error instanceof Error &&
-      error.message === 'Greenhouse returns all published jobs in one response',
+      error.message === 'Greenhouse pagination cursor points outside the configured jobs endpoint',
+  );
+});
+
+await test('Greenhouse rejects a missing next link when metadata reports more jobs', async () => {
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                id: 123,
+                title: 'Engineer',
+                absolute_url: 'https://boards.greenhouse.io/acme/jobs/123',
+              },
+            ],
+            meta: { total: 2 },
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs({ provider: 'greenhouse', boardId: 'acme' }, undefined, context),
+    (error: unknown) =>
+      error instanceof Error && error.message.includes('inconsistent pagination page'),
   );
 });
 

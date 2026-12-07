@@ -2,14 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { AdapterError } from '@relay/adapter-sdk';
+import { HttpRequestError } from '@relay/transport';
 
 import {
+  createAdapterPage,
+  createJobDraft,
   dateToIso,
+  dedupeLocations,
   normalizeCompensation,
   normalizeCompensationInterval,
   normalizeEmploymentType,
   normalizeWorkplaceType,
   parseAdapterEnvironment,
+  toAdapterError,
   verifyUsingFirstPage,
 } from '../src/index.ts';
 
@@ -20,6 +25,9 @@ await test('employment and workplace normalization preserves unknown values', ()
   assert.equal(normalizeEmploymentType('internship'), 'INTERNSHIP');
   assert.equal(normalizeEmploymentType('some-new-provider-value'), 'UNKNOWN');
   assert.equal(normalizeWorkplaceType('fully'), 'REMOTE');
+  assert.equal(normalizeWorkplaceType('fully remote'), 'REMOTE');
+  assert.equal(normalizeWorkplaceType('temporary'), 'UNSPECIFIED');
+  assert.equal(normalizeWorkplaceType('on-site'), 'ONSITE');
   assert.equal(normalizeWorkplaceType('hybrid'), 'HYBRID');
   assert.equal(normalizeWorkplaceType('unknown'), 'UNSPECIFIED');
   assert.equal(
@@ -115,4 +123,93 @@ await test('board verification reports unsupported when the provider cannot veri
 
   assert.equal(verification.status, 'unsupported');
   assert.equal(verification.jobCount, undefined);
+});
+
+await test('location normalization deduplicates equivalent locations without collapsing distinct workplace types', () => {
+  assert.deepEqual(
+    dedupeLocations([
+      { name: 'Pune', workplaceType: 'ONSITE' },
+      { name: ' pune ', workplaceType: 'ONSITE' },
+      { name: 'Pune', workplaceType: 'HYBRID' },
+    ]),
+    [
+      { name: 'Pune', workplaceType: 'ONSITE' },
+      { name: 'Pune', workplaceType: 'HYBRID' },
+    ],
+  );
+});
+
+await test('createJobDraft trims provider identity and titles before validation', () => {
+  const board = { boardId: 'acme' };
+  const job = createJobDraft('lever', board.boardId, {
+    externalId: '  req-123  ',
+    canonicalUrl: 'https://jobs.example.test/req-123',
+    applicationUrl: 'https://jobs.example.test/req-123/apply',
+    title: '  Senior Engineer  ',
+  });
+
+  assert.equal(job.source.externalId, 'req-123');
+  assert.equal(job.title, 'Senior Engineer');
+});
+
+await test('adapter page contract rejects cross-board jobs, duplicate IDs and non-advancing cursors', () => {
+  const board = { provider: 'lever' as const, boardId: 'acme' };
+  const job = {
+    source: {
+      provider: 'lever' as const,
+      boardId: 'acme',
+      externalId: 'job-1',
+      canonicalUrl: 'https://jobs.lever.co/acme/job-1',
+    },
+    title: 'Engineer',
+    employmentType: 'FULL_TIME' as const,
+    locations: [],
+    applicationUrl: 'https://jobs.lever.co/acme/job-1',
+  };
+
+  assert.deepEqual(
+    createAdapterPage('lever', board, undefined, { jobs: [job], nextCursor: '100' }),
+    { jobs: [job], nextCursor: '100' },
+  );
+  assert.throws(
+    () =>
+      createAdapterPage('lever', board, undefined, {
+        jobs: [{ ...job, source: { ...job.source, boardId: 'other' } }],
+      }),
+    (error: unknown) => error instanceof AdapterError && error.code === 'INVALID_RESPONSE',
+  );
+  assert.throws(
+    () => createAdapterPage('lever', board, undefined, { jobs: [job, job] }),
+    (error: unknown) => error instanceof AdapterError && error.code === 'INVALID_RESPONSE',
+  );
+  assert.throws(
+    () => createAdapterPage('lever', board, '100', { jobs: [], nextCursor: '100' }),
+    (error: unknown) => error instanceof AdapterError && error.code === 'INVALID_RESPONSE',
+  );
+  assert.throws(
+    () => createAdapterPage('lever', board, undefined, { jobs: [{}] as never[] }),
+    (error: unknown) => error instanceof AdapterError && error.code === 'INVALID_RESPONSE',
+  );
+});
+
+await test('upstream timeout and throttling statuses retain retry semantics', () => {
+  const timeout = toAdapterError(
+    'lever',
+    'fetch-jobs',
+    new HttpRequestError('HTTP_STATUS', 'Request timed out', { statusCode: 408 }),
+  );
+  const rateLimited = toAdapterError(
+    'lever',
+    'fetch-jobs',
+    new HttpRequestError('HTTP_STATUS', 'Rate limited', {
+      statusCode: 429,
+      retryAfterMs: 1_500,
+    }),
+  );
+
+  assert.equal(timeout.code, 'UPSTREAM_TIMEOUT');
+  assert.equal(timeout.retryable, true);
+  assert.equal(rateLimited.code, 'RATE_LIMITED');
+  assert.equal(rateLimited.retryable, true);
+  assert.equal(rateLimited.retryAfterMs, 1_500);
 });

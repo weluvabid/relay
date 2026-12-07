@@ -13,6 +13,7 @@ import type {
 import type { HttpClient } from '@relay/transport';
 import type { JobDraft, JobLocation } from '@relay/domain';
 import {
+  createAdapterPage,
   createJobDraft,
   createLocation,
   dateToIso,
@@ -132,13 +133,22 @@ export class LeverAdapter implements ATSAdapter {
       context,
     );
 
+    if (postings.length > 100) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Lever returned more postings than the requested page size',
+      );
+    }
+
     const jobs = postings.map((posting) => this.normalizeJob(parsedBoard, posting));
     const nextOffset = offset + postings.length;
 
-    return {
+    return createAdapterPage(this.provider, parsedBoard, cursor, {
       jobs,
       ...(postings.length === 100 ? { nextCursor: String(nextOffset) } : {}),
-    };
+    });
   }
 
   private resolveRegion(board: BoardConfig): 'global' | 'eu' {

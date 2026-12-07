@@ -13,6 +13,7 @@ import type {
 import type { HttpClient } from '@relay/transport';
 import type { JobDraft, JobLocation } from '@relay/domain';
 import {
+  createAdapterPage,
   createJobDraft,
   createLocation,
   dateToIso,
@@ -171,7 +172,7 @@ export class AshbyAdapter implements ATSAdapter {
       .filter((job) => job.isListed !== false)
       .map((job) => this.normalizeJob(parsedBoard, job));
 
-    return { jobs };
+    return createAdapterPage(this.provider, parsedBoard, cursor, { jobs });
   }
 
   private normalizeJob(board: BoardConfig, job: AshbyJob): JobDraft {

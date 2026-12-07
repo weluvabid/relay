@@ -13,6 +13,7 @@ import type {
 import type { HttpClient } from '@relay/transport';
 import type { JobDraft, JobLocation } from '@relay/domain';
 import {
+  createAdapterPage,
   createJobDraft,
   createLocation,
   dateToIso,
@@ -164,10 +165,10 @@ export class TeamtailorAdapter implements ATSAdapter {
     );
     const nextUrl = optionalString(response.links?.next);
 
-    return {
+    return createAdapterPage(this.provider, parsedBoard, cursor, {
       jobs,
       ...(nextUrl === undefined ? {} : { nextCursor: this.validateCursor(nextUrl).toString() }),
-    };
+    });
   }
 
   private createInitialUrl(): URL {
@@ -195,7 +196,13 @@ export class TeamtailorAdapter implements ATSAdapter {
       );
     }
 
-    if (url.origin !== `https://${this.apiHost}` || url.pathname !== '/v1/jobs') {
+    if (
+      url.origin !== `https://${this.apiHost}` ||
+      url.pathname !== '/v1/jobs' ||
+      url.username.length > 0 ||
+      url.password.length > 0 ||
+      url.hash.length > 0
+    ) {
       throw new AdapterError(
         this.provider,
         'fetch-jobs',

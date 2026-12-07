@@ -13,6 +13,7 @@ import type {
 import type { HttpClient } from '@relay/transport';
 import type { JobDraft } from '@relay/domain';
 import {
+  createAdapterPage,
   createJobDraft,
   createTenantUrl,
   createLocation,
@@ -139,9 +140,9 @@ export class PinpointAdapter implements ATSAdapter {
       context,
     );
 
-    return {
+    return createAdapterPage(this.provider, parsedBoard, cursor, {
       jobs: response.data.map((posting) => this.normalizeJob(parsedBoard, posting)),
-    };
+    });
   }
 
   private normalizeJob(board: BoardConfig, posting: PinpointPosting): JobDraft {

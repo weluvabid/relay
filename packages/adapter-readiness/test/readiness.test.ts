@@ -77,7 +77,7 @@ const readinessCases: readonly AdapterReadinessCase[] = [
     verificationBoard: { boardId },
     expectedCapabilities: {
       access: 'public',
-      pagination: 'none',
+      pagination: 'cursor',
       supportsBoardVerification: true,
     },
   },

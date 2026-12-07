@@ -33,6 +33,10 @@ await test('Workday fetches complete posting details and derives the tenant and 
                   remoteType: 'Hybrid',
                   postedOn: 'Posted 2 Days Ago',
                 },
+                ...Array.from({ length: 19 }, (_, index) => ({
+                  title: `Engineer ${index + 1}`,
+                  externalPath: `/job/Pune/Engineer_${index + 1}`,
+                })),
               ],
             }),
             { headers: { 'content-type': 'application/json' } },
@@ -48,7 +52,7 @@ await test('Workday fetches complete posting details and derives the tenant and 
               additionalLocations: ['Singapore'],
               startDate: '2026-11-20',
               timeType: 'Full time',
-              jobReqId: 'JR123',
+              jobReqId: url.pathname.endsWith('/Senior-Engineer_JR123') ? 'JR123' : null,
               remoteType: 'Hybrid',
               externalUrl: 'https://nvidia.wd5.myworkdayjobs.com/apply/JR123',
               jobRequisitionLocation: { country: { alpha2Code: 'IN' } },
@@ -71,11 +75,16 @@ await test('Workday fetches complete posting details and derives the tenant and 
     context,
   );
 
-  assert.deepEqual(requested, [
+  assert.equal(
+    requested[0],
     'POST https://nvidia.wd5.myworkdayjobs.com/wday/cxs/NVIDIA/NVIDIAExternalCareerSite/jobs',
+  );
+  assert.equal(
+    requested[1],
     'GET https://nvidia.wd5.myworkdayjobs.com/wday/cxs/NVIDIA/NVIDIAExternalCareerSite' +
       '/job/Pune/Senior-Engineer_JR123',
-  ]);
+  );
+  assert.equal(requested.length, 21);
   assert.deepEqual(requestBody, {
     appliedFacets: {},
     limit: 20,
@@ -97,7 +106,7 @@ await test('Workday fetches complete posting details and derives the tenant and 
   assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'HYBRID');
   assert.equal(result.jobs[0]?.locations[0]?.countryCode, 'IN');
   assert.equal(result.jobs[0]?.locations[1]?.countryCode, undefined);
-  assert.equal(result.nextCursor, 'v1:20:21');
+  assert.ok(result.nextCursor?.startsWith('v2:'));
 });
 
 await test('Workday bounds detail requests to two concurrent calls', async () => {
@@ -190,13 +199,32 @@ await test('Workday carries the first-page total when later pages report total z
   const secondPage = await adapter.fetchJobs(board, firstPage.nextCursor, context);
 
   assert.equal(firstPage.jobs.length, 20);
-  assert.equal(firstPage.nextCursor, 'v1:20:40');
+  const firstCursor = firstPage.nextCursor;
+
+  if (firstCursor === undefined) {
+    throw new Error('Expected a Workday continuation cursor');
+  }
+
+  assert.ok(firstCursor.startsWith('v2:'));
+  const cursorPayload = JSON.parse(
+    Buffer.from(firstCursor.slice(3), 'base64url').toString('utf8'),
+  ) as {
+    pendingQueries: Array<{ offset: number; total?: number }>;
+  };
+
+  assert.deepEqual(cursorPayload.pendingQueries[0], {
+    appliedFacets: {},
+    offset: 20,
+    total: 40,
+    expectedTotal: 40,
+    depth: 0,
+  });
   assert.equal(secondPage.jobs.length, 20);
   assert.equal(secondPage.nextCursor, undefined);
   assert.deepEqual(offsets, [0, 20]);
 });
 
-await test('Workday advances offset by its fixed page size', async () => {
+await test('Workday accepts legacy numeric cursors and preserves their offsets', async () => {
   let requestBody: { offset: number } | undefined;
 
   const adapter = new WorkdayAdapter({
@@ -224,6 +252,85 @@ await test('Workday advances offset by its fixed page size', async () => {
   assert.equal(requestBody?.offset, 40);
 });
 
+await test('Workday resumes persisted v1 cursors', async () => {
+  let requestOffset: number | undefined;
+  const adapter = new WorkdayAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input, init) => {
+        const url = new URL(String(input));
+
+        if (!url.pathname.endsWith('/jobs')) {
+          return new Response(
+            JSON.stringify({ jobPostingInfo: { title: 'Engineer', location: 'Pune' } }),
+            { headers: { 'content-type': 'application/json' } },
+          );
+        }
+
+        requestOffset = (JSON.parse(String(init?.body)) as { offset: number }).offset;
+
+        return new Response(
+          JSON.stringify({
+            total: 60,
+            jobPostings: Array.from({ length: 20 }, (_, index) => ({
+              title: `Engineer ${40 + index}`,
+              externalPath: `/job/Engineer_${40 + index}`,
+            })),
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+
+  const page = await adapter.fetchJobs(
+    {
+      provider: 'workday',
+      boardId: 'AcmeCareers',
+      careerSiteUrl: 'https://acme.wd1.myworkdayjobs.com/AcmeCareers',
+    },
+    'v1:40:60',
+    context,
+  );
+
+  assert.equal(requestOffset, 40);
+  assert.equal(page.jobs.length, 20);
+  assert.equal(page.nextCursor, undefined);
+});
+
+await test('Workday rejects a short page before the reported result total', async () => {
+  const adapter = new WorkdayAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            total: 50,
+            jobPostings: Array.from({ length: 10 }, (_, index) => ({
+              title: `Engineer ${index}`,
+              externalPath: `/job/Engineer_${index}`,
+            })),
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs(
+      {
+        provider: 'workday',
+        boardId: 'AcmeCareers',
+        careerSiteUrl: 'https://acme.wd1.myworkdayjobs.com/AcmeCareers',
+      },
+      undefined,
+      context,
+    ),
+    (error: unknown) =>
+      error instanceof AdapterError &&
+      error.code === 'INVALID_RESPONSE' &&
+      error.message.includes('page size does not match the expected result window'),
+  );
+});
+
 await test('Workday rejects non-Workday career URLs before making a request', async () => {
   const adapter = new WorkdayAdapter({
     httpClient: new HttpClient({ fetch: async () => new Response('{}') }),
@@ -244,21 +351,284 @@ await test('Workday rejects non-Workday career URLs before making a request', as
   );
 });
 
-await test('Workday refuses to silently truncate boards at the observed 2,000-result cap', async () => {
-  let requested = false;
+await test('Workday partitions large boards by facets and resumes each partition from an opaque cursor', async () => {
+  const requests: Array<{ appliedFacets: Record<string, string[]>; offset: number }> = [];
   const adapter = new WorkdayAdapter({
     httpClient: new HttpClient({
-      fetch: async () => {
-        requested = true;
+      fetch: async (input, init) => {
+        const url = new URL(String(input));
+
+        if (url.pathname.endsWith('/jobs')) {
+          const body = JSON.parse(String(init?.body)) as {
+            appliedFacets: Record<string, string[]>;
+            offset: number;
+          };
+
+          requests.push(body);
+
+          if (Object.keys(body.appliedFacets).length === 0) {
+            return new Response(
+              JSON.stringify({
+                total: 2_000,
+                jobPostings: Array.from({ length: 20 }, (_, index) => ({
+                  title: `Root Engineer ${index}`,
+                  externalPath: `/job/Pune/Root-Engineer_${index}`,
+                })),
+                facets: [
+                  {
+                    facetParameter: 'jobFamilyGroup',
+                    values: [
+                      { id: 'engineering', count: 1_200 },
+                      { id: 'operations', count: 1_200 },
+                    ],
+                  },
+                  {
+                    facetParameter: 'workerSubType',
+                    values: [
+                      { id: 'regular', count: 1_200 },
+                      { id: 'temporary', count: 1_200 },
+                    ],
+                  },
+                  {
+                    facetParameter: 'timeType',
+                    values: [
+                      { id: 'full-time', count: 1_200 },
+                      { id: 'part-time', count: 1_200 },
+                    ],
+                  },
+                ],
+              }),
+              { headers: { 'content-type': 'application/json' } },
+            );
+          }
+
+          const [partition] = body.appliedFacets.jobFamilyGroup ?? [];
+
+          return new Response(
+            JSON.stringify({
+              total: 1,
+              jobPostings: [
+                {
+                  title: `${partition} Engineer`,
+                  externalPath: `/job/Pune/${partition}_JR${partition === 'engineering' ? 1 : 2}`,
+                },
+              ],
+            }),
+            { headers: { 'content-type': 'application/json' } },
+          );
+        }
 
         return new Response(
-          JSON.stringify({
-            total: 2_000,
-            jobPostings: [{ title: 'Engineer', externalPath: '/job/Remote/Engineer_JR1' }],
-          }),
+          JSON.stringify({ jobPostingInfo: { title: 'Engineer', location: 'Pune' } }),
           { headers: { 'content-type': 'application/json' } },
         );
       },
+    }),
+  });
+
+  const board = {
+    provider: 'workday' as const,
+    boardId: 'AcmeCareers',
+    careerSiteUrl: 'https://acme.wd1.myworkdayjobs.com/AcmeCareers',
+  };
+  const firstPage = await adapter.fetchJobs(board, undefined, context);
+
+  assert.equal(firstPage.jobs.length, 20);
+  assert.ok(firstPage.nextCursor?.startsWith('v2:'));
+  const firstPartition = await adapter.fetchJobs(board, firstPage.nextCursor, context);
+
+  assert.equal(firstPartition.jobs.length, 1);
+  assert.ok(firstPartition.nextCursor?.startsWith('v2:'));
+  const secondPartition = await adapter.fetchJobs(board, firstPartition.nextCursor, context);
+
+  assert.equal(secondPartition.jobs.length, 1);
+  assert.equal(secondPartition.nextCursor, undefined);
+  assert.deepEqual(
+    requests.map(({ appliedFacets, offset }) => ({ appliedFacets, offset })),
+    [
+      { appliedFacets: {}, offset: 0 },
+      { appliedFacets: { jobFamilyGroup: ['engineering'] }, offset: 0 },
+      { appliedFacets: { jobFamilyGroup: ['operations'] }, offset: 0 },
+    ],
+  );
+});
+
+await test('Workday recursively partitions a facet value that remains above the query cap', async () => {
+  const requests: Array<Record<string, unknown>> = [];
+  const adapter = new WorkdayAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input, init) => {
+        const url = new URL(String(input));
+
+        if (url.pathname.endsWith('/jobs')) {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+
+          requests.push(body);
+          const appliedFacets = body.appliedFacets as Record<string, string[]>;
+
+          if (Object.keys(appliedFacets).length === 0) {
+            return new Response(
+              JSON.stringify({
+                total: 2_000,
+                jobPostings: Array.from({ length: 20 }, (_, index) => ({
+                  title: `Root ${index}`,
+                  externalPath: `/job/Root_${index}`,
+                })),
+                facets: [
+                  {
+                    facetParameter: 'jobFamilyGroup',
+                    values: [
+                      { id: 'engineering', count: 1_200 },
+                      { id: 'operations', count: 1_200 },
+                    ],
+                  },
+                  {
+                    facetParameter: 'workerSubType',
+                    values: [
+                      { id: 'all', count: 2_400 },
+                      { id: 'none', count: 0 },
+                    ],
+                  },
+                  {
+                    facetParameter: 'timeType',
+                    values: [
+                      { id: 'all', count: 2_400 },
+                      { id: 'none', count: 0 },
+                    ],
+                  },
+                ],
+              }),
+              { headers: { 'content-type': 'application/json' } },
+            );
+          }
+
+          if (
+            appliedFacets.jobFamilyGroup?.[0] === 'engineering' &&
+            appliedFacets.locationHierarchy1 === undefined
+          ) {
+            return new Response(
+              JSON.stringify({
+                total: 2_000,
+                jobPostings: Array.from({ length: 20 }, (_, index) => ({
+                  title: `Engineering root ${index}`,
+                  externalPath: `/job/Engineering-Root_${index}`,
+                })),
+                facets: [
+                  {
+                    facetParameter: 'workerSubType',
+                    values: [
+                      { id: 'all', count: 2_400 },
+                      { id: 'none', count: 0 },
+                    ],
+                  },
+                  {
+                    facetParameter: 'timeType',
+                    values: [
+                      { id: 'all', count: 2_400 },
+                      { id: 'none', count: 0 },
+                    ],
+                  },
+                  {
+                    facetParameter: 'employmentType',
+                    values: [
+                      { id: 'all', count: 2_400 },
+                      { id: 'none', count: 0 },
+                    ],
+                  },
+                  {
+                    descriptor: 'Location',
+                    values: [
+                      {
+                        facetParameter: 'locationHierarchy1',
+                        descriptor: 'Country',
+                        values: [
+                          { id: 'IN', descriptor: 'India', count: 1_500 },
+                          { id: 'US', descriptor: 'United States', count: 1_500 },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              }),
+              { headers: { 'content-type': 'application/json' } },
+            );
+          }
+
+          const partition =
+            appliedFacets.locationHierarchy1?.[0] ?? appliedFacets.jobFamilyGroup?.[0] ?? 'unknown';
+
+          return new Response(
+            JSON.stringify({
+              total: 1,
+              jobPostings: [
+                {
+                  title: `${partition} Engineer`,
+                  externalPath: `/job/${partition}_JR1`,
+                },
+              ],
+            }),
+            { headers: { 'content-type': 'application/json' } },
+          );
+        }
+
+        return new Response(
+          JSON.stringify({ jobPostingInfo: { title: 'Engineer', location: 'Remote' } }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+
+  const board = {
+    provider: 'workday' as const,
+    boardId: 'AcmeCareers',
+    careerSiteUrl: 'https://acme.wd1.myworkdayjobs.com/AcmeCareers',
+  };
+
+  let page = await adapter.fetchJobs(board, undefined, context);
+
+  assert.equal(page.jobs.length, 20);
+
+  while (page.nextCursor !== undefined) {
+    page = await adapter.fetchJobs(board, page.nextCursor, context);
+  }
+
+  assert.deepEqual(
+    requests.map((request) => {
+      const appliedFacets = request.appliedFacets as Record<string, string[]>;
+
+      return [
+        appliedFacets.jobFamilyGroup?.[0] ?? '',
+        appliedFacets.locationHierarchy1?.[0] ?? '',
+      ].join(':');
+    }),
+    [':', 'engineering:', 'engineering:IN', 'engineering:US', 'operations:'],
+  );
+});
+
+await test('Workday rejects a capped board when no complete facet partition is available', async () => {
+  const adapter = new WorkdayAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            total: 2_000,
+            jobPostings: Array.from({ length: 20 }, (_, index) => ({
+              title: `Root Engineer ${index}`,
+              externalPath: `/job/Pune/Root-Engineer_${index}`,
+            })),
+            facets: [
+              ...['jobFamilyGroup', 'workerSubType', 'timeType'].map((facetParameter) => ({
+                facetParameter,
+                values: [
+                  { id: 'all', count: 2_400 },
+                  { id: 'none', count: 0 },
+                ],
+              })),
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
     }),
   });
 
@@ -275,20 +645,191 @@ await test('Workday refuses to silently truncate boards at the observed 2,000-re
     (error: unknown) =>
       error instanceof AdapterError &&
       error.code === 'UNSUPPORTED_OPERATION' &&
-      error.message.includes('complete ingestion requires facet partitioning'),
+      error.message.includes('no usable facet partition'),
   );
+});
 
-  assert.equal(requested, true);
+await test('Workday pages all 2,000 jobs when three flat facets corroborate that total', async () => {
+  const requests: Array<{ offset: number; appliedFacets: Record<string, string[]> }> = [];
+  const adapter = new WorkdayAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input, init) => {
+        const url = new URL(String(input));
 
-  const verification = await adapter.verifyBoard(
-    {
-      boardId: 'AcmeCareers',
-      careerSiteUrl: 'https://acme.wd1.myworkdayjobs.com/AcmeCareers',
-    },
-    context,
+        if (!url.pathname.endsWith('/jobs')) {
+          return new Response(
+            JSON.stringify({ jobPostingInfo: { title: 'Engineer', location: 'Pune' } }),
+            { headers: { 'content-type': 'application/json' } },
+          );
+        }
+
+        const body = JSON.parse(String(init?.body)) as {
+          offset: number;
+          appliedFacets: Record<string, string[]>;
+        };
+
+        requests.push(body);
+
+        return new Response(
+          JSON.stringify({
+            total: body.offset === 0 ? 2_000 : 0,
+            jobPostings: Array.from({ length: 20 }, (_, index) => ({
+              title: `Engineer ${body.offset + index}`,
+              externalPath: `/job/Engineer_${body.offset + index}`,
+            })),
+            ...(body.offset === 0
+              ? {
+                  facets: [
+                    {
+                      facetParameter: 'jobFamilyGroup',
+                      values: [
+                        { id: 'engineering', count: 1_000 },
+                        { id: 'operations', count: 1_000 },
+                      ],
+                    },
+                    {
+                      facetParameter: 'workerSubType',
+                      values: [
+                        { id: 'all', count: 2_000 },
+                        { id: 'none', count: 0 },
+                      ],
+                    },
+                    {
+                      facetParameter: 'timeType',
+                      values: [
+                        { id: 'all', count: 2_000 },
+                        { id: 'none', count: 0 },
+                      ],
+                    },
+                  ],
+                }
+              : {}),
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+  const board = {
+    provider: 'workday' as const,
+    boardId: 'AcmeCareers',
+    careerSiteUrl: 'https://acme.wd1.myworkdayjobs.com/AcmeCareers',
+  };
+
+  const firstPage = await adapter.fetchJobs(board, undefined, context);
+  const cursor = firstPage.nextCursor;
+
+  if (cursor === undefined) {
+    throw new Error('Expected a Workday continuation cursor');
+  }
+
+  const cursorPayload = JSON.parse(Buffer.from(cursor.slice(3), 'base64url').toString('utf8')) as {
+    pendingQueries: Array<{ offset: number; total?: number; expectedTotal?: number }>;
+  };
+  const secondPage = await adapter.fetchJobs(board, cursor, context);
+
+  assert.equal(firstPage.jobs.length, 20);
+  assert.equal(secondPage.jobs.length, 20);
+  assert.equal(cursorPayload.pendingQueries[0]?.offset, 20);
+  assert.equal(cursorPayload.pendingQueries[0]?.total, 2_000);
+  assert.equal(cursorPayload.pendingQueries[0]?.expectedTotal, 2_000);
+  assert.deepEqual(
+    requests.map(({ offset }) => offset),
+    [0, 20],
   );
+});
 
-  assert.equal(verification.status, 'unsupported');
+await test('Workday refuses a capped total without three agreeing flat facets', async () => {
+  const adapter = new WorkdayAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            total: 2_000,
+            jobPostings: Array.from({ length: 20 }, (_, index) => ({
+              title: `Engineer ${index}`,
+              externalPath: `/job/Engineer_${index}`,
+            })),
+            facets: [
+              {
+                facetParameter: 'jobFamilyGroup',
+                values: [
+                  { id: 'engineering', count: 1_000 },
+                  { id: 'operations', count: 500 },
+                ],
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs(
+      {
+        provider: 'workday',
+        boardId: 'AcmeCareers',
+        careerSiteUrl: 'https://acme.wd1.myworkdayjobs.com/AcmeCareers',
+      },
+      undefined,
+      context,
+    ),
+    (error: unknown) =>
+      error instanceof AdapterError &&
+      error.code === 'UNSUPPORTED_OPERATION' &&
+      error.message.includes('flat facets do not establish a reliable total'),
+  );
+});
+
+await test('Workday rejects a flat facet sum that contradicts the corroborated total', async () => {
+  const adapter = new WorkdayAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            total: 2_000,
+            jobPostings: Array.from({ length: 20 }, (_, index) => ({
+              title: `Engineer ${index}`,
+              externalPath: `/job/Engineer_${index}`,
+            })),
+            facets: [
+              ...['jobFamilyGroup', 'workerSubType', 'timeType'].map((facetParameter) => ({
+                facetParameter,
+                values: [
+                  { id: 'all', count: 2_400 },
+                  { id: 'none', count: 0 },
+                ],
+              })),
+              {
+                facetParameter: 'locationHierarchy1',
+                values: [
+                  { id: 'IN', count: 1_500 },
+                  { id: 'US', count: 1_500 },
+                ],
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs(
+      {
+        provider: 'workday',
+        boardId: 'AcmeCareers',
+        careerSiteUrl: 'https://acme.wd1.myworkdayjobs.com/AcmeCareers',
+      },
+      undefined,
+      context,
+    ),
+    (error: unknown) =>
+      error instanceof AdapterError &&
+      error.code === 'UNSUPPORTED_OPERATION' &&
+      error.message.includes('flat facets do not establish a reliable total'),
+  );
 });
 
 await test('Workday refuses to page beyond 2,000 when the provider omits a reliable total', async () => {
@@ -317,8 +858,8 @@ await test('Workday refuses to page beyond 2,000 when the provider omits a relia
     ),
     (error: unknown) =>
       error instanceof AdapterError &&
-      error.code === 'UNSUPPORTED_OPERATION' &&
-      error.message.includes('complete ingestion requires facet partitioning'),
+      error.code === 'INVALID_RESPONSE' &&
+      error.message.includes('cursor is invalid'),
   );
 
   assert.equal(requested, false);
