@@ -3,6 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { JobDraftSchema } from '@relay/domain';
 import type { JobDraft } from '@relay/domain';
 import { SyncRunSchema } from '@relay/ingestion';
+import {
+  createJobCreatedEvent,
+  createJobUpdatedEvent,
+  createOutboxWrite,
+  createSyncCancelledEvent,
+  createSyncCompletedEvent,
+  createSyncFailedEvent,
+} from '@relay/events';
 import type {
   CommitSyncPageInput,
   CreateSyncRunInput,
@@ -155,27 +163,33 @@ export class PostgresIngestionStore implements IngestionStore {
 
           if (eventType !== undefined) {
             const eventId = randomUUID();
-            const event = {
+            const metadata = {
               id: eventId,
-              type: eventType,
-              version: 1,
-              aggregateVersion: revision,
               occurredAt: input.committedAt,
               correlationId: runId,
-              aggregate: { type: 'job', id: aggregateId },
-              data: { job },
+              aggregateId,
+              aggregateVersion: revision,
             };
+            const event =
+              eventType === 'job.created'
+                ? createJobCreatedEvent(metadata, job)
+                : createJobUpdatedEvent(metadata, job);
+            const outbox = createOutboxWrite({
+              event,
+              dedupeKey: `job:${aggregateId}:revision:${revision}`,
+              createdAt: input.committedAt,
+            });
 
             await tx.outboxEvent.create({
               data: {
                 id: eventId,
-                eventType,
-                version: 1,
-                aggregateType: 'job',
+                eventType: outbox.event.type,
+                version: outbox.event.version,
+                aggregateType: outbox.event.aggregate.type,
                 aggregateId,
-                dedupeKey: `job:${aggregateId}:revision:${revision}`,
-                payload: event as Prisma.InputJsonValue,
-                occurredAt: new Date(input.committedAt),
+                dedupeKey: outbox.dedupeKey,
+                payload: outbox.event as unknown as Prisma.InputJsonValue,
+                occurredAt: new Date(outbox.createdAt),
               },
             });
           }
@@ -272,32 +286,34 @@ export class PostgresIngestionStore implements IngestionStore {
       });
       const syncRun = toSyncRun(updated);
       const eventId = randomUUID();
-      const eventType =
-        input.status === 'succeeded'
-          ? 'sync.completed'
-          : input.status === 'cancelled'
-            ? 'sync.cancelled'
-            : 'sync.failed';
-      const event = {
+      const metadata = {
         id: eventId,
-        type: eventType,
-        version: 1,
         occurredAt: input.completedAt,
         correlationId: runId,
-        aggregate: { type: 'sync_run', id: runId },
-        data: { run: syncRun },
+        aggregateId: runId,
       };
+      const event =
+        input.status === 'succeeded'
+          ? createSyncCompletedEvent(metadata, syncRun)
+          : input.status === 'cancelled'
+            ? createSyncCancelledEvent(metadata, syncRun)
+            : createSyncFailedEvent(metadata, syncRun);
+      const outbox = createOutboxWrite({
+        event,
+        dedupeKey: `sync:${runId}:${event.type}`,
+        createdAt: input.completedAt,
+      });
 
       await tx.outboxEvent.create({
         data: {
           id: eventId,
-          eventType,
-          version: 1,
-          aggregateType: 'sync_run',
+          eventType: outbox.event.type,
+          version: outbox.event.version,
+          aggregateType: outbox.event.aggregate.type,
           aggregateId: runId,
-          dedupeKey: `sync:${runId}:${eventType}`,
-          payload: event as Prisma.InputJsonValue,
-          occurredAt: new Date(input.completedAt),
+          dedupeKey: outbox.dedupeKey,
+          payload: outbox.event as unknown as Prisma.InputJsonValue,
+          occurredAt: new Date(outbox.createdAt),
         },
       });
 

@@ -16,6 +16,11 @@ import type {
   VerificationPolicy,
 } from '@relay/discovery';
 import type { ATSProvider } from '@relay/domain';
+import {
+  createBoardDeactivatedEvent,
+  createBoardVerifiedEvent,
+  createOutboxWrite,
+} from '@relay/events';
 
 import { Prisma } from '../generated/prisma/client.ts';
 import type { PrismaClient } from '../generated/prisma/client.ts';
@@ -159,25 +164,27 @@ export class PostgresBoardRegistry implements BoardRegistry {
         if (eventType !== undefined) {
           const eventId = randomUUID();
           const aggregateId = `${provider}:${boardId}`;
-          const event = {
-            id: eventId,
-            type: eventType,
-            version: 1,
-            occurredAt: parsedVerification.checkedAt,
-            aggregate: { type: 'board', id: aggregateId },
-            data: { board: record },
-          };
+          const metadata = { id: eventId, occurredAt: parsedVerification.checkedAt, aggregateId };
+          const event =
+            eventType === 'board.verified'
+              ? createBoardVerifiedEvent(metadata, record)
+              : createBoardDeactivatedEvent(metadata, record);
+          const outbox = createOutboxWrite({
+            event,
+            dedupeKey: `board:${aggregateId}:${event.type}:${parsedVerification.checkedAt}`,
+            createdAt: parsedVerification.checkedAt,
+          });
 
           await tx.outboxEvent.create({
             data: {
               id: eventId,
-              eventType,
-              version: 1,
-              aggregateType: 'board',
+              eventType: outbox.event.type,
+              version: outbox.event.version,
+              aggregateType: outbox.event.aggregate.type,
               aggregateId,
-              dedupeKey: `board:${aggregateId}:${eventType}:${parsedVerification.checkedAt}`,
-              payload: event as Prisma.InputJsonValue,
-              occurredAt: new Date(parsedVerification.checkedAt),
+              dedupeKey: outbox.dedupeKey,
+              payload: outbox.event as unknown as Prisma.InputJsonValue,
+              occurredAt: new Date(outbox.createdAt),
             },
           });
         }

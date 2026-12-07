@@ -5,8 +5,6 @@
   "type": "module",
   "dependencies": {
     "@relay/domain": "workspace:*",
-    "@relay/discovery": "workspace:*",
-    "@relay/ingestion": "workspace:*",
     "zod": "4.6.7"
   },
   "exports": {
