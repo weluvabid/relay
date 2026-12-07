@@ -4,6 +4,7 @@
 
 - Node.js 26.14.0
 - pnpm 12.27.0
+- Docker Engine with either `docker-compose` or `docker compose`
 
 ## Setup
 
@@ -20,16 +21,18 @@ Run the complete local quality gate before opening a pull request:
 pnpm check
 ```
 
-The check runs Prettier, ESLint, TypeScript type checking, and the test suite.
-Git pre-commit hooks run the same command.
+The check runs unit tests, all adapter readiness tests, PostgreSQL integration tests against an isolated Compose database, TypeScript type checking, ESLint, and Prettier. Git pre-commit hooks run the same command. Docker Compose must be available for the integration-test stage.
 
-Run individual checks when debugging:
+Run individual checks when debugging. `pnpm test` excludes the database integration test; `pnpm test:integration` provisions and migrates an isolated `relay_test` database automatically:
 
 ```sh
 pnpm format:check
 pnpm lint
 pnpm typecheck
 pnpm test
+pnpm test:adapters
+pnpm test:integration
+pnpm test:all
 pnpm security:audit
 ```
 

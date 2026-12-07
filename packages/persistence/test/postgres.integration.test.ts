@@ -13,9 +13,15 @@ import {
 
 const databaseUrl = process.env.RELAY_TEST_DATABASE_URL;
 
+if (databaseUrl === undefined || databaseUrl.trim().length === 0) {
+  throw new Error(
+    'RELAY_TEST_DATABASE_URL is required. Run this test through pnpm test:integration.',
+  );
+}
+
 await test(
   'PostgreSQL persistence preserves page idempotency and partial-sync data',
-  { skip: databaseUrl === undefined || databaseUrl.trim().length === 0 },
+  { timeout: 120_000 },
   async () => {
     const prisma = createPrismaClient(databaseUrl);
     const registry = new PostgresBoardRegistry(prisma);

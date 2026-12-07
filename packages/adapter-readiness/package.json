@@ -1,0 +1,23 @@
+{
+  "name": "@relay/adapter-readiness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@relay/adapter-ashby": "workspace:*",
+    "@relay/adapter-greenhouse": "workspace:*",
+    "@relay/adapter-lever": "workspace:*",
+    "@relay/adapter-pinpoint": "workspace:*",
+    "@relay/adapter-recruitee": "workspace:*",
+    "@relay/adapter-sdk": "workspace:*",
+    "@relay/adapter-smartrecruiters": "workspace:*",
+    "@relay/adapter-teamtailor": "workspace:*",
+    "@relay/adapter-workable": "workspace:*",
+    "@relay/adapter-workday": "workspace:*",
+    "@relay/domain": "workspace:*",
+    "@relay/transport": "workspace:*"
+  }
+}

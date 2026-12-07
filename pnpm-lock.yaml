@@ -519,6 +519,45 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/adapter-readiness:
+    dependencies:
+      '@relay/adapter-ashby':
+        specifier: workspace:*
+        version: link:../../adapters/ashby
+      '@relay/adapter-greenhouse':
+        specifier: workspace:*
+        version: link:../../adapters/greenhouse
+      '@relay/adapter-lever':
+        specifier: workspace:*
+        version: link:../../adapters/lever
+      '@relay/adapter-pinpoint':
+        specifier: workspace:*
+        version: link:../../adapters/pinpoint
+      '@relay/adapter-recruitee':
+        specifier: workspace:*
+        version: link:../../adapters/recruitee
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../adapter-sdk
+      '@relay/adapter-smartrecruiters':
+        specifier: workspace:*
+        version: link:../../adapters/smartrecruiters
+      '@relay/adapter-teamtailor':
+        specifier: workspace:*
+        version: link:../../adapters/teamtailor
+      '@relay/adapter-workable':
+        specifier: workspace:*
+        version: link:../../adapters/workable
+      '@relay/adapter-workday':
+        specifier: workspace:*
+        version: link:../../adapters/workday
+      '@relay/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@relay/transport':
+        specifier: workspace:*
+        version: link:../transport
+
   packages/adapter-sdk:
     dependencies:
       '@relay/domain':

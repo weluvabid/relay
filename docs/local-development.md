@@ -4,15 +4,17 @@
 
 - Node.js `26.14.0` (see `.node-version`)
 - pnpm `12.27.0`
-- Docker Engine with the Compose plugin for the containerized stack
+- Docker Engine and either the standalone `docker-compose` command or the `docker compose` plugin
 
-Install dependencies and validate the workspace:
+Install dependencies and configure local environment:
 
 ```sh
 pnpm install
-pnpm check
 cp .env.example .env
+pnpm check
 ```
+
+`pnpm check` runs unit tests, the adapter readiness suite, and PostgreSQL integration tests. The integration runner starts only the Compose PostgreSQL service, creates `relay_test` if it does not exist, applies migrations to that database, and runs the integration test. It does not use the development database or start the API/worker.
 
 ## Local PostgreSQL
 
@@ -36,7 +38,7 @@ pnpm dev:api
 pnpm dev:worker
 ```
 
-Stop PostgreSQL with `pnpm db:down`. This stops containers but retains the named database volume. To remove the local database and its data intentionally, run `docker compose down --volumes`.
+Stop the Compose stack with `pnpm db:down`. This stops containers but retains the named database volume. To remove the local database and its data intentionally, run `pnpm stack:destroy`.
 
 ## Full Docker Compose stack
 
@@ -53,9 +55,27 @@ pnpm stack:logs
 pnpm stack:down
 ```
 
-The `relay_postgres_data` named volume is retained by `stack:down`. Use `docker compose down --volumes` only when you explicitly want to destroy local database state.
+The `relay_postgres_data` named volume is retained by `stack:down`. Use `pnpm stack:destroy` only when you explicitly want to destroy local database state.
 
 The Compose credentials are development-only. Do not expose this stack to an untrusted network or reuse these credentials outside local development. Production deployment and secret management are intentionally outside this phase.
+
+## Test workflows
+
+```sh
+pnpm test
+pnpm test:adapters
+pnpm test:integration
+pnpm test:all
+```
+
+- `test` runs deterministic unit tests and excludes the PostgreSQL integration test.
+- `test:adapters` runs each provider's adapter tests plus the shared readiness contract for all nine adapters.
+- `test:integration` starts the Compose PostgreSQL service, creates `relay_test` if necessary, applies migrations, and runs all `*.integration.test.ts` files sequentially. The database is retained between runs.
+- `test:all` runs unit/adapter tests followed by PostgreSQL integration tests.
+
+The integration runner uses `RELAY_TEST_DATABASE_URL` when explicitly supplied. For local Compose PostgreSQL, it defaults to the `relay_test` database on the configured `POSTGRES_PORT`. It refuses to target the same host, port and database as `DATABASE_URL` or `DIRECT_URL`. For a remote PostgreSQL server, provision a dedicated test database first and set `RELAY_TEST_DATABASE_URL`; remote database creation is intentionally not attempted.
+
+The adapter readiness suite uses deterministic provider-shaped fixtures. It verifies each adapter's declared capabilities, fetches and normalizes one job into the canonical `JobDraft` contract, and verifies the board. These fixtures exercise the current adapter contracts; they are not captured live provider responses. The suite does not make live requests or claim current upstream compatibility. Live provider smoke checks will remain a separate opt-in workflow.
 
 ## CLI
 

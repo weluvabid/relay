@@ -24,13 +24,12 @@ observability/        Prometheus alert rules
 
 ## Development
 
-Requirements: Node.js `26.14.0`, pnpm `12.27.0`.
+Requirements: Node.js `26.14.0`, pnpm `12.27.0`, and Docker Compose (either `docker-compose` or `docker compose`).
 
 ```sh
 pnpm install
-pnpm check
 cp .env.example .env
-pnpm db:up
+pnpm check
 pnpm db:migrate:deploy
 pnpm dev:api
 pnpm dev:worker
@@ -58,6 +57,12 @@ The CLI delegates to the shared application layer. Use `--json` for machine-read
 ## Quality checks
 
 ```sh
-pnpm check
+pnpm test                 # Unit and adapter fixture tests
+pnpm test:adapters        # All provider tests plus the shared readiness contract
+pnpm test:integration     # Provision isolated relay_test DB, migrate, run PostgreSQL tests
+pnpm test:all             # Unit, adapter readiness and PostgreSQL integration tests
+pnpm check                # test:all, typecheck, lint and format checks
 pnpm security:audit
 ```
+
+`pnpm test:integration` starts only the Compose PostgreSQL service, creates the isolated `relay_test` database if needed, applies migrations to it, and runs the persistence integration tests. It never uses the development database as the test target and leaves the test database in place for subsequent runs.
