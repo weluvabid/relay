@@ -17,6 +17,7 @@ import type {
   FinishSyncRunInput,
   IngestionStore,
   JobSearchFilter,
+  JobSearchPage,
   StoredJobFilter,
   SyncFailure,
   SyncRun,
@@ -25,6 +26,8 @@ import type {
 
 import { Prisma } from '../generated/prisma/client.ts';
 import type { PrismaClient } from '../generated/prisma/client.ts';
+import { createSearchCursorCodec, fingerprintSearchInput } from './search-cursor.ts';
+import type { SearchCursorCodec, SearchCursorPosition } from './search-cursor.ts';
 
 type SyncRunRow = Prisma.SyncRunGetPayload<{
   select: {
@@ -67,9 +70,12 @@ const PAGE_JOB_BATCH_SIZE = 500;
 
 export class PostgresIngestionStore implements IngestionStore {
   private readonly prisma: PrismaClient;
+  private readonly searchCursorSecret: string | undefined;
+  private searchCursorCodec: SearchCursorCodec | undefined;
 
-  constructor(prisma: PrismaClient) {
+  constructor(prisma: PrismaClient, options: { readonly searchCursorSecret?: string } = {}) {
     this.prisma = prisma;
+    this.searchCursorSecret = options.searchCursorSecret ?? process.env.RELAY_SEARCH_CURSOR_SECRET;
   }
 
   async createRun(input: CreateSyncRunInput): Promise<SyncRun> {
@@ -419,8 +425,44 @@ export class PostgresIngestionStore implements IngestionStore {
   }
 
   async searchJobs(filter: JobSearchFilter): Promise<readonly JobDraft[]> {
+    const page = await this.runSearchJobsPage(filter, false);
+
+    return page.jobs;
+  }
+
+  searchJobsPage(filter: JobSearchFilter): Promise<JobSearchPage> {
+    return this.runSearchJobsPage(filter, true);
+  }
+
+  private async runSearchJobsPage(
+    filter: JobSearchFilter,
+    includeNextCursor: boolean,
+  ): Promise<JobSearchPage> {
     const query = normalizeSearchQuery(filter.query);
     const limit = normalizeSearchLimit(filter.limit);
+    const fingerprint = fingerprintSearchInput({
+      query,
+      provider: filter.provider,
+      boardId: filter.boardId,
+      employmentTypes:
+        filter.employmentTypes === undefined ? undefined : [...filter.employmentTypes].sort(),
+      countryCodes: normalizeCountryCodes(filter.countryCodes)?.slice().sort(),
+      workplaceTypes:
+        filter.workplaceTypes === undefined ? undefined : [...filter.workplaceTypes].sort(),
+      publishedAfter:
+        filter.publishedAfter === undefined
+          ? undefined
+          : parseSearchDate(filter.publishedAfter, 'publishedAfter').toISOString(),
+      publishedBefore:
+        filter.publishedBefore === undefined
+          ? undefined
+          : parseSearchDate(filter.publishedBefore, 'publishedBefore').toISOString(),
+      limit,
+    });
+    const cursorPosition =
+      filter.cursor === undefined
+        ? undefined
+        : this.getSearchCursorCodec().decode(filter.cursor, fingerprint);
     const countryCodes = normalizeCountryCodes(filter.countryCodes);
     const predicates: Prisma.Sql[] = [];
 
@@ -434,7 +476,7 @@ export class PostgresIngestionStore implements IngestionStore {
 
     if (filter.employmentTypes !== undefined) {
       if (filter.employmentTypes.length === 0) {
-        return [];
+        return { jobs: [] };
       }
 
       predicates.push(
@@ -446,7 +488,7 @@ export class PostgresIngestionStore implements IngestionStore {
 
     if (countryCodes !== undefined) {
       if (countryCodes.length === 0) {
-        return [];
+        return { jobs: [] };
       }
 
       predicates.push(
@@ -461,7 +503,7 @@ export class PostgresIngestionStore implements IngestionStore {
 
     if (filter.workplaceTypes !== undefined) {
       if (filter.workplaceTypes.length === 0) {
-        return [];
+        return { jobs: [] };
       }
 
       predicates.push(
@@ -489,13 +531,15 @@ export class PostgresIngestionStore implements IngestionStore {
 
     const structuredFilters =
       predicates.length === 0 ? Prisma.empty : Prisma.sql`AND ${Prisma.join(predicates, ' AND ')}`;
+    const cursorPredicate =
+      cursorPosition === undefined ? Prisma.empty : buildSearchCursorPredicate(cursorPosition);
 
     const rows = await this.prisma.$transaction(async (tx) => {
       // The trigram threshold is transaction-local so concurrent searches on
       // pooled connections cannot leak ranking behaviour into other requests.
       await tx.$queryRaw`SELECT set_config('pg_trgm.similarity_threshold', '0.25', true)`;
 
-      return tx.$queryRaw<JobRow[]>(Prisma.sql`
+      return tx.$queryRaw<(JobRow & { readonly score: number })[]>(Prisma.sql`
         WITH search_query AS MATERIALIZED (
           SELECT websearch_to_tsquery('simple'::regconfig, ${query}) AS tsquery
         ),
@@ -557,19 +601,60 @@ export class PostgresIngestionStore implements IngestionStore {
           "compensation",
           "publishedAt",
           "updatedAt",
-          "applicationUrl"
+          "applicationUrl",
+          score
         FROM candidates
+        ${cursorPosition === undefined ? Prisma.empty : Prisma.sql`WHERE ${cursorPredicate}`}
         ORDER BY
           score DESC,
           "publishedAt" DESC NULLS LAST,
           "provider" ASC,
           "boardId" ASC,
           "externalId" ASC
-        LIMIT ${limit}
+        LIMIT ${limit + 1}
       `);
     });
 
-    return rows.map(toJobDraft);
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const jobs = pageRows.map(toJobDraft);
+
+    if (!hasMore || !includeNextCursor) {
+      return { jobs };
+    }
+
+    const last = pageRows.at(-1);
+
+    if (last === undefined) {
+      return { jobs };
+    }
+
+    const position: SearchCursorPosition = {
+      score: last.score,
+      publishedAt: last.publishedAt?.toISOString() ?? null,
+      provider: last.provider,
+      boardId: last.boardId,
+      externalId: last.externalId,
+    };
+
+    return {
+      jobs,
+      nextCursor: this.getSearchCursorCodec().encode(fingerprint, position),
+    };
+  }
+
+  private getSearchCursorCodec(): SearchCursorCodec {
+    if (this.searchCursorCodec !== undefined) {
+      return this.searchCursorCodec;
+    }
+
+    if (this.searchCursorSecret === undefined || this.searchCursorSecret.trim().length === 0) {
+      throw new Error('RELAY_SEARCH_CURSOR_SECRET must be configured for paginated job search');
+    }
+
+    this.searchCursorCodec = createSearchCursorCodec(this.searchCursorSecret);
+
+    return this.searchCursorCodec;
   }
 
   async listJobs(filter: StoredJobFilter = {}): Promise<readonly JobDraft[]> {
@@ -585,6 +670,50 @@ export class PostgresIngestionStore implements IngestionStore {
 
     return jobs.map(toJobDraft);
   }
+}
+
+function buildSearchCursorPredicate(position: SearchCursorPosition): Prisma.Sql {
+  const score = position.score;
+  const provider = position.provider;
+  const boardId = position.boardId;
+  const externalId = position.externalId;
+  const identityAfter = Prisma.sql`
+    (
+      "provider" > ${provider}::ats_provider
+      OR (
+        "provider" = ${provider}::ats_provider
+        AND (
+          "boardId" > ${boardId}
+          OR ("boardId" = ${boardId} AND "externalId" > ${externalId})
+        )
+      )
+    )
+  `;
+
+  if (position.publishedAt === null) {
+    return Prisma.sql`
+      score < ${score}
+      OR (
+        score = ${score}
+        AND "publishedAt" IS NULL
+        AND ${identityAfter}
+      )
+    `;
+  }
+
+  const publishedAt = new Date(position.publishedAt);
+
+  return Prisma.sql`
+    score < ${score}
+    OR (
+      score = ${score}
+      AND (
+        "publishedAt" < ${publishedAt}
+        OR "publishedAt" IS NULL
+        OR ("publishedAt" = ${publishedAt} AND ${identityAfter})
+      )
+    )
+  `;
 }
 
 function stableSerialize(value: unknown): string {

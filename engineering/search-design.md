@@ -57,7 +57,15 @@ The PostgreSQL index migration and persistence search operation are implemented.
 - Trigram similarity threshold is set transaction-locally for each search, avoiding pooled-connection configuration leakage.
 - Results use deterministic tie-breakers after relevance: publication time descending with nulls last, then provider, board, and external job identity ascending.
 
-The persistence operation currently returns a bounded first page. Signed keyset cursors and public REST/GraphQL contracts are the next implementation increment; do not expose offset pagination as a substitute for those contracts.
+The persistence layer now exposes a separate `searchJobsPage` operation with signed keyset continuation. The legacy `searchJobs` first-page method remains available, and `listJobs` retains its offset-pagination contract. Public REST/GraphQL contracts are the next implementation increment; do not expose offset pagination as a substitute for those contracts.
+
+### Signed keyset pagination
+
+- Added a versioned HMAC-SHA256 cursor carrying the relevance score, publication timestamp, and canonical job identity.
+- Cursor fingerprints bind the normalized query, structured filters, and page size.
+- PostgreSQL applies a lexicographic continuation predicate over the exact relevance ordering; it fetches one extra row to determine whether a next cursor exists.
+- The API requires an independently generated `RELAY_SEARCH_CURSOR_SECRET` (at least 32 characters). Configure the same secret across API instances to keep cursors portable.
+- Cursor pagination is eventually consistent across concurrent ingestion, as described below.
 
 ## Query and ranking
 

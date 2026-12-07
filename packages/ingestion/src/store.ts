@@ -43,6 +43,12 @@ export interface JobSearchFilter {
   readonly publishedAfter?: string;
   readonly publishedBefore?: string;
   readonly limit?: number;
+  readonly cursor?: string;
+}
+
+export interface JobSearchPage {
+  readonly jobs: readonly JobDraft[];
+  readonly nextCursor?: string;
 }
 
 export interface StoredJobFilter {
@@ -64,6 +70,7 @@ export interface IngestionStore {
   listRuns(filter?: SyncRunFilter): Promise<readonly SyncRun[]>;
   listJobs(filter?: StoredJobFilter): Promise<readonly JobDraft[]>;
   searchJobs(filter: JobSearchFilter): Promise<readonly JobDraft[]>;
+  searchJobsPage(filter: JobSearchFilter): Promise<JobSearchPage>;
 }
 
 /**
@@ -285,6 +292,16 @@ export class InMemoryIngestionStore implements IngestionStore {
       )
       .slice(0, limit)
       .map(({ job }) => job);
+  }
+
+  async searchJobsPage(filter: JobSearchFilter): Promise<JobSearchPage> {
+    if (filter.cursor !== undefined) {
+      throw new Error('In-memory search does not support signed pagination cursors');
+    }
+
+    const jobs = await this.searchJobs(filter);
+
+    return { jobs };
   }
 
   private requireRun(runId: string): SyncRun {

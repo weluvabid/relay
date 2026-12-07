@@ -21,6 +21,7 @@ const EnvironmentSchema = z.object({
   HOST: z.string().min(1).default('127.0.0.1'),
   API_AUTH_TOKEN: z.string().trim().min(32).optional(),
   WEBHOOK_SECRET_ENCRYPTION_KEY: z.string().trim().min(43),
+  RELAY_SEARCH_CURSOR_SECRET: z.string().trim().min(32),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
@@ -46,7 +47,9 @@ async function main(): Promise<void> {
     await prisma.$connect();
 
     const boardRegistry = new PostgresBoardRegistry(prisma);
-    const ingestionStore = new PostgresIngestionStore(prisma);
+    const ingestionStore = new PostgresIngestionStore(prisma, {
+      searchCursorSecret: environment.RELAY_SEARCH_CURSOR_SECRET,
+    });
     const webhookStore = new PostgresWebhookStore(
       prisma,
       environment.WEBHOOK_SECRET_ENCRYPTION_KEY,

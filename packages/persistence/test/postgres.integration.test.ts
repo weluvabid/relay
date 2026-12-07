@@ -653,7 +653,9 @@ await test(
   async () => {
     const prisma = createPrismaClient(databaseUrl);
     const registry = new PostgresBoardRegistry(prisma);
-    const store = new PostgresIngestionStore(prisma);
+    const store = new PostgresIngestionStore(prisma, {
+      searchCursorSecret: Buffer.alloc(32, 7).toString('base64'),
+    });
     const provider: ATSProvider = 'lever';
     const boardId = `relay-search-${randomUUID()}`;
     const timestamp = new Date().toISOString();
@@ -705,6 +707,36 @@ await test(
 
       assert.equal(titleResults[0]?.source.externalId, 'title-match');
       assert.equal(titleResults.length, 2);
+
+      const firstPage = await store.searchJobsPage({
+        query: 'Staff Platform Engineer',
+        limit: 1,
+      });
+
+      assert.deepEqual(
+        firstPage.jobs.map(({ source }) => source.externalId),
+        ['title-match'],
+      );
+      assert.ok(firstPage.nextCursor);
+      const secondPage = await store.searchJobsPage({
+        query: 'Staff Platform Engineer',
+        limit: 1,
+        cursor: firstPage.nextCursor,
+      });
+
+      assert.deepEqual(
+        secondPage.jobs.map(({ source }) => source.externalId),
+        ['description-match'],
+      );
+      assert.equal(secondPage.nextCursor, undefined);
+      await assert.rejects(
+        store.searchJobsPage({
+          query: 'different query',
+          limit: 1,
+          cursor: firstPage.nextCursor,
+        }),
+        /does not match/u,
+      );
 
       const companyResults = await store.searchJobs({ query: 'Northstar Systems' });
 
