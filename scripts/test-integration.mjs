@@ -83,12 +83,41 @@ function runComposeChecked(args, options = {}) {
   return result;
 }
 
-function quoteIdentifier(identifier) {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(identifier)) {
-    throw new Error(`Unsafe PostgreSQL identifier: ${identifier}`);
+function databaseExists(compose, databaseName, user) {
+  const result = runCompose(
+    [
+      'exec',
+      '-T',
+      'postgres',
+      'psql',
+      '-X',
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-v',
+      `database_name=${databaseName}`,
+      '-U',
+      user,
+      '-d',
+      'postgres',
+      '-tA',
+    ],
+    {
+      compose,
+      cwd: rootDirectory,
+      encoding: 'utf8',
+      input: "SELECT 1 FROM pg_database WHERE datname = :'database_name';\n",
+    },
+  );
+
+  if (result.error !== undefined) {
+    throw result.error;
   }
 
-  return `"${identifier}"`;
+  if (result.status !== 0) {
+    throw new Error(`Unable to inspect PostgreSQL databases: ${result.stderr || 'psql failed'}`);
+  }
+
+  return result.stdout.trim() === '1';
 }
 
 async function waitForPostgres(compose, user) {
@@ -111,21 +140,7 @@ async function waitForPostgres(compose, user) {
 }
 
 async function ensureLocalTestDatabase(compose, databaseName, user) {
-  const query = `SELECT 1 FROM pg_database WHERE datname = '${databaseName}'`;
-  const check = runCompose(
-    ['exec', '-T', 'postgres', 'psql', '-U', user, '-d', 'postgres', '-tAc', query],
-    { compose, cwd: rootDirectory, encoding: 'utf8', stdio: 'pipe' },
-  );
-
-  if (check.error !== undefined) {
-    throw check.error;
-  }
-
-  if (check.status !== 0) {
-    throw new Error(`Unable to inspect PostgreSQL databases: ${check.stderr || 'psql failed'}`);
-  }
-
-  if (check.stdout.trim() === '1') {
+  if (databaseExists(compose, databaseName, user)) {
     process.stdout.write(`Test database "${databaseName}" already exists.\n`);
 
     return;
@@ -137,32 +152,31 @@ async function ensureLocalTestDatabase(compose, databaseName, user) {
       '-T',
       'postgres',
       'psql',
+      '-X',
       '-v',
       'ON_ERROR_STOP=1',
+      '-v',
+      `database_name=${databaseName}`,
+      '-v',
+      `owner_name=${user}`,
       '-U',
       user,
       '-d',
       'postgres',
-      '-c',
-      `CREATE DATABASE ${quoteIdentifier(databaseName)} OWNER ${quoteIdentifier(user)}`,
     ],
-    { compose, cwd: rootDirectory, stdio: 'inherit' },
+    {
+      compose,
+      cwd: rootDirectory,
+      input: 'CREATE DATABASE :"database_name" OWNER :"owner_name";\n',
+    },
   );
 
   if (create.error !== undefined) {
     throw create.error;
   }
 
-  if (create.status !== 0) {
-    // Another test process may have created the database after our existence check.
-    const racedCheck = runCompose(
-      ['exec', '-T', 'postgres', 'psql', '-U', user, '-d', 'postgres', '-tAc', query],
-      { compose, cwd: rootDirectory, encoding: 'utf8', stdio: 'pipe' },
-    );
-
-    if (racedCheck.status !== 0 || racedCheck.stdout.trim() !== '1') {
-      throw new Error(`Unable to create PostgreSQL test database "${databaseName}".`);
-    }
+  if (create.status !== 0 && !databaseExists(compose, databaseName, user)) {
+    throw new Error(`Unable to create PostgreSQL test database "${databaseName}".`);
   }
 }
 
@@ -259,8 +273,6 @@ async function main() {
     const compose = resolveComposeCommand(rootDirectory);
     const postgresUser = process.env.POSTGRES_USER || 'relay';
     const testUser = decodeURIComponent(testDatabase.url.username);
-
-    quoteIdentifier(postgresUser);
 
     if (testUser !== postgresUser) {
       throw new Error(

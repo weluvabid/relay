@@ -32,6 +32,7 @@ export function runCompose(args, options = {}) {
     cwd,
     env: options.env ?? process.env,
     encoding: options.encoding,
-    stdio: options.stdio ?? 'inherit',
+    stdio: options.input === undefined ? (options.stdio ?? 'inherit') : 'pipe',
+    ...(options.input === undefined ? {} : { input: options.input }),
   });
 }
