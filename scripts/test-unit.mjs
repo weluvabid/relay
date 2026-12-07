@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import process from 'node:process';
 
 const rootDirectory = process.cwd();
-const testRoots = ['packages', 'adapters', 'apps'];
+const testRoots = ['packages', 'apps'];
 
 async function collectTests() {
   const files = [];
@@ -15,7 +15,7 @@ async function collectTests() {
     });
 
     for (const project of projects) {
-      if (!project.isDirectory()) {
+      if (!project.isDirectory() || (root === 'packages' && project.name === 'adapter-readiness')) {
         continue;
       }
 

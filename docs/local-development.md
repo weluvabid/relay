@@ -68,10 +68,10 @@ pnpm test:integration
 pnpm test:all
 ```
 
-- `test` runs deterministic unit tests and excludes the PostgreSQL integration test.
+- `test` runs deterministic unit tests only; adapter-specific tests are kept in the dedicated adapter suite.
 - `test:adapters` runs each provider's adapter tests plus the shared readiness contract for all nine adapters.
 - `test:integration` starts the Compose PostgreSQL service, creates `relay_test` if necessary, applies migrations, and runs all `*.integration.test.ts` files sequentially. The database is retained between runs.
-- `test:all` runs unit/adapter tests followed by PostgreSQL integration tests.
+- `test:all` runs unit tests, all adapter tests (including the shared readiness matrix), and PostgreSQL integration tests.
 
 The integration runner uses `RELAY_TEST_DATABASE_URL` when explicitly supplied. For local Compose PostgreSQL, it defaults to the `relay_test` database on the configured `POSTGRES_PORT`. It refuses to target the same host, port and database as `DATABASE_URL` or `DIRECT_URL`. For a remote PostgreSQL server, provision a dedicated test database first and set `RELAY_TEST_DATABASE_URL`; remote database creation is intentionally not attempted.
 

@@ -57,10 +57,10 @@ The CLI delegates to the shared application layer. Use `--json` for machine-read
 ## Quality checks
 
 ```sh
-pnpm test                 # Unit and adapter fixture tests
+pnpm test                 # Unit tests
 pnpm test:adapters        # All provider tests plus the shared readiness contract
 pnpm test:integration     # Provision isolated relay_test DB, migrate, run PostgreSQL tests
-pnpm test:all             # Unit, adapter readiness and PostgreSQL integration tests
+pnpm test:all             # Unit, all adapter tests/readiness and PostgreSQL integration tests
 pnpm check                # test:all, typecheck, lint and format checks
 pnpm security:audit
 ```

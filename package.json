@@ -40,7 +40,7 @@
     "stack:logs": "node scripts/compose.mjs logs -f --tail=200",
     "test:adapters": "node --test adapters/*/test/*.test.ts packages/adapter-readiness/test/*.test.ts",
     "test:integration": "node scripts/test-integration.mjs",
-    "test:all": "pnpm test && pnpm test:integration",
+    "test:all": "pnpm test && pnpm test:adapters && pnpm test:integration",
     "stack:destroy": "node scripts/compose.mjs down --volumes"
   },
   "devDependencies": {
