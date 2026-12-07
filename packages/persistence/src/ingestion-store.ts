@@ -8,7 +8,7 @@ import {
   normalizeSearchLimit,
   normalizeSearchQuery,
 } from '@relay/domain';
-import type { JobDraft } from '@relay/domain';
+import type { ATSProvider, JobDraft } from '@relay/domain';
 import { SyncRunSchema } from '@relay/ingestion';
 import {
   createJobCreatedEvent,
@@ -23,6 +23,7 @@ import type {
   CreateSyncRunInput,
   FinishSyncRunInput,
   IngestionStore,
+  RecoverStaleSyncRunsInput,
   JobSearchFilter,
   JobSearchPage,
   StoredJobFilter,
@@ -86,6 +87,16 @@ export class PostgresIngestionStore implements IngestionStore {
   }
 
   async createRun(input: CreateSyncRunInput): Promise<SyncRun> {
+    const run = await this.tryCreateRun(input);
+
+    if (run === undefined) {
+      throw new Error(`A sync is already running for ${input.provider}:${input.boardId}`);
+    }
+
+    return run;
+  }
+
+  async tryCreateRun(input: CreateSyncRunInput): Promise<SyncRun | undefined> {
     const run = SyncRunSchema.parse({
       id: randomUUID(),
       provider: input.provider,
@@ -98,21 +109,116 @@ export class PostgresIngestionStore implements IngestionStore {
       uniqueJobsFetched: 0,
     });
 
-    const row = await this.prisma.syncRun.create({
-      data: {
-        id: run.id,
-        provider: run.provider,
-        boardId: run.boardId,
-        status: run.status,
-        startedAt: new Date(run.startedAt),
-        updatedAt: new Date(run.updatedAt),
-        pagesFetched: run.pagesFetched,
-        jobsFetched: run.jobsFetched,
-        uniqueJobsFetched: run.uniqueJobsFetched,
-      },
-    });
+    try {
+      const row = await this.prisma.syncRun.create({
+        data: {
+          id: run.id,
+          provider: run.provider,
+          boardId: run.boardId,
+          status: run.status,
+          startedAt: new Date(run.startedAt),
+          updatedAt: new Date(run.updatedAt),
+          pagesFetched: run.pagesFetched,
+          jobsFetched: run.jobsFetched,
+          uniqueJobsFetched: run.uniqueJobsFetched,
+        },
+      });
 
-    return toSyncRun(row);
+      return toSyncRun(row);
+    } catch (error) {
+      if (!isUniqueConstraintError(error)) {
+        throw error;
+      }
+
+      const activeRun = await this.prisma.syncRun.findFirst({
+        where: {
+          provider: input.provider,
+          boardId: input.boardId,
+          status: 'running',
+        },
+        select: { id: true },
+      });
+
+      if (activeRun !== null) {
+        return undefined;
+      }
+
+      throw error;
+    }
+  }
+
+  async recoverStaleRuns(input: RecoverStaleSyncRunsInput): Promise<number> {
+    const limit = input.limit ?? 100;
+
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
+      throw new RangeError('Stale sync recovery limit must be between 1 and 1000');
+    }
+
+    const staleBefore = new Date(input.staleBefore);
+    const completedAt = new Date(input.completedAt);
+
+    if (Number.isNaN(staleBefore.getTime()) || Number.isNaN(completedAt.getTime())) {
+      throw new RangeError('Stale sync recovery timestamps must be valid ISO timestamps');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const staleRuns = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT id
+        FROM sync_runs
+        WHERE provider = ${input.provider}::ats_provider
+          AND board_id = ${input.boardId}
+          AND status = 'running'::sync_run_status
+          AND updated_at <= ${staleBefore}
+        ORDER BY updated_at ASC, id ASC
+        LIMIT ${limit}
+        FOR UPDATE SKIP LOCKED
+      `);
+
+      for (const { id } of staleRuns) {
+        const updated = await tx.syncRun.update({
+          where: { id, status: 'running' },
+          data: {
+            status: 'failed',
+            updatedAt: completedAt,
+            completedAt,
+            failureCode: 'UNEXPECTED',
+            failureMessage: 'Sync run was recovered after its progress lease expired',
+            failureRetryable: true,
+          },
+        });
+        const syncRun = toSyncRun(updated);
+        const eventId = randomUUID();
+        const event = createSyncFailedEvent(
+          {
+            id: eventId,
+            occurredAt: input.completedAt,
+            correlationId: id,
+            aggregateId: id,
+          },
+          syncRun,
+        );
+        const outbox = createOutboxWrite({
+          event,
+          dedupeKey: `sync:${id}:${event.type}`,
+          createdAt: input.completedAt,
+        });
+
+        await tx.outboxEvent.create({
+          data: {
+            id: eventId,
+            eventType: outbox.event.type,
+            version: outbox.event.version,
+            aggregateType: outbox.event.aggregate.type,
+            aggregateId: id,
+            dedupeKey: outbox.dedupeKey,
+            payload: outbox.event as unknown as Prisma.InputJsonValue,
+            occurredAt: completedAt,
+          },
+        });
+      }
+
+      return staleRuns.length;
+    });
   }
 
   async commitPage(runId: string, input: CommitSyncPageInput): Promise<SyncRun> {
@@ -138,6 +244,17 @@ export class PostgresIngestionStore implements IngestionStore {
 
         if (run.status !== 'running') {
           throw new Error(`Cannot append a page to ${run.status} sync run ${runId}`);
+        }
+
+        const board = await tx.board.findUnique({
+          where: { provider_boardId: { provider: run.provider, boardId: run.boardId } },
+          select: { status: true },
+        });
+
+        if (board?.status !== 'verified') {
+          throw new Error(
+            `Cannot commit a sync page for unverified board ${run.provider}:${run.boardId}`,
+          );
         }
 
         const existingPage = await tx.syncPage.findUnique({
@@ -171,7 +288,7 @@ export class PostgresIngestionStore implements IngestionStore {
 
         const externalIds = [...new Set(parsedJobs.map((job) => job.source.externalId))];
         const aggregateIds = externalIds
-          .map((externalId) => [run.provider, run.boardId, externalId].join(':'))
+          .map((externalId) => jobAggregateId(run.provider, run.boardId, externalId))
           .sort();
         const existingByExternalId = new Map<
           string,
@@ -215,8 +332,10 @@ export class PostgresIngestionStore implements IngestionStore {
         }
 
         for (const job of parsedJobs) {
-          const aggregateId = [job.source.provider, job.source.boardId, job.source.externalId].join(
-            ':',
+          const aggregateId = jobAggregateId(
+            job.source.provider,
+            job.source.boardId,
+            job.source.externalId,
           );
           const existing = existingByExternalId.get(job.source.externalId);
           const persistedJob = mergeJobDraft(existing?.job, job);
@@ -267,6 +386,22 @@ export class PostgresIngestionStore implements IngestionStore {
               },
             });
           }
+        }
+
+        for (let offset = 0; offset < externalIds.length; offset += PAGE_JOB_BATCH_SIZE) {
+          const idBatch = externalIds.slice(offset, offset + PAGE_JOB_BATCH_SIZE);
+
+          await tx.job.updateMany({
+            where: {
+              provider: run.provider,
+              boardId: run.boardId,
+              externalId: { in: idBatch },
+            },
+            data: {
+              isActive: true,
+              lastSeenAt: new Date(input.committedAt),
+            },
+          });
         }
 
         const observed =
@@ -374,6 +509,31 @@ export class PostgresIngestionStore implements IngestionStore {
         },
       });
       const syncRun = toSyncRun(updated);
+
+      if (input.status === 'succeeded') {
+        await tx.$executeRaw(Prisma.sql`
+          UPDATE jobs AS job
+          SET is_active =
+            EXISTS (
+              SELECT 1
+              FROM boards AS board
+              WHERE board.provider = job.provider
+                AND board.board_id = job.board_id
+                AND board.status = 'verified'::board_status
+            )
+            AND EXISTS (
+              SELECT 1
+              FROM sync_run_jobs AS observed
+              WHERE observed.run_id = ${runId}
+                AND observed.provider = job.provider
+                AND observed.board_id = job.board_id
+                AND observed.external_id = job.external_id
+            )
+          WHERE job.provider = ${current.provider}::ats_provider
+            AND job.board_id = ${current.boardId}
+        `);
+      }
+
       const eventId = randomUUID();
       const metadata = {
         id: eventId,
@@ -587,11 +747,13 @@ export class PostgresIngestionStore implements IngestionStore {
           INNER JOIN boards b
             ON b.provider = j.provider AND b.board_id = j.board_id
           CROSS JOIN search_query
-          WHERE (
-            j.search_document @@ search_query.tsquery
-            OR j.title % ${query}
-            OR (b.company_name IS NOT NULL AND b.company_name % ${query})
-          )
+          WHERE j.is_active = TRUE
+            AND b.status = 'verified'::board_status
+            AND (
+              j.search_document @@ search_query.tsquery
+              OR j.title % ${query}
+              OR (b.company_name IS NOT NULL AND b.company_name % ${query})
+            )
           ${structuredFilters}
         )
         SELECT
@@ -667,6 +829,8 @@ export class PostgresIngestionStore implements IngestionStore {
   async listJobs(filter: StoredJobFilter = {}): Promise<readonly JobDraft[]> {
     const jobs = await this.prisma.job.findMany({
       where: {
+        isActive: true,
+        board: { is: { status: 'verified' } },
         ...(filter.provider === undefined ? {} : { provider: filter.provider }),
         ...(filter.boardId === undefined ? {} : { boardId: filter.boardId }),
       },
@@ -677,6 +841,14 @@ export class PostgresIngestionStore implements IngestionStore {
 
     return jobs.map(toJobDraft);
   }
+}
+
+function jobAggregateId(provider: ATSProvider, boardId: string, externalId: string): string {
+  if (!boardId.includes(':') && !externalId.includes(':')) {
+    return `${provider}:${boardId}:${externalId}`;
+  }
+
+  return JSON.stringify([provider, boardId, externalId]);
 }
 
 function buildSearchCursorPredicate(position: SearchCursorPosition): Prisma.Sql {

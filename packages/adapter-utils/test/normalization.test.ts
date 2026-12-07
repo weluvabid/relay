@@ -165,6 +165,29 @@ await test('location deduplication merges one uniquely identified city-only reco
   ]);
 });
 
+await test('location deduplication counts overlapping name and geography candidates once', () => {
+  const locations = Array.from({ length: 33 }, (_, index) => ({
+    name: 'Shared Office',
+    city: 'Pune',
+    region: `Region ${index}`,
+    countryCode: 'IN',
+    workplaceType: 'ONSITE' as const,
+  }));
+
+  locations.push({
+    name: 'Shared Office',
+    city: 'Pune',
+    region: 'Region 17',
+    countryCode: 'IN',
+    workplaceType: 'ONSITE',
+  });
+
+  const deduped = dedupeLocations(locations);
+
+  assert.equal(deduped.length, 33);
+  assert.equal(deduped[17]?.region, 'Region 17');
+});
+
 await test('location deduplication does not merge different offices or ambiguous city-only records', () => {
   const deduped = dedupeLocations([
     { name: 'Pune Office A', city: 'Pune', countryCode: 'IN', workplaceType: 'ONSITE' },

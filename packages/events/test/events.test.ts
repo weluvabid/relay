@@ -6,6 +6,7 @@ import {
   RELAY_EVENT_TYPES,
   RELAY_INTENTS,
   RelayEventSchema,
+  WebhookDestinationUrlSchema,
   WebhookSubscriptionInputSchema,
   createJobCreatedEvent,
   createOutboxWrite,
@@ -53,6 +54,12 @@ await test('webhook subscription input rejects non-HTTP URLs and empty event fil
     }).success,
     false,
   );
+});
+
+await test('webhook destination URL validation never throws for malformed input', () => {
+  for (const value of ['not a url', 'https://', 'http://[::1', '']) {
+    assert.equal(WebhookDestinationUrlSchema.safeParse(value).success, false);
+  }
 });
 
 await test('event factories create validated envelopes with caller-supplied identity and time', () => {

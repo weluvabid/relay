@@ -140,6 +140,91 @@ await test('syncs all pages sequentially and records successful board state', as
   assert.equal(board?.jobCount, 2);
 });
 
+await test('shared store prevents duplicate board syncs across service instances', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const store = new InMemoryIngestionStore();
+
+  await verifiedBoard(registry, 'lever', 'shared-board');
+
+  let releaseFetch: (() => void) | undefined;
+  let fetchStarted: (() => void) | undefined;
+  const started = new Promise<void>((resolve) => {
+    fetchStarted = resolve;
+  });
+  const blockedFetch = new Promise<void>((resolve) => {
+    releaseFetch = resolve;
+  });
+  const lever = adapter('lever', async () => {
+    fetchStarted?.();
+    await blockedFetch;
+
+    return { jobs: [job('lever', 'shared-board', 'one')] };
+  });
+  const firstService = createService([lever], registry, store);
+  const secondService = createService([lever], registry, store);
+  const firstSync = firstService.syncBoard({ provider: 'lever', boardId: 'shared-board' }, signal);
+
+  await started;
+  const competing = await secondService.syncBoard(
+    { provider: 'lever', boardId: 'shared-board' },
+    signal,
+  );
+
+  assert.equal(competing.status, 'failed');
+  assert.equal(competing.failure?.code, 'SYNC_ALREADY_RUNNING');
+  releaseFetch?.();
+  assert.equal((await firstSync).status, 'succeeded');
+});
+
+await test('successful sync reconciles missing jobs while failed sync preserves them', async () => {
+  const store = new InMemoryIngestionStore();
+  const firstRun = await store.createRun({
+    provider: 'lever',
+    boardId: 'lifecycle',
+    startedAt: timestamp,
+  });
+
+  await store.commitPage(firstRun.id, {
+    jobs: [job('lever', 'lifecycle', 'one'), job('lever', 'lifecycle', 'two')],
+    committedAt: timestamp,
+  });
+  await store.finishRun(firstRun.id, { status: 'succeeded', completedAt: timestamp });
+  assert.equal((await store.listJobs({ boardId: 'lifecycle' })).length, 2);
+
+  const failedRun = await store.createRun({
+    provider: 'lever',
+    boardId: 'lifecycle',
+    startedAt: timestamp,
+  });
+
+  await store.commitPage(failedRun.id, {
+    jobs: [job('lever', 'lifecycle', 'one')],
+    committedAt: timestamp,
+  });
+  await store.finishRun(failedRun.id, {
+    status: 'failed',
+    completedAt: timestamp,
+    failure: { code: 'UPSTREAM_UNAVAILABLE', message: 'Provider unavailable', retryable: true },
+  });
+  assert.equal((await store.listJobs({ boardId: 'lifecycle' })).length, 2);
+
+  const successfulRun = await store.createRun({
+    provider: 'lever',
+    boardId: 'lifecycle',
+    startedAt: timestamp,
+  });
+
+  await store.commitPage(successfulRun.id, {
+    jobs: [job('lever', 'lifecycle', 'one')],
+    committedAt: timestamp,
+  });
+  await store.finishRun(successfulRun.id, { status: 'succeeded', completedAt: timestamp });
+  assert.deepEqual(
+    (await store.listJobs({ boardId: 'lifecycle' })).map(({ source }) => source.externalId),
+    ['one'],
+  );
+});
+
 await test('retries retryable provider failures with bounded attempts', async () => {
   const registry = new InMemoryBoardRegistry();
   const store = new InMemoryIngestionStore();
@@ -577,6 +662,25 @@ await test('rejects adapter pages containing jobs from another board', async () 
   assert.equal(result.failure?.code, 'INVALID_PAGE');
   assert.equal(result.run?.pagesFetched, 0);
   assert.equal((await store.listJobs()).length, 0);
+});
+
+await test('stale sync runs are failed before a replacement run is admitted', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const store = new InMemoryIngestionStore();
+
+  await verifiedBoard(registry, 'lever', 'stale-board');
+  const staleAt = new Date(Date.parse(timestamp) - 10 * 60_000).toISOString();
+  const staleRun = await store.createRun({
+    provider: 'lever',
+    boardId: 'stale-board',
+    startedAt: staleAt,
+  });
+  const service = createService([adapter('lever', async () => ({ jobs: [] }))], registry, store);
+
+  const result = await service.syncBoard({ provider: 'lever', boardId: 'stale-board' }, signal);
+
+  assert.equal((await store.getRun(staleRun.id))?.status, 'failed');
+  assert.equal(result.status, 'succeeded');
 });
 
 await test('in-memory page commits are idempotent by input cursor', async () => {

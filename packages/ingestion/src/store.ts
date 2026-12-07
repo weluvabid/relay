@@ -17,6 +17,14 @@ export interface CreateSyncRunInput {
   readonly startedAt: string;
 }
 
+export interface RecoverStaleSyncRunsInput {
+  readonly provider: ATSProvider;
+  readonly boardId: string;
+  readonly staleBefore: string;
+  readonly completedAt: string;
+  readonly limit?: number;
+}
+
 export interface CommitSyncPageInput {
   readonly cursor?: string;
   readonly jobs: readonly JobDraft[];
@@ -65,6 +73,8 @@ export interface StoredJobFilter {
 
 export interface IngestionStore {
   createRun(input: CreateSyncRunInput): Promise<SyncRun>;
+  tryCreateRun(input: CreateSyncRunInput): Promise<SyncRun | undefined>;
+  recoverStaleRuns(input: RecoverStaleSyncRunsInput): Promise<number>;
   /**
    * Atomically upserts a page and advances its opaque pagination checkpoint.
    * Implementations must make repeated commits for the same run cursor idempotent.
@@ -85,10 +95,32 @@ export interface IngestionStore {
 export class InMemoryIngestionStore implements IngestionStore {
   private readonly runs = new Map<string, SyncRun>();
   private readonly jobs = new Map<string, JobDraft>();
+  private readonly activeJobKeys = new Set<string>();
   private readonly committedPages = new Map<string, Set<string>>();
   private readonly uniqueJobKeys = new Map<string, Set<string>>();
 
   async createRun(input: CreateSyncRunInput): Promise<SyncRun> {
+    const run = await this.tryCreateRun(input);
+
+    if (run === undefined) {
+      throw new Error(`A sync is already running for ${input.provider}:${input.boardId}`);
+    }
+
+    return run;
+  }
+
+  async tryCreateRun(input: CreateSyncRunInput): Promise<SyncRun | undefined> {
+    const activeRun = [...this.runs.values()].some(
+      (run) =>
+        run.provider === input.provider &&
+        run.boardId === input.boardId &&
+        run.status === 'running',
+    );
+
+    if (activeRun) {
+      return undefined;
+    }
+
     const run = SyncRunSchema.parse({
       id: randomUUID(),
       provider: input.provider,
@@ -106,6 +138,51 @@ export class InMemoryIngestionStore implements IngestionStore {
     this.uniqueJobKeys.set(run.id, new Set());
 
     return run;
+  }
+
+  async recoverStaleRuns(input: RecoverStaleSyncRunsInput): Promise<number> {
+    const staleBefore = Date.parse(input.staleBefore);
+    const limit = input.limit ?? 100;
+
+    if (
+      !Number.isFinite(staleBefore) ||
+      !Number.isFinite(Date.parse(input.completedAt)) ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 1_000
+    ) {
+      throw new RangeError('Stale sync recovery bounds are invalid');
+    }
+
+    const staleRuns = [...this.runs.values()]
+      .filter(
+        (run) =>
+          run.provider === input.provider &&
+          run.boardId === input.boardId &&
+          run.status === 'running' &&
+          Date.parse(run.updatedAt) <= staleBefore,
+      )
+      .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
+      .slice(0, limit);
+
+    for (const run of staleRuns) {
+      this.runs.set(
+        run.id,
+        SyncRunSchema.parse({
+          ...run,
+          status: 'failed',
+          updatedAt: input.completedAt,
+          completedAt: input.completedAt,
+          failure: {
+            code: 'UNEXPECTED',
+            message: 'Sync run was recovered after its progress lease expired',
+            retryable: true,
+          },
+        }),
+      );
+    }
+
+    return staleRuns.length;
   }
 
   async commitPage(runId: string, input: CommitSyncPageInput): Promise<SyncRun> {
@@ -170,6 +247,7 @@ export class InMemoryIngestionStore implements IngestionStore {
       }
 
       this.jobs.set(key, job);
+      this.activeJobKeys.add(key);
       uniqueJobKeys.add(key);
     }
 
@@ -201,6 +279,20 @@ export class InMemoryIngestionStore implements IngestionStore {
       ...(input.failure === undefined ? {} : { failure: input.failure }),
     });
 
+    if (input.status === 'succeeded') {
+      const observed = this.uniqueJobKeys.get(runId) ?? new Set<string>();
+
+      for (const [key, job] of this.jobs) {
+        if (
+          job.source.provider === run.provider &&
+          job.source.boardId === run.boardId &&
+          !observed.has(key)
+        ) {
+          this.activeJobKeys.delete(key);
+        }
+      }
+    }
+
     this.runs.set(runId, next);
 
     return next;
@@ -224,7 +316,9 @@ export class InMemoryIngestionStore implements IngestionStore {
   }
 
   async listJobs(filter: StoredJobFilter = {}): Promise<readonly JobDraft[]> {
-    return [...this.jobs.values()]
+    return [...this.jobs.entries()]
+      .filter(([key]) => this.activeJobKeys.has(key))
+      .map(([, job]) => job)
       .filter(
         (job) =>
           (filter.provider === undefined || job.source.provider === filter.provider) &&
@@ -248,7 +342,9 @@ export class InMemoryIngestionStore implements IngestionStore {
     const terms = query.split(/\s+/u).filter(Boolean);
     const limit = normalizeSearchLimit(filter.limit);
 
-    return [...this.jobs.values()]
+    return [...this.jobs.entries()]
+      .filter(([key]) => this.activeJobKeys.has(key))
+      .map(([, job]) => job)
       .filter((job) => filter.provider === undefined || job.source.provider === filter.provider)
       .filter((job) => filter.boardId === undefined || job.source.boardId === filter.boardId)
       .filter(

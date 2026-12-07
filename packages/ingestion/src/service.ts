@@ -12,6 +12,10 @@ import type { SyncBoardInput, SyncBoardResult, SyncOptions } from './types.ts';
 import type { IngestionStore } from './store.ts';
 import type { SyncFailure, SyncRun } from './schemas.ts';
 
+// Page commits advance sync_runs.updated_at. The five-minute recovery window
+// is comfortably above the shared HTTP client's bounded request/retry budget.
+const DEFAULT_STALE_SYNC_RUN_TIMEOUT_MS = 5 * 60 * 1_000;
+
 export interface IngestionServiceDependencies {
   readonly adapters: readonly ATSAdapter[];
   readonly registry: BoardRegistry;
@@ -66,7 +70,7 @@ export class IngestionService {
       return failedWithoutRun(input, {
         code: 'SYNC_ALREADY_RUNNING',
         message: `A sync is already running for ${key} under another cancellation scope`,
-        retryable: false,
+        retryable: true,
       });
     }
 
@@ -128,11 +132,30 @@ export class IngestionService {
           }
 
           const startedAt = this.timestamp();
-          const run = await this.store.createRun({
+          const staleBefore = new Date(
+            Date.parse(startedAt) - DEFAULT_STALE_SYNC_RUN_TIMEOUT_MS,
+          ).toISOString();
+
+          await this.store.recoverStaleRuns({
+            provider: input.provider,
+            boardId: input.boardId,
+            staleBefore,
+            completedAt: startedAt,
+          });
+
+          const run = await this.store.tryCreateRun({
             provider: input.provider,
             boardId: input.boardId,
             startedAt,
           });
+
+          if (run === undefined) {
+            return failedWithoutRun(input, {
+              code: 'SYNC_ALREADY_RUNNING',
+              message: `A sync is already running for ${key}`,
+              retryable: true,
+            });
+          }
 
           return this.executeRun(
             adapter,

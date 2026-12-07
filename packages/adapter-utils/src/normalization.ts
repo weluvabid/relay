@@ -302,22 +302,14 @@ export function dedupeLocations(locations: readonly JobLocation[]): JobLocation[
     const nameCandidates = nameKey === undefined ? undefined : byName.get(nameKey);
     const geographyCandidates =
       geographyKey === undefined ? undefined : byGeography.get(geographyKey);
-    const candidateCount = (nameCandidates?.size ?? 0) + (geographyCandidates?.size ?? 0);
-    const candidates = new Set<number>();
+    const candidates = new Set<number>([...(nameCandidates ?? []), ...(geographyCandidates ?? [])]);
     let matchIndex: number | undefined;
     let matchCount = 0;
 
     // Large candidate buckets are ambiguous; skip merging rather than scan an
-    // unbounded set or risk collapsing distinct offices.
-    if (candidateCount <= 64) {
-      for (const index of nameCandidates ?? []) {
-        candidates.add(index);
-      }
-
-      for (const index of geographyCandidates ?? []) {
-        candidates.add(index);
-      }
-
+    // unbounded set or risk collapsing distinct offices. Count the union because
+    // the same location can be indexed by both name and geography.
+    if (candidates.size <= 64) {
       for (const index of candidates) {
         const candidate = result[index];
 

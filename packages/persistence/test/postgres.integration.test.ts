@@ -29,6 +29,10 @@ await test(
     const store = new PostgresIngestionStore(prisma);
     const provider: ATSProvider = 'lever';
     const boardId = `relay-test-${randomUUID()}`;
+    const collisionBase = `relay-collision-${randomUUID()}`;
+    const collisionBoardA = `${collisionBase}:team`;
+    const collisionBoardB = collisionBase;
+    const cleanupBoardIds = [boardId, collisionBoardA, collisionBoardB];
     const timestamp = new Date().toISOString();
     let webhookSubscriptionId: string | undefined;
 
@@ -188,6 +192,7 @@ await test(
         'job.created',
         'job.updated',
       ]);
+      assert.equal((await store.listJobs({ provider, boardId })).length, 1);
 
       const enrichedJob: JobDraft = {
         ...makeJob('preserve-optional-fields'),
@@ -234,7 +239,9 @@ await test(
             'boards_source_idx',
             'jobs_employment_type_idx',
             'jobs_published_at_idx',
-            'jobs_locations_gin_idx'
+            'jobs_locations_gin_idx',
+            'jobs_active_provider_board_idx',
+            'sync_runs_one_running_per_board_idx'
           )
         ORDER BY indexname`;
 
@@ -244,11 +251,13 @@ await test(
           'boards_company_name_idx',
           'boards_company_name_trgm_gin_idx',
           'boards_source_idx',
+          'jobs_active_provider_board_idx',
           'jobs_employment_type_idx',
           'jobs_locations_gin_idx',
           'jobs_published_at_idx',
           'jobs_search_document_gin_idx',
           'jobs_title_trgm_gin_idx',
+          'sync_runs_one_running_per_board_idx',
         ],
       );
 
@@ -303,6 +312,7 @@ await test(
       assert.deepEqual(preservedJob?.locations, enrichedJob.locations);
       assert.equal(preservedJob?.revision, 2);
 
+      const replayCommittedAt = new Date(Date.parse(timestamp) + 1_000).toISOString();
       const replayRun = await store.createRun({ provider, boardId, startedAt: timestamp });
 
       await store.commitPage(replayRun.id, {
@@ -313,9 +323,12 @@ await test(
             employmentType: 'UNKNOWN',
           },
         ],
-        committedAt: timestamp,
+        committedAt: replayCommittedAt,
       });
-      await store.finishRun(replayRun.id, { status: 'succeeded', completedAt: timestamp });
+      await store.finishRun(replayRun.id, {
+        status: 'succeeded',
+        completedAt: replayCommittedAt,
+      });
       const unchangedJob = await prisma.job.findUnique({
         where: {
           provider_boardId_externalId: {
@@ -327,6 +340,8 @@ await test(
       });
 
       assert.equal(unchangedJob?.revision, 2);
+      assert.equal(unchangedJob?.lastSeenAt.toISOString(), replayCommittedAt);
+      assert.equal(unchangedJob?.isActive, true);
 
       const webhookStore = new PostgresWebhookStore(prisma, Buffer.alloc(32, 7).toString('base64'));
       const subscription = await webhookStore.create({
@@ -543,18 +558,19 @@ await test(
         'job.updated',
       ]);
 
-      // Concurrent sync runs must serialize writes for the same canonical job.
-      const concurrentRuns = await Promise.all([
-        store.createRun({ provider, boardId, startedAt: timestamp }),
-        store.createRun({ provider, boardId, startedAt: timestamp }),
-      ]);
+      // Database-level ownership rejects a second process attempting to sync
+      // the same board while its current run remains active.
+      const concurrentRun = await store.createRun({ provider, boardId, startedAt: timestamp });
+      const competingRun = await store.tryCreateRun({ provider, boardId, startedAt: timestamp });
+
+      assert.equal(competingRun, undefined);
       const concurrentJob = makeJob('concurrent');
 
-      await Promise.all(
-        concurrentRuns.map((concurrentRun) =>
-          store.commitPage(concurrentRun.id, { jobs: [concurrentJob], committedAt: timestamp }),
-        ),
-      );
+      await store.commitPage(concurrentRun.id, {
+        jobs: [concurrentJob],
+        committedAt: timestamp,
+      });
+      await store.finishRun(concurrentRun.id, { status: 'succeeded', completedAt: timestamp });
 
       const concurrentStoredJob = await prisma.job.findUnique({
         where: {
@@ -567,6 +583,118 @@ await test(
 
       assert.equal(concurrentStoredJob?.revision, 1);
       assert.equal(concurrentEvents.length, 1);
+
+      const staleStartedAt = new Date(Date.parse(timestamp) - 10 * 60_000).toISOString();
+      const staleRun = await store.createRun({ provider, boardId, startedAt: staleStartedAt });
+      const recoveredCount = await store.recoverStaleRuns({
+        provider,
+        boardId,
+        staleBefore: new Date(Date.parse(timestamp) - 5 * 60_000).toISOString(),
+        completedAt: timestamp,
+      });
+      const recoveredRun = await store.getRun(staleRun.id);
+      const recoveryEvents = await prisma.outboxEvent.findMany({
+        where: { aggregateId: staleRun.id },
+      });
+
+      assert.equal(recoveredCount, 1);
+      assert.equal(recoveredRun?.status, 'failed');
+      assert.equal(recoveredRun?.failure?.retryable, true);
+      assert.equal(recoveryEvents.length, 1);
+      assert.equal(recoveryEvents[0]?.eventType, 'sync.failed');
+
+      for (const collisionBoardId of [collisionBoardA, collisionBoardB]) {
+        await registry.upsertCandidate({
+          provider,
+          boardId: collisionBoardId,
+          sourceUrl: `https://${collisionBoardId.replaceAll(':', '-')}.example/careers`,
+          source: 'manual',
+          discoveredAt: timestamp,
+        });
+        await registry.recordVerification(provider, collisionBoardId, {
+          provider,
+          boardId: collisionBoardId,
+          status: 'verified',
+          checkedAt: timestamp,
+        });
+      }
+
+      const collisionRunA = await store.createRun({
+        provider,
+        boardId: collisionBoardA,
+        startedAt: timestamp,
+      });
+      const collisionRunB = await store.createRun({
+        provider,
+        boardId: collisionBoardB,
+        startedAt: timestamp,
+      });
+      const collisionJobA: JobDraft = {
+        source: {
+          provider,
+          boardId: collisionBoardA,
+          externalId: 'role',
+          canonicalUrl: `https://${collisionBase}.example/jobs/a`,
+        },
+        title: 'Collision A',
+        employmentType: 'UNKNOWN',
+        locations: [],
+        applicationUrl: `https://${collisionBase}.example/jobs/a/apply`,
+      };
+      const collisionJobB: JobDraft = {
+        source: {
+          provider,
+          boardId: collisionBoardB,
+          externalId: 'team:role',
+          canonicalUrl: `https://${collisionBase}.example/jobs/b`,
+        },
+        title: 'Collision B',
+        employmentType: 'UNKNOWN',
+        locations: [],
+        applicationUrl: `https://${collisionBase}.example/jobs/b/apply`,
+      };
+
+      await store.commitPage(collisionRunA.id, {
+        jobs: [collisionJobA],
+        committedAt: timestamp,
+      });
+      await store.finishRun(collisionRunA.id, { status: 'succeeded', completedAt: timestamp });
+      await store.commitPage(collisionRunB.id, {
+        jobs: [collisionJobB],
+        committedAt: timestamp,
+      });
+      await store.finishRun(collisionRunB.id, { status: 'succeeded', completedAt: timestamp });
+
+      const collisionAggregateA = JSON.stringify([provider, collisionBoardA, 'role']);
+      const collisionAggregateB = JSON.stringify([provider, collisionBoardB, 'team:role']);
+      const collisionEvents = await prisma.outboxEvent.findMany({
+        where: { aggregateId: { in: [collisionAggregateA, collisionAggregateB] } },
+      });
+
+      assert.equal(
+        `${provider}:${collisionBoardA}:role`,
+        `${provider}:${collisionBoardB}:team:role`,
+      );
+      assert.notEqual(collisionAggregateA, collisionAggregateB);
+      assert.equal(collisionEvents.length, 2);
+
+      const verificationRun = await store.createRun({ provider, boardId, startedAt: timestamp });
+
+      await registry.recordVerification(provider, boardId, {
+        provider,
+        boardId,
+        status: 'unsupported',
+        checkedAt: timestamp,
+      });
+      await assert.rejects(
+        store.commitPage(verificationRun.id, {
+          jobs: [makeJob('after-board-quarantine')],
+          committedAt: timestamp,
+        }),
+        /unverified board/u,
+      );
+      assert.equal((await store.listJobs({ provider, boardId })).length, 0);
+      assert.equal(await prisma.job.count({ where: { provider, boardId, isActive: true } }), 0);
 
       const poisonEventId = randomUUID();
       const mismatchedEventId = randomUUID();
@@ -625,21 +753,27 @@ await test(
         }
 
         const syncRunIds = await prisma.syncRun.findMany({
-          where: { provider, boardId },
+          where: { provider, boardId: { in: cleanupBoardIds } },
           select: { id: true },
         });
 
         await prisma.outboxEvent.deleteMany({
           where: {
             OR: [
-              { aggregateId: { contains: boardId } },
+              ...cleanupBoardIds.map((id) => ({ aggregateId: { contains: id } })),
               { aggregateId: { in: syncRunIds.map(({ id }) => id) } },
             ],
           },
         });
-        await prisma.syncRun.deleteMany({ where: { provider, boardId } });
-        await prisma.job.deleteMany({ where: { provider, boardId } });
-        await prisma.board.deleteMany({ where: { provider, boardId } });
+        await prisma.syncRun.deleteMany({
+          where: { provider, boardId: { in: cleanupBoardIds } },
+        });
+        await prisma.job.deleteMany({
+          where: { provider, boardId: { in: cleanupBoardIds } },
+        });
+        await prisma.board.deleteMany({
+          where: { provider, boardId: { in: cleanupBoardIds } },
+        });
       } finally {
         await prisma.$disconnect();
       }
@@ -687,6 +821,12 @@ await test(
         source: 'manual',
         companyName: 'Northstar Systems',
         discoveredAt: timestamp,
+      });
+      await registry.recordVerification(provider, boardId, {
+        provider,
+        boardId,
+        status: 'verified',
+        checkedAt: timestamp,
       });
 
       const run = await store.createRun({ provider, boardId, startedAt: timestamp });
@@ -993,6 +1133,7 @@ await test(
     let restartedPrisma: ReturnType<typeof createPrismaClient> | undefined;
     const provider: ATSProvider = 'lever';
     const boardId = `relay-restart-${randomUUID()}`;
+    const cleanupBoardIds = [boardId];
     const timestamp = new Date().toISOString();
     let subscriptionId: string | undefined;
 
@@ -1005,6 +1146,12 @@ await test(
         sourceUrl: `https://${boardId}.example/careers`,
         source: 'manual',
         discoveredAt: timestamp,
+      });
+      await registry.recordVerification(provider, boardId, {
+        provider,
+        boardId,
+        status: 'verified',
+        checkedAt: timestamp,
       });
 
       const ingestionStore = new PostgresIngestionStore(prisma);
@@ -1034,7 +1181,14 @@ await test(
       });
 
       subscriptionId = subscription.id;
-      assert.equal(await webhookStore.dispatchOutbox('worker-before-restart', 10, 30_000), 1);
+
+      // Verification emits board.verified; the page commit emits job.created.
+      // Both outbox events are dispatched, but only job.created matches this subscription.
+      assert.equal(await webhookStore.dispatchOutbox('worker-before-restart', 10, 30_000), 2);
+      assert.equal(
+        await prisma.webhookDelivery.count({ where: { subscriptionId, status: 'pending' } }),
+        1,
+      );
 
       const claimed = (await webhookStore.claimDeliveries('worker-before-restart', 1, 30_000))[0];
 
@@ -1092,21 +1246,27 @@ await test(
         }
 
         const syncRuns = await cleanupClient.syncRun.findMany({
-          where: { provider, boardId },
+          where: { provider, boardId: { in: cleanupBoardIds } },
           select: { id: true },
         });
 
         await cleanupClient.outboxEvent.deleteMany({
           where: {
             OR: [
-              { aggregateId: { contains: boardId } },
+              ...cleanupBoardIds.map((id) => ({ aggregateId: { contains: id } })),
               { aggregateId: { in: syncRuns.map(({ id }) => id) } },
             ],
           },
         });
-        await cleanupClient.syncRun.deleteMany({ where: { provider, boardId } });
-        await cleanupClient.job.deleteMany({ where: { provider, boardId } });
-        await cleanupClient.board.deleteMany({ where: { provider, boardId } });
+        await cleanupClient.syncRun.deleteMany({
+          where: { provider, boardId: { in: cleanupBoardIds } },
+        });
+        await cleanupClient.job.deleteMany({
+          where: { provider, boardId: { in: cleanupBoardIds } },
+        });
+        await cleanupClient.board.deleteMany({
+          where: { provider, boardId: { in: cleanupBoardIds } },
+        });
       } finally {
         await Promise.allSettled([
           prisma.$disconnect(),

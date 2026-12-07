@@ -28,7 +28,7 @@ export interface WebhookSubscription {
 }
 
 export const WebhookDestinationUrlSchema = HttpUrlSchema.refine(
-  (value) => new URL(value).protocol === 'https:',
+  (value) => URL.canParse(value) && new URL(value).protocol === 'https:',
   { error: 'Webhook destination must use HTTPS' },
 );
 

@@ -147,6 +147,14 @@ export class PostgresBoardRegistry implements BoardRegistry {
         }
 
         await tx.board.update({ where, data: boardRecordUpdate(next) });
+
+        if (existing.status === 'verified' && next.status !== 'verified') {
+          await tx.job.updateMany({
+            where: { provider, boardId, isActive: true },
+            data: { isActive: false },
+          });
+        }
+
         const updated = await tx.board.findUnique({ where, include: boardInclude });
 
         if (updated === null) {

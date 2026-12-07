@@ -167,6 +167,8 @@ model Job {
   publishedAt     DateTime?       @db.Timestamptz(3) @map("published_at")
   updatedAt       DateTime?       @db.Timestamptz(3) @map("provider_updated_at")
   applicationUrl  String          @map("application_url")
+  isActive        Boolean         @default(true) @map("is_active")
+  lastSeenAt      DateTime        @default(now()) @db.Timestamptz(3) @map("last_seen_at")
   revision        Int             @default(1)
   createdAt       DateTime        @default(now()) @db.Timestamptz(3) @map("created_at")
   persistedAt     DateTime        @updatedAt @db.Timestamptz(3) @map("persisted_at")
