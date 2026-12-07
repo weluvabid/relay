@@ -68,3 +68,34 @@ await test('Semaphore releases its permit after successful and failed operations
   );
   assert.equal(await semaphore.run(new AbortController().signal, async () => 'again'), 'again');
 });
+
+await test('Semaphore preserves its concurrency invariant across generated workloads', async () => {
+  for (let limit = 1; limit <= 8; limit += 1) {
+    const semaphore = new Semaphore(limit);
+    let active = 0;
+    let maximumActive = 0;
+    const completed = new Set<number>();
+
+    await Promise.all(
+      Array.from({ length: 41 }, (_, index) =>
+        semaphore.run(new AbortController().signal, async () => {
+          active += 1;
+          maximumActive = Math.max(maximumActive, active);
+
+          // Deterministic variation forces permits to be released in a non-uniform order.
+          await Promise.resolve();
+
+          if ((index + limit) % 3 === 0) await Promise.resolve();
+
+          assert.equal(completed.has(index), false);
+          completed.add(index);
+          active -= 1;
+        }),
+      ),
+    );
+
+    assert.ok(maximumActive <= limit, `limit ${limit} exceeded: ${maximumActive}`);
+    assert.equal(active, 0);
+    assert.equal(completed.size, 41);
+  }
+});

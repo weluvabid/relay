@@ -599,3 +599,53 @@ await test('in-memory page commits are idempotent by input cursor', async () => 
   assert.equal(duplicate.jobsFetched, 1);
   assert.equal((await store.listJobs()).length, 1);
 });
+
+await test('generated cursor chains preserve checkpoint order and page idempotency', async () => {
+  const store = new InMemoryIngestionStore();
+  const provider: ATSProvider = 'lever';
+  const boardId = 'generated-cursor-board';
+  const run = await store.createRun({ provider, boardId, startedAt: timestamp });
+
+  for (let page = 0; page < 24; page += 1) {
+    const cursor = page === 0 ? undefined : `cursor-${page}`;
+    const nextCursor = page === 23 ? undefined : `cursor-${page + 1}`;
+    const pageJobs = [
+      job(provider, boardId, `job-${page}-a`),
+      job(provider, boardId, `job-${page}-b`),
+    ];
+    const input = {
+      ...(cursor === undefined ? {} : { cursor }),
+      jobs: pageJobs,
+      ...(nextCursor === undefined ? {} : { nextCursor }),
+      committedAt: timestamp,
+    };
+    const committed = await store.commitPage(run.id, input);
+    const replayed = await store.commitPage(run.id, input);
+
+    assert.equal(replayed.pagesFetched, committed.pagesFetched);
+    assert.equal(replayed.jobsFetched, committed.jobsFetched);
+    assert.equal(replayed.uniqueJobsFetched, committed.uniqueJobsFetched);
+    assert.equal(committed.pagesFetched, page + 1);
+
+    if (nextCursor !== undefined) {
+      await assert.rejects(
+        store.commitPage(run.id, {
+          cursor: `skipped-${page}`,
+          jobs: [],
+          committedAt: timestamp,
+        }),
+        /Unexpected sync cursor/u,
+      );
+    }
+  }
+
+  const completed = await store.finishRun(run.id, {
+    status: 'succeeded',
+    completedAt: timestamp,
+  });
+
+  assert.equal(completed.pagesFetched, 24);
+  assert.equal(completed.jobsFetched, 48);
+  assert.equal(completed.uniqueJobsFetched, 48);
+  assert.equal((await store.listJobs({ provider, boardId })).length, 48);
+});

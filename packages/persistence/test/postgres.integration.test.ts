@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 
 import type { ATSProvider, JobDraft } from '@relay/domain';
+import type { Prisma } from '../generated/prisma/client.ts';
 
 import {
   PostgresBoardRegistry,
@@ -587,6 +588,138 @@ await test(
       } finally {
         await prisma.$disconnect();
       }
+    }
+  },
+);
+
+await test(
+  'PostgreSQL rolls back job, outbox and checkpoint writes when a transaction fails',
+  { timeout: 60_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const provider: ATSProvider = 'lever';
+    const boardId = `relay-rollback-${randomUUID()}`;
+    const timestamp = new Date().toISOString();
+    const registry = new PostgresBoardRegistry(prisma);
+
+    try {
+      await registry.upsertCandidate({
+        provider,
+        boardId,
+        sourceUrl: `https://${boardId}.example/careers`,
+        source: 'manual',
+        discoveredAt: timestamp,
+      });
+
+      await registry.recordVerification(provider, boardId, {
+        provider,
+        boardId,
+        status: 'verified',
+        checkedAt: timestamp,
+      });
+
+      const store = new PostgresIngestionStore(prisma);
+      const run = await store.createRun({ provider, boardId, startedAt: timestamp });
+      const failingPrisma = new Proxy(prisma, {
+        get(target, property) {
+          if (property !== '$transaction') {
+            return Reflect.get(target, property, target);
+          }
+
+          return (callback: (transaction: Prisma.TransactionClient) => Promise<unknown>) =>
+            target.$transaction((transaction) =>
+              callback(
+                new Proxy(transaction, {
+                  get(transactionTarget, transactionProperty) {
+                    if (transactionProperty !== 'outboxEvent') {
+                      return Reflect.get(transactionTarget, transactionProperty, transactionTarget);
+                    }
+
+                    return new Proxy(transactionTarget.outboxEvent, {
+                      get(delegate, method) {
+                        if (method === 'create') {
+                          return async () => {
+                            throw new Error('injected outbox write failure');
+                          };
+                        }
+
+                        return Reflect.get(delegate, method, delegate);
+                      },
+                    });
+                  },
+                }),
+              ),
+            );
+        },
+      });
+      const failingStore = new PostgresIngestionStore(failingPrisma);
+      const externalId = 'transaction-rollback';
+      const url = `https://${boardId}.example/jobs/${externalId}`;
+
+      await assert.rejects(
+        failingStore.commitPage(run.id, {
+          jobs: [
+            {
+              source: { provider, boardId, externalId, canonicalUrl: url },
+              title: 'Rollback target',
+              employmentType: 'UNKNOWN',
+              locations: [],
+              applicationUrl: url,
+            },
+          ],
+          committedAt: timestamp,
+        }),
+        /injected outbox write failure/u,
+      );
+
+      const [persistedJob, persistedRun, outboxEvents] = await Promise.all([
+        prisma.job.findUnique({
+          where: { provider_boardId_externalId: { provider, boardId, externalId } },
+        }),
+        prisma.syncRun.findUnique({ where: { id: run.id } }),
+        prisma.outboxEvent.findMany({
+          where: { aggregateId: `${provider}:${boardId}:${externalId}` },
+        }),
+      ]);
+
+      assert.equal(persistedJob, null);
+      assert.equal(persistedRun?.pagesFetched, 0);
+      assert.equal(persistedRun?.jobsFetched, 0);
+      assert.equal(persistedRun?.nextCursor, null);
+      assert.equal(outboxEvents.length, 0);
+
+      // A transient failure must not poison the run: the same page can be replayed successfully.
+      const recovered = await store.commitPage(run.id, {
+        jobs: [
+          {
+            source: { provider, boardId, externalId, canonicalUrl: url },
+            title: 'Recovered write',
+            employmentType: 'UNKNOWN',
+            locations: [],
+            applicationUrl: url,
+          },
+        ],
+        committedAt: timestamp,
+      });
+
+      assert.equal(recovered.pagesFetched, 1);
+      assert.equal(recovered.jobsFetched, 1);
+      assert.equal(
+        (
+          await prisma.job.findUnique({
+            where: { provider_boardId_externalId: { provider, boardId, externalId } },
+          })
+        )?.title,
+        'Recovered write',
+      );
+    } finally {
+      await prisma.outboxEvent.deleteMany({
+        where: { aggregateId: { contains: boardId } },
+      });
+      await prisma.syncRun.deleteMany({ where: { provider, boardId } });
+      await prisma.job.deleteMany({ where: { provider, boardId } });
+      await prisma.board.deleteMany({ where: { provider, boardId } });
+      await prisma.$disconnect();
     }
   },
 );

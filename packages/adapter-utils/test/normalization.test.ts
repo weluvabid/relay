@@ -286,3 +286,31 @@ await test('upstream timeout and throttling statuses retain retry semantics', ()
   assert.equal(rateLimited.retryable, true);
   assert.equal(rateLimited.retryAfterMs, 1_500);
 });
+
+await test('country and date normalization satisfy generated canonicalization invariants', () => {
+  // Exhaust the complete two-character ASCII space; accepted values must be canonical ISO codes.
+  for (let first = 65; first <= 90; first += 1) {
+    for (let second = 65; second <= 90; second += 1) {
+      const code = String.fromCharCode(first, second);
+      const normalized = normalizeCountryCode(` ${code.toLowerCase()} `);
+
+      if (normalized !== undefined) {
+        assert.equal(normalized, code);
+        assert.equal(normalizeCountryCode(normalized), normalized);
+      }
+    }
+  }
+
+  // Generate calendar dates across leap and non-leap years and require UTC round-tripping.
+  const start = Date.UTC(1996, 0, 1);
+  const end = Date.UTC(2032, 0, 1);
+  const day = 24 * 60 * 60 * 1_000;
+
+  for (let timestamp = start; timestamp < end; timestamp += 17 * day) {
+    const input = new Date(timestamp).toISOString().slice(0, 10);
+    const normalized = dateToIso(input);
+
+    assert.equal(normalized, `${input}T00:00:00.000Z`);
+    assert.equal(dateToIso(normalized), normalized);
+  }
+});

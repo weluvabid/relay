@@ -103,6 +103,14 @@ export class InMemoryIngestionStore implements IngestionStore {
       return run;
     }
 
+    // A sync run is one ordered cursor chain. Match the PostgreSQL store's
+    // checkpoint validation so skipped or stale pages cannot advance state.
+    if ((input.cursor ?? null) !== (run.nextCursor ?? null)) {
+      throw new Error(
+        `Unexpected sync cursor for run ${runId}: expected ${run.nextCursor ?? 'initial'}`,
+      );
+    }
+
     const parsedJobs = input.jobs.map((job) => JobDraftSchema.parse(job));
 
     for (const job of parsedJobs) {
