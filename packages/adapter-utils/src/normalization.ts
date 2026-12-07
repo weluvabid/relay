@@ -1,7 +1,6 @@
-import { countries } from 'countries-list';
 import * as z from 'zod';
 
-import { CompensationSchema } from '@relay/domain';
+import { CompensationSchema, CountryCodeSchema } from '@relay/domain';
 import type {
   Compensation,
   CompensationInterval,
@@ -27,9 +26,13 @@ export function optionalString(value: string | null | undefined): string | undef
 export function normalizeCountryCode(value: string | null | undefined): string | undefined {
   const countryCode = optionalString(value)?.toUpperCase();
 
-  return countryCode !== undefined && Object.hasOwn(countries, countryCode)
-    ? countryCode
-    : undefined;
+  if (countryCode === undefined) {
+    return undefined;
+  }
+
+  const parsed = CountryCodeSchema.safeParse(countryCode);
+
+  return parsed.success ? parsed.data : undefined;
 }
 
 export function dateToIso(value: string | number | null | undefined): string | undefined {

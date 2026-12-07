@@ -8,7 +8,6 @@
     "@relay/async": "workspace:*",
     "@relay/domain": "workspace:*",
     "@relay/transport": "workspace:*",
-    "countries-list": "3.4.1",
     "zod": "4.6.7"
   },
   "exports": {
