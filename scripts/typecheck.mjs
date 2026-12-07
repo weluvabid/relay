@@ -18,6 +18,7 @@ const projects = [
   'packages/persistence/tsconfig.json',
   'packages/application/tsconfig.json',
   'apps/api/tsconfig.json',
+  'apps/cli/tsconfig.json',
   'apps/worker/tsconfig.json',
   'adapters/ashby/tsconfig.json',
   'adapters/greenhouse/tsconfig.json',

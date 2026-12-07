@@ -29,7 +29,15 @@
     "dev:api": "node --watch --env-file-if-exists=.env apps/api/src/main.ts",
     "start:api": "node --env-file-if-exists=.env apps/api/src/main.ts",
     "dev:worker": "node --watch --env-file-if-exists=.env apps/worker/src/main.ts",
-    "start:worker": "node --env-file-if-exists=.env apps/worker/src/main.ts"
+    "start:worker": "node --env-file-if-exists=.env apps/worker/src/main.ts",
+    "dev:cli": "node --watch --env-file-if-exists=.env apps/cli/src/main.ts",
+    "start:cli": "node --env-file-if-exists=.env apps/cli/src/main.ts",
+    "relay": "node --env-file-if-exists=.env apps/cli/src/main.ts",
+    "db:up": "docker-compose up -d postgres",
+    "db:down": "docker compose down",
+    "stack:up": "docker-compose up -d --build",
+    "stack:down": "docker-compose down",
+    "stack:logs": "docker-compose logs -f --tail=200"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

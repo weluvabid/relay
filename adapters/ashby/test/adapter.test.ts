@@ -87,6 +87,42 @@ await test('Ashby fetches the public job board API and normalizes published jobs
   });
 });
 
+await test('Ashby accepts null remote classification without inventing a workplace type', async () => {
+  const adapter = new AshbyAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                id: 'job-unknown-remote',
+                title: 'Engineer',
+                location: 'Remote or Pune',
+                isRemote: null,
+                jobUrl: 'https://jobs.ashbyhq.com/acme/job-unknown-remote',
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'ashby', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.equal(result.jobs.length, 1);
+  assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'UNSPECIFIED');
+
+  const verification = await adapter.verifyBoard({ boardId: 'acme' }, context);
+
+  assert.equal(verification.status, 'verified');
+  assert.equal(verification.jobCount, 1);
+});
+
 await test('Ashby verifies an empty public board as verified', async () => {
   const adapter = new AshbyAdapter({
     httpClient: new HttpClient({

@@ -1,0 +1,15 @@
+.git
+.github
+.githooks
+node_modules
+**/node_modules
+.pnpm-store
+.env
+.env.*
+!.env.example
+coverage
+dist
+build
+*.log
+.DS_Store
+packages/persistence/generated

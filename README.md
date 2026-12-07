@@ -2,38 +2,62 @@
 
 A unified ATS integration and job intelligence engine.
 
-Relay discovers public career boards, ingests job postings from ATS providers, normalizes
-them into a canonical model, and exposes the resulting data through APIs and a CLI.
+Relay discovers public career boards, ingests job postings from ATS providers, normalizes them into a canonical model, and exposes the resulting data through REST, GraphQL, webhooks and an operational CLI.
 
 ## Initial providers
 
-Ashby, Greenhouse, Lever, Workday, SmartRecruiters, Workable, Recruitee, Teamtailor,
-and Pinpoint.
+Ashby, Greenhouse, Lever, Workday, SmartRecruiters, Workable, Recruitee, Teamtailor and Pinpoint.
 
 ## Repository layout
 
 ```text
-apps/                 Runtime applications
+apps/api/             REST and GraphQL API
+apps/cli/             Operational command-line interface
+apps/worker/          Outbox and webhook delivery worker
 packages/domain/      Canonical domain model
+packages/application/ API-neutral application services
+packages/persistence/ PostgreSQL and Prisma persistence
 packages/             Shared application and infrastructure packages
 adapters/             Provider integrations
-docs/                 Architecture decisions and technical documentation
+observability/        Prometheus alert rules
 ```
 
 ## Development
 
-Requirements:
-
-- Node.js 26.14.0
-- pnpm 12.27.0
+Requirements: Node.js `26.14.0`, pnpm `12.27.0`.
 
 ```sh
 pnpm install
 pnpm check
+cp .env.example .env
+pnpm db:up
+pnpm db:migrate:deploy
+pnpm dev:api
+pnpm dev:worker
 ```
 
-Install the repository Git hooks:
+## Full local stack
 
 ```sh
-sh scripts/install-hooks.sh
+pnpm stack:up
+```
+
+This starts PostgreSQL, applies migrations, and starts the API and worker. API readiness: `http://localhost:3000/health/ready`. Worker metrics: `http://localhost:9464/metrics`.
+
+## CLI
+
+```sh
+pnpm relay --help
+pnpm relay boards discover https://jobs.ashbyhq.com/acme
+pnpm relay boards list --provider greenhouse --status verified
+pnpm relay sync verified --json
+```
+
+The CLI delegates to the shared application layer. Use `--json` for machine-readable output and stable process exit codes for automation. See [Local development and operations](docs/local-development.md) for the full command reference, database setup, Compose lifecycle and environment configuration.
+
+## Quality checks
+
+```sh
+pnpm check
+pnpm security:audit
 ```

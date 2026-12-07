@@ -47,7 +47,7 @@ const AshbyJobSchema = z.object({
   department: z.string().nullish(),
   team: z.string().nullish(),
   isListed: z.boolean().optional(),
-  isRemote: z.boolean().optional(),
+  isRemote: z.boolean().nullish(),
   workplaceType: z.string().nullish(),
   employmentType: z.string().nullish(),
   descriptionPlain: z.string().nullish(),
@@ -190,7 +190,7 @@ export class AshbyAdapter implements ATSAdapter {
     const workplaceType =
       job.workplaceType === undefined || job.workplaceType === null
         ? normalizeWorkplaceType(undefined, {
-            ...(job.isRemote !== undefined ? { remote: job.isRemote } : {}),
+            ...(typeof job.isRemote === 'boolean' ? { remote: job.isRemote } : {}),
           })
         : normalizeWorkplaceType(job.workplaceType);
     const primaryAddress = job.address?.postalAddress;
