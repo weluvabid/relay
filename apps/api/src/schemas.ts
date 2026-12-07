@@ -6,8 +6,11 @@ import {
   CountryCodeSchema,
   EmploymentTypeSchema,
   HttpUrlSchema,
+  ISODateTimeSchema,
   JobDraftSchema,
   NonBlankStringSchema,
+  normalizeSearchQuery,
+  SearchLimitSchema,
   WorkplaceTypeSchema,
 } from '@relay/domain';
 import { SyncRunSchema, SyncRunStatusSchema, SyncFailureSchema } from '@relay/ingestion';
@@ -62,19 +65,26 @@ const SearchStringSet = <T extends z.ZodType>(itemSchema: T) =>
   );
 
 export const JobSearchQuerySchema = z.strictObject({
-  query: z.string().refine((value) => {
-    const normalized = value.normalize('NFC').trim().replace(/\s+/gu, ' ');
+  query: z.string().transform((value, context) => {
+    try {
+      return normalizeSearchQuery(value);
+    } catch {
+      context.addIssue({
+        code: 'custom',
+        message: 'query must contain 1–256 UTF-8 bytes after normalization',
+      });
 
-    return normalized.length > 0 && Buffer.byteLength(normalized, 'utf8') <= 256;
-  }, 'query must contain 1–256 UTF-8 bytes after normalization'),
+      return z.NEVER;
+    }
+  }),
   provider: ATSProviderSchema.optional(),
   boardId: NonBlankStringSchema.optional(),
   employmentTypes: SearchStringSet(EmploymentTypeSchema),
   countryCodes: SearchStringSet(CountryCodeSchema),
   workplaceTypes: SearchStringSet(WorkplaceTypeSchema),
-  publishedAfter: z.iso.datetime({ offset: true }).optional(),
-  publishedBefore: z.iso.datetime({ offset: true }).optional(),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
+  publishedAfter: ISODateTimeSchema.optional(),
+  publishedBefore: ISODateTimeSchema.optional(),
+  limit: SearchLimitSchema,
   cursor: z.string().min(1).max(2_048).optional(),
 });
 

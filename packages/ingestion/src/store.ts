@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
-import { ATS_PROVIDERS, JobDraftSchema } from '@relay/domain';
+import {
+  ATS_PROVIDERS,
+  JobDraftSchema,
+  normalizeSearchLimit,
+  normalizeSearchQuery,
+} from '@relay/domain';
 import type { ATSProvider, EmploymentType, JobDraft, WorkplaceType } from '@relay/domain';
 
 import { SyncRunSchema } from './schemas.ts';
@@ -239,7 +244,7 @@ export class InMemoryIngestionStore implements IngestionStore {
   }
 
   async searchJobs(filter: JobSearchFilter): Promise<readonly JobDraft[]> {
-    const query = normalizeSearchText(filter.query);
+    const query = normalizeSearchQuery(filter.query).toLocaleLowerCase('en');
     const terms = query.split(/\s+/u).filter(Boolean);
     const limit = normalizeSearchLimit(filter.limit);
 
@@ -313,24 +318,4 @@ export class InMemoryIngestionStore implements IngestionStore {
 
     return run;
   }
-}
-
-function normalizeSearchText(value: string): string {
-  const normalized = value.normalize('NFC').trim().replace(/\s+/gu, ' ');
-
-  if (normalized.length === 0 || Buffer.byteLength(normalized, 'utf8') > 256) {
-    throw new RangeError('Search query must contain 1–256 UTF-8 bytes');
-  }
-
-  return normalized.toLocaleLowerCase('en');
-}
-
-function normalizeSearchLimit(value: number | undefined): number {
-  const limit = value ?? 20;
-
-  if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
-    throw new RangeError('Search limit must be an integer between 1 and 50');
-  }
-
-  return limit;
 }

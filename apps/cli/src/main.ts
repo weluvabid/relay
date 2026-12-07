@@ -6,7 +6,7 @@ import { createDefaultAdapters } from '@relay/adapter-catalog';
 import { createRelayLogger } from '@relay/observability';
 import { RelayApplication } from '@relay/application';
 import { BoardStatusSchema, DiscoveryCandidateSchema } from '@relay/discovery';
-import { EmploymentTypeSchema, WorkplaceTypeSchema } from '@relay/domain';
+import { EmploymentTypeSchema, normalizeSearchQuery, WorkplaceTypeSchema } from '@relay/domain';
 import type { DiscoveryCandidate } from '@relay/discovery';
 import { SyncRunStatusSchema } from '@relay/ingestion';
 import type { JobSearchPage } from '@relay/ingestion';
@@ -287,7 +287,7 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
     }
 
     if (command === 'jobs' && subcommand === 'search') {
-      const query = invocation.positionals.join(' ').normalize('NFC').trim().replace(/\s+/gu, ' ');
+      const query = normalizeSearchQuery(invocation.positionals.join(' '));
       const provider = parseOptionalProvider(invocation.provider);
       let page: JobSearchPage;
 

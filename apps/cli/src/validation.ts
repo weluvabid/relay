@@ -3,6 +3,7 @@ import {
   CountryCodeSchema,
   EmploymentTypeSchema,
   ISODateTimeSchema,
+  normalizeSearchQuery,
   WorkplaceTypeSchema,
 } from '@relay/domain';
 import { SyncRunStatusSchema } from '@relay/ingestion';
@@ -81,15 +82,9 @@ export function validateInvocation(invocation: CliInvocation): void {
       throw new CliError('jobs search requires a query', 'INVALID_ARGUMENTS', 2);
     }
 
-    const query = invocation.positionals
-      .join(' ')
-      .normalize('NFC')
-      .trim()
-      .split(' ')
-      .filter(Boolean)
-      .join(' ');
-
-    if (query.length === 0 || Buffer.byteLength(query, 'utf8') > 256) {
+    try {
+      normalizeSearchQuery(invocation.positionals.join(' '));
+    } catch {
       throw new CliError(
         'Search query must contain 1–256 UTF-8 bytes after normalization',
         'INVALID_ARGUMENTS',

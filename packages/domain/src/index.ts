@@ -24,3 +24,4 @@ export type {
   JobLocation,
   WorkplaceType,
 } from './job.ts';
+export { normalizeSearchLimit, normalizeSearchQuery, SearchLimitSchema } from './search.ts';

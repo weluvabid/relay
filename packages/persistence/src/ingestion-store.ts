@@ -1,7 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import stableStringify from 'fast-json-stable-stringify';
 
-import { CountryCodeSchema, ISODateTimeSchema, JobDraftSchema } from '@relay/domain';
+import {
+  CountryCodeSchema,
+  ISODateTimeSchema,
+  JobDraftSchema,
+  normalizeSearchLimit,
+  normalizeSearchQuery,
+} from '@relay/domain';
 import type { JobDraft } from '@relay/domain';
 import { SyncRunSchema } from '@relay/ingestion';
 import {
@@ -833,26 +839,6 @@ function toJobDraft(row: JobRow): JobDraft {
 
 function isUniqueConstraintError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
-}
-
-function normalizeSearchQuery(value: string): string {
-  const normalized = value.normalize('NFC').trim().replace(/\s+/gu, ' ');
-
-  if (normalized.length === 0 || Buffer.byteLength(normalized, 'utf8') > 256) {
-    throw new RangeError('Search query must contain 1–256 UTF-8 bytes');
-  }
-
-  return normalized;
-}
-
-function normalizeSearchLimit(value: number | undefined): number {
-  const limit = value ?? 20;
-
-  if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
-    throw new RangeError('Search limit must be an integer between 1 and 50');
-  }
-
-  return limit;
 }
 
 function parseSearchDate(value: string, field: string): Date {

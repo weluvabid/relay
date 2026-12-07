@@ -1,6 +1,6 @@
 import * as z from 'zod';
 
-import { CompensationSchema, CountryCodeSchema } from '@relay/domain';
+import { CompensationSchema, CountryCodeSchema, ISODateTimeSchema } from '@relay/domain';
 import type {
   Compensation,
   CompensationInterval,
@@ -9,7 +9,6 @@ import type {
   WorkplaceType,
 } from '@relay/domain';
 
-const ISODateTimeWithOffsetSchema = z.iso.datetime({ offset: true });
 const ISODateSchema = z.iso.date();
 
 export const OptionalStringSchema = z.string().nullish();
@@ -44,7 +43,7 @@ export function dateToIso(value: string | number | null | undefined): string | u
 
   if (typeof value === 'number') {
     timestamp = value;
-  } else if (ISODateTimeWithOffsetSchema.safeParse(value).success) {
+  } else if (ISODateTimeSchema.safeParse(value).success) {
     timestamp = Date.parse(value);
   } else if (ISODateSchema.safeParse(value).success) {
     // Date-only provider values represent a calendar date, not local machine time.
