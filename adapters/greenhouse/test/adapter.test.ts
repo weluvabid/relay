@@ -91,7 +91,7 @@ await test('Greenhouse follows the provider Link header and preserves pagination
                 ? {
                     link:
                       '</v1/boards/acme/jobs?page=1&per_page=100>; rel="prev", ' +
-                      '</v1/boards/acme/jobs?page=2&per_page=100>; rel="next"',
+                      '</v1/boards/acme/jobs?page=2&per_page=100>; rel=next; title="previous, next"',
                   }
                 : {}),
             },

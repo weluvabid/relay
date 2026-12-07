@@ -1,5 +1,13 @@
+import * as z from 'zod';
+
 import { AdapterError } from '@relay/adapter-sdk';
 import type { BoardConfig } from '@relay/adapter-sdk';
+
+const WorkdayShardVersionSchema = z
+  .string()
+  .regex(/^wd\d+$/u)
+  .transform((value) => Number(value.slice(2)))
+  .pipe(z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER));
 
 export interface WorkdayBoardDetails {
   readonly tenant: string;
@@ -67,16 +75,7 @@ export function parseWorkdayBoard(board: BoardConfig): WorkdayBoardDetails {
     ?.split(':')[0];
   const labels = url.hostname.split('.');
   const rawLabels = rawHostname?.split('.');
-  const workdayVersion = labels[1]?.startsWith('wd') ? labels[1].slice(2) : '';
-  let hasValidWorkdayVersion = false;
-
-  try {
-    const version = BigInt(workdayVersion);
-
-    hasValidWorkdayVersion = workdayVersion.length > 0 && version >= 0n;
-  } catch {
-    hasValidWorkdayVersion = false;
-  }
+  const hasValidWorkdayVersion = WorkdayShardVersionSchema.safeParse(labels[1]).success;
 
   const isWorkdayHost =
     url.protocol === 'https:' &&

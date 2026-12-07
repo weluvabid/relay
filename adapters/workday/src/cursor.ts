@@ -21,6 +21,14 @@ export interface WorkdayCursor {
   readonly pendingQueries: readonly WorkdayQuery[];
 }
 
+const WorkdayDecimalIntegerSchema = z
+  .string()
+  .regex(/^\d+$/u)
+  .transform(Number)
+  .pipe(z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER));
+
+const WorkdayBase64UrlSchema = z.base64url();
+
 const WorkdayQuerySchema = z.strictObject({
   appliedFacets: z.record(z.string().min(1), z.array(z.string().min(1))),
   offset: z.number().int().nonnegative(),
@@ -45,19 +53,11 @@ export function parseCursor(cursor: string | undefined): WorkdayCursor {
     };
   }
 
-  let legacyOffset: bigint | undefined;
+  const legacyOffset = WorkdayDecimalIntegerSchema.safeParse(cursor);
 
-  try {
-    legacyOffset = BigInt(cursor);
-  } catch {
-    legacyOffset = undefined;
-  }
-
-  if (legacyOffset !== undefined && legacyOffset >= 0n) {
+  if (legacyOffset.success) {
     return {
-      pendingQueries: [
-        { appliedFacets: {}, offset: validateOffset(Number(legacyOffset)), depth: 0 },
-      ],
+      pendingQueries: [{ appliedFacets: {}, offset: validateOffset(legacyOffset.data), depth: 0 }],
     };
   }
 
@@ -69,22 +69,16 @@ export function parseCursor(cursor: string | undefined): WorkdayCursor {
     legacyParts[1] !== undefined &&
     legacyParts[2] !== undefined
   ) {
-    let offsetValue: bigint;
-    let totalValue: bigint | undefined;
+    const offsetResult = WorkdayDecimalIntegerSchema.safeParse(legacyParts[1]);
+    const totalResult =
+      legacyParts[2] === '' ? undefined : WorkdayDecimalIntegerSchema.safeParse(legacyParts[2]);
 
-    try {
-      offsetValue = BigInt(legacyParts[1]);
-      totalValue = legacyParts[2] === '' ? undefined : BigInt(legacyParts[2]);
-    } catch {
+    if (!offsetResult.success || (totalResult !== undefined && !totalResult.success)) {
       throw invalidWorkdayCursor();
     }
 
-    const offset = validateOffset(Number(offsetValue));
-    const total = totalValue === undefined ? undefined : Number(totalValue);
-
-    if (total !== undefined && (!Number.isSafeInteger(total) || total < 0)) {
-      throw invalidWorkdayCursor();
-    }
+    const offset = validateOffset(offsetResult.data);
+    const total = totalResult?.data;
 
     return {
       pendingQueries: [
@@ -104,15 +98,16 @@ export function parseCursor(cursor: string | undefined): WorkdayCursor {
 
   try {
     const encoded = cursor.slice(3);
+    const encodedResult = WorkdayBase64UrlSchema.safeParse(encoded);
 
-    if (encoded.length === 0) {
+    if (!encodedResult.success) {
       throw invalidWorkdayCursor();
     }
 
-    const decodedBytes = Buffer.from(encoded, 'base64url');
+    const decodedBytes = Buffer.from(encodedResult.data, 'base64url');
     const decoded = decodedBytes.toString('utf8');
 
-    if (decodedBytes.toString('base64url') !== encoded) {
+    if (decodedBytes.toString('base64url') !== encodedResult.data) {
       throw invalidWorkdayCursor();
     }
 

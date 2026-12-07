@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+
 import * as z from 'zod';
 
 import { AdapterError, BoardConfigSchema, BoardInputSchema } from '@relay/adapter-sdk';
@@ -23,6 +25,17 @@ import {
   verifyUsingCount,
 } from '@relay/adapter-utils';
 import type { AdapterDependencies } from '@relay/adapter-utils';
+
+const require = createRequire(import.meta.url);
+const LinkHeader = require('http-link-header') as {
+  parse(value: string): { refs: readonly { uri: string; rel?: string }[] };
+};
+
+const GreenhousePageParameterSchema = z
+  .string()
+  .regex(/^\d+$/u)
+  .transform(Number)
+  .pipe(z.number().int().positive().max(Number.MAX_SAFE_INTEGER));
 
 const GreenhouseJobSchema = z.object({
   id: z.union([z.string(), z.number()]),
@@ -262,19 +275,19 @@ export class GreenhouseAdapter implements ATSAdapter {
       return undefined;
     }
 
-    for (const match of header.matchAll(/<([^>]+)>([^<]*)/gu)) {
-      const parameters = match[2] ?? '';
-      const relation = /\brel\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\s,]+))/iu.exec(parameters);
-      const relations = (relation?.[1] ?? relation?.[2] ?? relation?.[3] ?? '')
-        .toLowerCase()
-        .split(/\s+/u);
+    let links: ReturnType<typeof LinkHeader.parse>;
 
-      if (match[1] !== undefined && relations.includes('next')) {
-        return this.validateCursor(board, match[1]);
-      }
+    try {
+      links = LinkHeader.parse(header);
+    } catch {
+      return undefined;
     }
 
-    return undefined;
+    const nextLink = links.refs.find((link) =>
+      link.rel?.toLowerCase().split(/\s+/u).includes('next'),
+    );
+
+    return nextLink === undefined ? undefined : this.validateCursor(board, nextLink.uri);
   }
 
   private normalizeJob(board: BoardConfig, job: GreenhouseJob): JobDraft {
@@ -328,11 +341,9 @@ function parsePositivePageParameter(value: string | null, fallback: number, name
     return fallback;
   }
 
-  let parsedBigInt: bigint;
+  const result = GreenhousePageParameterSchema.safeParse(value);
 
-  try {
-    parsedBigInt = BigInt(value);
-  } catch {
+  if (!result.success) {
     throw new AdapterError(
       'greenhouse',
       'fetch-jobs',
@@ -341,18 +352,7 @@ function parsePositivePageParameter(value: string | null, fallback: number, name
     );
   }
 
-  const parsed = Number(parsedBigInt);
-
-  if (!Number.isSafeInteger(parsed) || parsed < 1) {
-    throw new AdapterError(
-      'greenhouse',
-      'fetch-jobs',
-      'INVALID_RESPONSE',
-      `Greenhouse pagination parameter ${name} is invalid`,
-    );
-  }
-
-  return parsed;
+  return result.data;
 }
 
 export function createGreenhouseAdapter(options: GreenhouseAdapterOptions = {}): GreenhouseAdapter {

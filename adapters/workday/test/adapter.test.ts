@@ -865,6 +865,39 @@ await test('Workday refuses to page beyond 2,000 when the provider omits a relia
   assert.equal(requested, false);
 });
 
+await test('Workday rejects non-decimal legacy cursor encodings before making a request', async () => {
+  let requested = false;
+  const adapter = new WorkdayAdapter({
+    httpClient: new HttpClient({
+      fetch: async () => {
+        requested = true;
+
+        return new Response(JSON.stringify({ total: 0, jobPostings: [] }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    }),
+  });
+
+  for (const cursor of ['0x14', '+20', 'v1:0x14:60', 'v2:@@@']) {
+    await assert.rejects(
+      adapter.fetchJobs(
+        {
+          provider: 'workday',
+          boardId: 'AcmeCareers',
+          careerSiteUrl: 'https://acme.wd1.myworkdayjobs.com/AcmeCareers',
+        },
+        cursor,
+        context,
+      ),
+      (error: unknown) =>
+        error instanceof AdapterError && error.message.includes('cursor is invalid'),
+    );
+  }
+
+  assert.equal(requested, false);
+});
+
 await test('Workday rejects non-HTTPS and malformed shard career URLs', async () => {
   const adapter = new WorkdayAdapter({
     httpClient: new HttpClient({ fetch: async () => new Response('{}') }),
@@ -873,6 +906,7 @@ await test('Workday rejects non-HTTPS and malformed shard career URLs', async ()
   for (const careerSiteUrl of [
     'http://acme.wd1.myworkdayjobs.com/AcmeCareers',
     'https://acme.foo.myworkdayjobs.com/AcmeCareers',
+    'https://acme.wd0x1.myworkdayjobs.com/AcmeCareers',
   ]) {
     await assert.rejects(
       adapter.fetchJobs(
