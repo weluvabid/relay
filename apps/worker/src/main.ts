@@ -1,10 +1,10 @@
 import type { Server } from 'node:http';
 import { hostname } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import pino from 'pino';
 import * as z from 'zod';
 
 import { WebhookDispatcher } from '@relay/delivery';
+import { createRelayLogger } from '@relay/observability';
 import { PostgresWebhookStore, createPrismaClient } from '@relay/persistence';
 
 import { connectWithRetry, createBoundedShutdownController } from './lifecycle.ts';
@@ -27,28 +27,8 @@ const EnvironmentSchema = z.object({
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 
-const configuredLogLevel = z
-  .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
-  .safeParse(process.env.LOG_LEVEL ?? 'info');
-
-const logger = pino({
-  level: configuredLogLevel.success ? configuredLogLevel.data : 'info',
-  base: { service: 'relay-worker' },
-  redact: {
-    paths: [
-      'secret',
-      'password',
-      'token',
-      'authorization',
-      'DATABASE_URL',
-      'DIRECT_URL',
-      '*.secret',
-      '*.password',
-      '*.token',
-      '*.authorization',
-    ],
-    censor: '[REDACTED]',
-  },
+const logger = createRelayLogger('worker', {
+  level: process.env.LOG_LEVEL ?? 'info',
 });
 
 async function main(): Promise<void> {

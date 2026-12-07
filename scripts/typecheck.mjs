@@ -8,6 +8,9 @@ const maxConcurrency = 4;
 
 const projects = [
   'packages/domain/tsconfig.json',
+  'packages/async/tsconfig.json',
+  'packages/observability/tsconfig.json',
+  'packages/adapter-catalog/tsconfig.json',
   'packages/adapter-sdk/tsconfig.json',
   'packages/adapter-readiness/tsconfig.json',
   'packages/transport/tsconfig.json',

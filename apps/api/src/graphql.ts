@@ -8,6 +8,7 @@ import type { SyncRunStatus } from '@relay/ingestion';
 import { WebhookSubscriptionInputSchema, WebhookSubscriptionUpdateSchema } from '@relay/events';
 import type { RelayEventType } from '@relay/events';
 import type { RelayApplication } from '@relay/application';
+import { createRequestSignal, isNullish, pageResponse } from './shared/index.ts';
 
 type GraphQLServerContext = {
   readonly req: FastifyRequest;
@@ -741,10 +742,6 @@ function requireWebhooks(context: GraphQLContext) {
   return context.application.webhooks;
 }
 
-function isNullish(value: unknown): value is null | undefined {
-  return value === null || value === undefined;
-}
-
 function assertBatchSize(size: number, field: string): void {
   if (size < 1 || size > 250) {
     throw new GraphQLError(`${field} must contain between 1 and 250 items`, {
@@ -831,48 +828,4 @@ function normalizeOffset(value?: number | null): number {
   }
 
   return value;
-}
-
-function pageResponse<T>(
-  rows: readonly T[],
-  limit: number,
-  offset: number,
-): {
-  readonly data: readonly T[];
-  readonly page: {
-    readonly limit: number;
-    readonly offset: number;
-    readonly hasMore: boolean;
-  };
-} {
-  return {
-    data: rows.slice(0, limit),
-    page: {
-      limit,
-      offset,
-      hasMore: rows.length > limit,
-    },
-  };
-}
-
-function createRequestSignal(request: FastifyRequest, reply: FastifyReply): AbortSignal {
-  const controller = new AbortController();
-
-  const abort = () => controller.abort();
-  const onClose = () => {
-    if (!reply.raw.writableEnded) {
-      abort();
-    }
-  };
-  const cleanup = () => {
-    request.raw.off('aborted', abort);
-    reply.raw.off('close', onClose);
-    reply.raw.off('finish', cleanup);
-  };
-
-  request.raw.once('aborted', abort);
-  reply.raw.once('close', onClose);
-  reply.raw.once('finish', cleanup);
-
-  return controller.signal;
 }

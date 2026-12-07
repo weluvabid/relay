@@ -2,7 +2,7 @@ import * as z from 'zod';
 
 import { AdapterError, AdapterPageSchema } from '@relay/adapter-sdk';
 import type { ATSAdapter, AdapterExecutionContext } from '@relay/adapter-sdk';
-import { mapWithConcurrency } from '@relay/adapter-utils';
+import { mapWithConcurrency } from '@relay/async';
 import type { BoardRegistry } from '@relay/discovery';
 import type { ATSProvider } from '@relay/domain';
 

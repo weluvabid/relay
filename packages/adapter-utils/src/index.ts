@@ -614,43 +614,7 @@ export function getHttpClient(dependencies: AdapterDependencies = {}): HttpClien
   return dependencies.httpClient ?? new HttpClient();
 }
 
-export async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  mapper: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
-    throw new RangeError('Concurrency must be a positive safe integer');
-  }
-
-  const results: R[] = new Array(items.length);
-  let nextIndex = 0;
-
-  const worker = async (): Promise<void> => {
-    while (true) {
-      const index = nextIndex;
-
-      if (index >= items.length) {
-        return;
-      }
-
-      nextIndex += 1;
-      const item = items[index];
-
-      if (item === undefined) {
-        throw new Error('Concurrent mapper encountered an empty input slot');
-      }
-
-      results[index] = await mapper(item, index);
-    }
-  };
-
-  const workerCount = Math.min(concurrency, items.length);
-
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
-
-  return results;
-}
+export { mapWithConcurrency } from '@relay/async';
 
 export function createVerification(
   provider: ATSProvider,

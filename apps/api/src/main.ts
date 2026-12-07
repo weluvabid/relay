@@ -1,16 +1,11 @@
-import pino from 'pino';
 import * as z from 'zod';
 
-import { createAshbyAdapter } from '@relay/adapter-ashby';
-import { createGreenhouseAdapter } from '@relay/adapter-greenhouse';
-import { createLeverAdapter } from '@relay/adapter-lever';
-import { createPinpointAdapter } from '@relay/adapter-pinpoint';
-import { createRecruiteeAdapter } from '@relay/adapter-recruitee';
-import { createSmartRecruitersAdapter } from '@relay/adapter-smartrecruiters';
-import { createTeamtailorAdapter } from '@relay/adapter-teamtailor';
-import { createWorkableAdapter } from '@relay/adapter-workable';
-import { parseAdapterEnvironment } from '@relay/adapter-utils';
-import { createWorkdayAdapter } from '@relay/adapter-workday';
+import { createDefaultAdapters } from '@relay/adapter-catalog';
+import {
+  createRelayLogger,
+  RELAY_FASTIFY_REDACTION_PATHS,
+  RELAY_REDACTION_CENSOR,
+} from '@relay/observability';
 import { RelayApplication } from '@relay/application';
 import {
   PostgresBoardRegistry,
@@ -30,28 +25,8 @@ const EnvironmentSchema = z.object({
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 
-const configuredLogLevel = z
-  .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
-  .safeParse(process.env.LOG_LEVEL ?? 'info');
-
-const logger = pino({
-  level: configuredLogLevel.success ? configuredLogLevel.data : 'info',
-  base: { service: 'relay-api' },
-  redact: {
-    paths: [
-      'secret',
-      'password',
-      'token',
-      'authorization',
-      'DATABASE_URL',
-      'DIRECT_URL',
-      '*.secret',
-      '*.password',
-      '*.token',
-      '*.authorization',
-    ],
-    censor: '[REDACTED]',
-  },
+const logger = createRelayLogger('api', {
+  level: process.env.LOG_LEVEL ?? 'info',
 });
 
 async function main(): Promise<void> {
@@ -63,7 +38,7 @@ async function main(): Promise<void> {
     );
   }
 
-  const adapterEnvironment = parseAdapterEnvironment(process.env);
+  const adapters = createDefaultAdapters();
   const prisma = createPrismaClient();
   let server: ReturnType<typeof createApiServer> | undefined;
 
@@ -77,26 +52,7 @@ async function main(): Promise<void> {
       environment.WEBHOOK_SECRET_ENCRYPTION_KEY,
     );
     const application = new RelayApplication({
-      adapters: [
-        createAshbyAdapter(),
-        createGreenhouseAdapter(),
-        createLeverAdapter(),
-        createWorkdayAdapter(),
-        createSmartRecruitersAdapter(),
-        createWorkableAdapter(),
-        createRecruiteeAdapter({
-          ...(adapterEnvironment.RECRUITEE_CAREERS_SITE_TOKEN === undefined
-            ? {}
-            : { careersSiteToken: adapterEnvironment.RECRUITEE_CAREERS_SITE_TOKEN }),
-        }),
-        createTeamtailorAdapter({
-          ...(adapterEnvironment.TEAMTAILOR_API_TOKEN === undefined
-            ? {}
-            : { apiToken: adapterEnvironment.TEAMTAILOR_API_TOKEN }),
-          region: adapterEnvironment.TEAMTAILOR_REGION,
-        }),
-        createPinpointAdapter(),
-      ],
+      adapters,
       boardRegistry,
       ingestionStore,
       webhookStore,
@@ -108,26 +64,7 @@ async function main(): Promise<void> {
         : { authToken: environment.API_AUTH_TOKEN }),
       logger: {
         level: environment.LOG_LEVEL,
-        redact: {
-          paths: [
-            'req.headers.authorization',
-            'req.headers.cookie',
-            'req.headers.x-api-key',
-            'res.headers.set-cookie',
-            'secret',
-            'password',
-            'token',
-            'authorization',
-            'DATABASE_URL',
-            'DIRECT_URL',
-            '*.secret',
-            '*.password',
-            '*.token',
-            '*.DATABASE_URL',
-            '*.DIRECT_URL',
-          ],
-          censor: '[REDACTED]',
-        },
+        redact: { paths: [...RELAY_FASTIFY_REDACTION_PATHS], censor: RELAY_REDACTION_CENSOR },
       },
       readinessCheck: async () => {
         await prisma.$queryRaw`SELECT 1`;

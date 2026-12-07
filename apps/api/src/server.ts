@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import type { FastifyServerOptions } from 'fastify';
 import { serializerCompiler, validatorCompiler } from '@fastify/type-provider-zod';
 import type { RelayApplication } from '@relay/application';
+import { RELAY_FASTIFY_REDACTION_PATHS, RELAY_REDACTION_CENSOR } from '@relay/observability';
 
 import { isPublicApiPath, isValidBearerToken } from './auth.ts';
 import { toApiError } from './errors.ts';
@@ -16,25 +17,6 @@ export interface ApiServerOptions extends FastifyServerOptions {
   readonly authToken?: string;
 }
 
-const LOGGER_REDACTIONS = [
-  'req.headers.authorization',
-  'req.headers.cookie',
-  'req.headers.x-api-key',
-  'res.headers.set-cookie',
-  'secret',
-  'password',
-  'token',
-  'authorization',
-  'DATABASE_URL',
-  'DIRECT_URL',
-  '*.secret',
-  '*.password',
-  '*.token',
-  '*.authorization',
-  '*.DATABASE_URL',
-  '*.DIRECT_URL',
-];
-
 export function createApiServer(application: RelayApplication, options: ApiServerOptions = {}) {
   const { readinessCheck, authToken, ...fastifyOptions } = options;
   const server = Fastify({
@@ -43,7 +25,7 @@ export function createApiServer(application: RelayApplication, options: ApiServe
       fastifyOptions.logger ??
       ({
         level: 'info',
-        redact: { paths: LOGGER_REDACTIONS, censor: '[REDACTED]' },
+        redact: { paths: [...RELAY_FASTIFY_REDACTION_PATHS], censor: RELAY_REDACTION_CENSOR },
       } as NonNullable<FastifyServerOptions['logger']>),
   });
 

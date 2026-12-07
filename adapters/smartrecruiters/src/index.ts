@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { mapWithConcurrency } from '@relay/async';
 
 import { AdapterError, BoardConfigSchema, BoardInputSchema } from '@relay/adapter-sdk';
 import type {
@@ -18,7 +19,6 @@ import {
   createLocation,
   dateToIso,
   getHttpClient,
-  mapWithConcurrency,
   normalizeEmploymentType,
   normalizeWorkplaceType,
   optionalString,

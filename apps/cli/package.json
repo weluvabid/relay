@@ -8,22 +8,14 @@
     "start": "node --env-file-if-exists=.env src/main.ts"
   },
   "dependencies": {
-    "@relay/adapter-ashby": "workspace:*",
-    "@relay/adapter-greenhouse": "workspace:*",
-    "@relay/adapter-lever": "workspace:*",
-    "@relay/adapter-pinpoint": "workspace:*",
-    "@relay/adapter-recruitee": "workspace:*",
-    "@relay/adapter-smartrecruiters": "workspace:*",
-    "@relay/adapter-teamtailor": "workspace:*",
-    "@relay/adapter-utils": "workspace:*",
-    "@relay/adapter-workable": "workspace:*",
-    "@relay/adapter-workday": "workspace:*",
     "@relay/application": "workspace:*",
     "@relay/discovery": "workspace:*",
     "@relay/domain": "workspace:*",
     "@relay/ingestion": "workspace:*",
     "@relay/persistence": "workspace:*",
     "pino": "10.4.0",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "@relay/adapter-catalog": "workspace:*",
+    "@relay/observability": "workspace:*"
   }
 }

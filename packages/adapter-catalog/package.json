@@ -1,0 +1,22 @@
+{
+  "name": "@relay/adapter-catalog",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@relay/adapter-ashby": "workspace:*",
+    "@relay/adapter-greenhouse": "workspace:*",
+    "@relay/adapter-lever": "workspace:*",
+    "@relay/adapter-pinpoint": "workspace:*",
+    "@relay/adapter-recruitee": "workspace:*",
+    "@relay/adapter-smartrecruiters": "workspace:*",
+    "@relay/adapter-teamtailor": "workspace:*",
+    "@relay/adapter-workable": "workspace:*",
+    "@relay/adapter-workday": "workspace:*",
+    "@relay/adapter-utils": "workspace:*",
+    "@relay/adapter-sdk": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

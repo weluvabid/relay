@@ -1,5 +1,6 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import type { RelayApplication } from '@relay/application';
+import { createRequestSignal, pageResponse } from './shared/index.ts';
 import type { ZodTypeProvider } from '@fastify/type-provider-zod';
 
 import { ApiHttpError } from './errors.ts';
@@ -277,50 +278,6 @@ export function registerApiRoutes(
       return pageResponse(jobs, limit, offset);
     },
   );
-}
-
-function pageResponse<T>(
-  rows: readonly T[],
-  limit: number,
-  offset: number,
-): {
-  data: T[];
-  page: {
-    limit: number;
-    offset: number;
-    hasMore: boolean;
-  };
-} {
-  return {
-    data: rows.slice(0, limit),
-    page: {
-      limit,
-      offset,
-      hasMore: rows.length > limit,
-    },
-  };
-}
-
-function createRequestSignal(request: FastifyRequest, reply: FastifyReply): AbortSignal {
-  const controller = new AbortController();
-
-  const abort = () => controller.abort();
-  const onClose = () => {
-    if (!reply.raw.writableEnded) {
-      abort();
-    }
-  };
-  const cleanup = () => {
-    request.raw.off('aborted', abort);
-    reply.raw.off('close', onClose);
-    reply.raw.off('finish', cleanup);
-  };
-
-  request.raw.once('aborted', abort);
-  reply.raw.once('close', onClose);
-  reply.raw.once('finish', cleanup);
-
-  return controller.signal;
 }
 
 function normalizeDiscoveryMetadata(

@@ -1,19 +1,11 @@
+import pino from 'pino';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
-import pino from 'pino';
 import * as z from 'zod';
 
-import { createAshbyAdapter } from '@relay/adapter-ashby';
-import { createGreenhouseAdapter } from '@relay/adapter-greenhouse';
-import { createLeverAdapter } from '@relay/adapter-lever';
-import { createPinpointAdapter } from '@relay/adapter-pinpoint';
-import { createRecruiteeAdapter } from '@relay/adapter-recruitee';
-import { createSmartRecruitersAdapter } from '@relay/adapter-smartrecruiters';
-import { createTeamtailorAdapter } from '@relay/adapter-teamtailor';
-import { createWorkableAdapter } from '@relay/adapter-workable';
-import { parseAdapterEnvironment } from '@relay/adapter-utils';
-import { createWorkdayAdapter } from '@relay/adapter-workday';
+import { createDefaultAdapters } from '@relay/adapter-catalog';
+import { createRelayLogger } from '@relay/observability';
 import { RelayApplication } from '@relay/application';
 import { BoardStatusSchema, DiscoveryCandidateSchema } from '@relay/discovery';
 import type { DiscoveryCandidate } from '@relay/discovery';
@@ -29,18 +21,10 @@ import {
 import { parseIntegerOption, parseInvocation } from './arguments.ts';
 import type { CliInvocation } from './arguments.ts';
 
-const configuredLogLevel = z
-  .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
-  .safeParse(process.env.LOG_LEVEL ?? 'info');
-
-const logger = pino(
+const logger = createRelayLogger(
+  'cli',
   {
-    level: configuredLogLevel.success ? configuredLogLevel.data : 'info',
-    base: { service: 'relay-cli' },
-    redact: {
-      paths: ['secret', 'password', 'token', 'authorization', 'DATABASE_URL', 'DIRECT_URL'],
-      censor: '[REDACTED]',
-    },
+    level: process.env.LOG_LEVEL ?? 'info',
   },
   pino.destination(2),
 );
@@ -351,29 +335,8 @@ function createApplication(
   prisma: ReturnType<typeof createPrismaClient>,
   webhookSecretEncryptionKey: string,
 ): RelayApplication {
-  const adapterEnvironment = parseAdapterEnvironment(process.env);
-
   return new RelayApplication({
-    adapters: [
-      createAshbyAdapter(),
-      createGreenhouseAdapter(),
-      createLeverAdapter(),
-      createWorkdayAdapter(),
-      createSmartRecruitersAdapter(),
-      createWorkableAdapter(),
-      createRecruiteeAdapter({
-        ...(adapterEnvironment.RECRUITEE_CAREERS_SITE_TOKEN === undefined
-          ? {}
-          : { careersSiteToken: adapterEnvironment.RECRUITEE_CAREERS_SITE_TOKEN }),
-      }),
-      createTeamtailorAdapter({
-        ...(adapterEnvironment.TEAMTAILOR_API_TOKEN === undefined
-          ? {}
-          : { apiToken: adapterEnvironment.TEAMTAILOR_API_TOKEN }),
-        region: adapterEnvironment.TEAMTAILOR_REGION,
-      }),
-      createPinpointAdapter(),
-    ],
+    adapters: createDefaultAdapters(),
     boardRegistry: new PostgresBoardRegistry(prisma),
     ingestionStore: new PostgresIngestionStore(prisma),
     webhookStore: new PostgresWebhookStore(prisma, webhookSecretEncryptionKey),

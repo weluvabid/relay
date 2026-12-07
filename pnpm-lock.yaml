@@ -311,6 +311,9 @@ importers:
       '@relay/adapter-utils':
         specifier: workspace:*
         version: link:../../packages/adapter-utils
+      '@relay/async':
+        specifier: workspace:*
+        version: link:../../packages/async
       '@relay/domain':
         specifier: workspace:*
         version: link:../../packages/domain
@@ -365,6 +368,9 @@ importers:
       '@relay/adapter-utils':
         specifier: workspace:*
         version: link:../../packages/adapter-utils
+      '@relay/async':
+        specifier: workspace:*
+        version: link:../../packages/async
       '@relay/domain':
         specifier: workspace:*
         version: link:../../packages/domain
@@ -386,39 +392,12 @@ importers:
       '@prometheus-io/client':
         specifier: 0.16.1
         version: 0.16.1
-      '@relay/adapter-ashby':
+      '@relay/adapter-catalog':
         specifier: workspace:*
-        version: link:../../adapters/ashby
-      '@relay/adapter-greenhouse':
-        specifier: workspace:*
-        version: link:../../adapters/greenhouse
-      '@relay/adapter-lever':
-        specifier: workspace:*
-        version: link:../../adapters/lever
-      '@relay/adapter-pinpoint':
-        specifier: workspace:*
-        version: link:../../adapters/pinpoint
-      '@relay/adapter-recruitee':
-        specifier: workspace:*
-        version: link:../../adapters/recruitee
+        version: link:../../packages/adapter-catalog
       '@relay/adapter-sdk':
         specifier: workspace:*
         version: link:../../packages/adapter-sdk
-      '@relay/adapter-utils':
-        specifier: workspace:*
-        version: link:../../packages/adapter-utils
-      '@relay/adapter-smartrecruiters':
-        specifier: workspace:*
-        version: link:../../adapters/smartrecruiters
-      '@relay/adapter-teamtailor':
-        specifier: workspace:*
-        version: link:../../adapters/teamtailor
-      '@relay/adapter-workable':
-        specifier: workspace:*
-        version: link:../../adapters/workable
-      '@relay/adapter-workday':
-        specifier: workspace:*
-        version: link:../../adapters/workday
       '@relay/application':
         specifier: workspace:*
         version: link:../../packages/application
@@ -434,6 +413,9 @@ importers:
       '@relay/ingestion':
         specifier: workspace:*
         version: link:../../packages/ingestion
+      '@relay/observability':
+        specifier: workspace:*
+        version: link:../../packages/observability
       '@relay/persistence':
         specifier: workspace:*
         version: link:../../packages/persistence
@@ -446,45 +428,15 @@ importers:
       graphql-yoga:
         specifier: 6.1.1
         version: 6.1.1(graphql@17.1.0)(pino@10.4.0)
-      pino:
-        specifier: 10.4.0
-        version: 10.4.0
       zod:
         specifier: 4.6.7
         version: 4.6.7
 
   apps/cli:
     dependencies:
-      '@relay/adapter-ashby':
+      '@relay/adapter-catalog':
         specifier: workspace:*
-        version: link:../../adapters/ashby
-      '@relay/adapter-greenhouse':
-        specifier: workspace:*
-        version: link:../../adapters/greenhouse
-      '@relay/adapter-lever':
-        specifier: workspace:*
-        version: link:../../adapters/lever
-      '@relay/adapter-pinpoint':
-        specifier: workspace:*
-        version: link:../../adapters/pinpoint
-      '@relay/adapter-recruitee':
-        specifier: workspace:*
-        version: link:../../adapters/recruitee
-      '@relay/adapter-smartrecruiters':
-        specifier: workspace:*
-        version: link:../../adapters/smartrecruiters
-      '@relay/adapter-teamtailor':
-        specifier: workspace:*
-        version: link:../../adapters/teamtailor
-      '@relay/adapter-utils':
-        specifier: workspace:*
-        version: link:../../packages/adapter-utils
-      '@relay/adapter-workable':
-        specifier: workspace:*
-        version: link:../../adapters/workable
-      '@relay/adapter-workday':
-        specifier: workspace:*
-        version: link:../../adapters/workday
+        version: link:../../packages/adapter-catalog
       '@relay/application':
         specifier: workspace:*
         version: link:../../packages/application
@@ -497,6 +449,9 @@ importers:
       '@relay/ingestion':
         specifier: workspace:*
         version: link:../../packages/ingestion
+      '@relay/observability':
+        specifier: workspace:*
+        version: link:../../packages/observability
       '@relay/persistence':
         specifier: workspace:*
         version: link:../../packages/persistence
@@ -515,6 +470,9 @@ importers:
       '@relay/delivery':
         specifier: workspace:*
         version: link:../../packages/delivery
+      '@relay/observability':
+        specifier: workspace:*
+        version: link:../../packages/observability
       '@relay/persistence':
         specifier: workspace:*
         version: link:../../packages/persistence
@@ -524,6 +482,42 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  packages/adapter-catalog:
+    dependencies:
+      '@relay/adapter-ashby':
+        specifier: workspace:*
+        version: link:../../adapters/ashby
+      '@relay/adapter-greenhouse':
+        specifier: workspace:*
+        version: link:../../adapters/greenhouse
+      '@relay/adapter-lever':
+        specifier: workspace:*
+        version: link:../../adapters/lever
+      '@relay/adapter-pinpoint':
+        specifier: workspace:*
+        version: link:../../adapters/pinpoint
+      '@relay/adapter-recruitee':
+        specifier: workspace:*
+        version: link:../../adapters/recruitee
+      '@relay/adapter-sdk':
+        specifier: workspace:*
+        version: link:../adapter-sdk
+      '@relay/adapter-smartrecruiters':
+        specifier: workspace:*
+        version: link:../../adapters/smartrecruiters
+      '@relay/adapter-teamtailor':
+        specifier: workspace:*
+        version: link:../../adapters/teamtailor
+      '@relay/adapter-utils':
+        specifier: workspace:*
+        version: link:../adapter-utils
+      '@relay/adapter-workable':
+        specifier: workspace:*
+        version: link:../../adapters/workable
+      '@relay/adapter-workday':
+        specifier: workspace:*
+        version: link:../../adapters/workday
 
   packages/adapter-readiness:
     dependencies:
@@ -578,6 +572,9 @@ importers:
       '@relay/adapter-sdk':
         specifier: workspace:*
         version: link:../adapter-sdk
+      '@relay/async':
+        specifier: workspace:*
+        version: link:../async
       '@relay/domain':
         specifier: workspace:*
         version: link:../domain
@@ -605,6 +602,8 @@ importers:
       '@relay/ingestion':
         specifier: workspace:*
         version: link:../ingestion
+
+  packages/async: {}
 
   packages/delivery:
     dependencies:
@@ -644,9 +643,9 @@ importers:
       '@relay/adapter-sdk':
         specifier: workspace:*
         version: link:../adapter-sdk
-      '@relay/adapter-utils':
+      '@relay/async':
         specifier: workspace:*
-        version: link:../adapter-utils
+        version: link:../async
       '@relay/discovery':
         specifier: workspace:*
         version: link:../discovery
@@ -656,6 +655,12 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  packages/observability:
+    dependencies:
+      pino:
+        specifier: 10.4.0
+        version: 10.4.0
 
   packages/persistence:
     dependencies:

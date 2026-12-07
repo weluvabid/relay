@@ -7,7 +7,8 @@
     "@relay/adapter-sdk": "workspace:*",
     "@relay/domain": "workspace:*",
     "@relay/transport": "workspace:*",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "@relay/async": "workspace:*"
   },
   "exports": {
     ".": "./src/index.ts"

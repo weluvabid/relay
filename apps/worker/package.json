@@ -12,6 +12,7 @@
     "@relay/delivery": "workspace:*",
     "@relay/persistence": "workspace:*",
     "pino": "10.4.0",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "@relay/observability": "workspace:*"
   }
 }
