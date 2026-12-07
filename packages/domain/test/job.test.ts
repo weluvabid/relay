@@ -41,6 +41,10 @@ await test('external references require a provider, stable identifiers, and an H
     false,
   );
   assert.equal(
+    ExternalReferenceSchema.safeParse({ ...validSource, canonicalUrl: 'not a URL' }).success,
+    false,
+  );
+  assert.equal(
     ExternalReferenceSchema.safeParse({
       ...validSource,
       canonicalUrl: 'https://user:secret@boards.greenhouse.io/acme/jobs/123',

@@ -23,6 +23,12 @@ interface ResolvedAddress {
 
 export type WebhookAddressResolver = (hostname: string) => Promise<readonly ResolvedAddress[]>;
 
+function hostnameForResolution(url: URL): string {
+  const hostname = url.hostname;
+
+  return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+}
+
 const resolveAddresses: WebhookAddressResolver = async (hostname) => {
   const family = isIP(hostname);
 
@@ -127,13 +133,8 @@ export function createSafeWebhookFetch(
       throw signal.reason ?? new DOMException('Webhook request aborted', 'AbortError');
     }
 
-    const addresses = await resolveWithSignal(
-      resolver,
-      url.hostname.startsWith('[') && url.hostname.endsWith(']')
-        ? url.hostname.slice(1, -1)
-        : url.hostname,
-      signal,
-    );
+    const hostname = hostnameForResolution(url);
+    const addresses = await resolveWithSignal(resolver, hostname, signal);
 
     if (signal?.aborted) {
       throw signal.reason ?? new DOMException('Webhook request aborted', 'AbortError');
@@ -157,10 +158,6 @@ export function createSafeWebhookFetch(
     headers.set('host', url.host);
 
     const requestHeaders = Object.fromEntries(headers.entries());
-    const hostname =
-      url.hostname.startsWith('[') && url.hostname.endsWith(']')
-        ? url.hostname.slice(1, -1)
-        : url.hostname;
     const servername = isIP(hostname) === 0 ? hostname : undefined;
 
     return new Promise<Response>((resolve, reject) => {

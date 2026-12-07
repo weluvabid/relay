@@ -67,6 +67,21 @@ await test('safe webhook fetch rejects HTTP and embedded credentials before DNS 
   assert.equal(resolved, false);
 });
 
+await test('IPv6 URL literals are normalized before address resolution', async () => {
+  let resolvedHostname: string | undefined;
+  const fetch = createSafeWebhookFetch(async (hostname) => {
+    resolvedHostname = hostname;
+
+    return [{ address: '::1', family: 6 }];
+  });
+
+  await assert.rejects(
+    fetch('https://[::1]/webhook', { method: 'POST', redirect: 'manual' }),
+    WebhookDestinationError,
+  );
+  assert.equal(resolvedHostname, '::1');
+});
+
 await test('safe webhook fetch rejects DNS answers containing any non-public address', async () => {
   const fetch = createSafeWebhookFetch(async () => [
     { address: '1.1.1.1', family: 4 },
