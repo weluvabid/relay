@@ -285,6 +285,12 @@ async function main() {
   );
   run('pnpm', ['db:migrate:deploy'], testEnvironment);
 
+  if (process.env.RELAY_INTEGRATION_SETUP_ONLY === '1') {
+    process.stdout.write('Integration database is ready.\n');
+
+    return;
+  }
+
   const integrationTests = await collectIntegrationTests();
 
   if (integrationTests.length === 0) {

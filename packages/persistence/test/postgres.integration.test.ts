@@ -723,3 +723,189 @@ await test(
     }
   },
 );
+
+await test(
+  'PostgreSQL reconnects after an active backend connection is terminated',
+  { timeout: 30_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const administrator = createPrismaClient(databaseUrl);
+
+    try {
+      await prisma.$connect();
+      await administrator.$connect();
+
+      await assert.rejects(
+        prisma.$transaction(async (transaction) => {
+          const backendRows = await transaction.$queryRaw<{ pid: number }[]>`
+            SELECT pg_backend_pid()::int AS pid
+          `;
+          const pid = backendRows[0]?.pid;
+
+          if (pid === undefined) {
+            throw new Error('PostgreSQL did not return the active backend PID');
+          }
+
+          const terminated = await administrator.$queryRaw<{ terminated: boolean }[]>`
+            SELECT pg_terminate_backend(${pid}) AS terminated
+          `;
+
+          assert.equal(terminated[0]?.terminated, true);
+          await transaction.$queryRaw`SELECT 1`;
+        }),
+      );
+
+      let recovered = false;
+      let lastError: unknown;
+
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        try {
+          const result = await prisma.$queryRaw<{ value: number }[]>`SELECT 1::int AS value`;
+
+          assert.equal(result[0]?.value, 1);
+          recovered = true;
+          break;
+        } catch (error) {
+          lastError = error;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+
+      assert.equal(recovered, true, `PostgreSQL connection did not recover: ${String(lastError)}`);
+    } finally {
+      await Promise.allSettled([prisma.$disconnect(), administrator.$disconnect()]);
+    }
+  },
+);
+
+await test(
+  'worker restart resumes persisted ingestion and reclaims an expired delivery lease',
+  { timeout: 60_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    let restartedPrisma: ReturnType<typeof createPrismaClient> | undefined;
+    const provider: ATSProvider = 'lever';
+    const boardId = `relay-restart-${randomUUID()}`;
+    const timestamp = new Date().toISOString();
+    let subscriptionId: string | undefined;
+
+    try {
+      const registry = new PostgresBoardRegistry(prisma);
+
+      await registry.upsertCandidate({
+        provider,
+        boardId,
+        sourceUrl: `https://${boardId}.example/careers`,
+        source: 'manual',
+        discoveredAt: timestamp,
+      });
+
+      const ingestionStore = new PostgresIngestionStore(prisma);
+      const webhookStore = new PostgresWebhookStore(prisma, Buffer.alloc(32, 9).toString('base64'));
+      const run = await ingestionStore.createRun({ provider, boardId, startedAt: timestamp });
+      const externalId = 'restart-persisted-job';
+      const url = `https://${boardId}.example/jobs/${externalId}`;
+      const page = {
+        jobs: [
+          {
+            source: { provider, boardId, externalId, canonicalUrl: url },
+            title: 'Persisted across worker restart',
+            employmentType: 'UNKNOWN' as const,
+            locations: [],
+            applicationUrl: url,
+          },
+        ],
+        committedAt: timestamp,
+      };
+
+      await ingestionStore.commitPage(run.id, page);
+      const subscription = await webhookStore.create({
+        url: 'https://receiver.example/relay',
+        eventTypes: ['job.created'],
+        enabled: true,
+        secret: 'worker-restart-test-secret',
+      });
+
+      subscriptionId = subscription.id;
+      assert.equal(await webhookStore.dispatchOutbox('worker-before-restart', 10, 30_000), 1);
+
+      const claimed = (await webhookStore.claimDeliveries('worker-before-restart', 1, 30_000))[0];
+
+      assert.ok(claimed);
+      await prisma.webhookDelivery.update({
+        where: { id: claimed.id },
+        data: { leaseUntil: new Date(0) },
+      });
+
+      // A fresh Prisma client models a new worker process with no in-memory state.
+      await prisma.$disconnect();
+      restartedPrisma = createPrismaClient(databaseUrl);
+      await restartedPrisma.$connect();
+
+      const restartedIngestionStore = new PostgresIngestionStore(restartedPrisma);
+      const persistedRun = await restartedPrisma.syncRun.findUnique({ where: { id: run.id } });
+
+      assert.equal(persistedRun?.pagesFetched, 1);
+      assert.equal(persistedRun?.jobsFetched, 1);
+      const replayedPage = await restartedIngestionStore.commitPage(run.id, page);
+
+      assert.equal(replayedPage.pagesFetched, 1);
+      assert.equal(replayedPage.jobsFetched, 1);
+
+      const restartedWebhookStore = new PostgresWebhookStore(
+        restartedPrisma,
+        Buffer.alloc(32, 9).toString('base64'),
+      );
+      const reclaimed = (
+        await restartedWebhookStore.claimDeliveries('worker-after-restart', 1, 30_000)
+      )[0];
+
+      assert.ok(reclaimed);
+      assert.equal(reclaimed.id, claimed.id);
+      assert.equal(reclaimed.attempts, claimed.attempts + 1);
+      await restartedWebhookStore.markDelivered(
+        reclaimed.id,
+        'worker-after-restart',
+        reclaimed.attempts,
+        new Date().toISOString(),
+        204,
+      );
+
+      const persistedDelivery = await restartedPrisma.webhookDelivery.findUnique({
+        where: { id: claimed.id },
+      });
+
+      assert.equal(persistedDelivery?.status, 'delivered');
+    } finally {
+      const cleanupClient = restartedPrisma ?? prisma;
+
+      try {
+        if (subscriptionId !== undefined) {
+          await cleanupClient.webhookSubscription.deleteMany({ where: { id: subscriptionId } });
+        }
+
+        const syncRuns = await cleanupClient.syncRun.findMany({
+          where: { provider, boardId },
+          select: { id: true },
+        });
+
+        await cleanupClient.outboxEvent.deleteMany({
+          where: {
+            OR: [
+              { aggregateId: { contains: boardId } },
+              { aggregateId: { in: syncRuns.map(({ id }) => id) } },
+            ],
+          },
+        });
+        await cleanupClient.syncRun.deleteMany({ where: { provider, boardId } });
+        await cleanupClient.job.deleteMany({ where: { provider, boardId } });
+        await cleanupClient.board.deleteMany({ where: { provider, boardId } });
+      } finally {
+        await Promise.allSettled([
+          prisma.$disconnect(),
+          ...(restartedPrisma === undefined ? [] : [restartedPrisma.$disconnect()]),
+        ]);
+      }
+    }
+  },
+);
