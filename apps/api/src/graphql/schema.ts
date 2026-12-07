@@ -161,6 +161,30 @@ export const typeDefs = /* GraphQL */ `
     page: PageInfo!
   }
 
+  type SearchPageInfo {
+    limit: Int!
+    hasMore: Boolean!
+    nextCursor: String
+  }
+
+  type JobSearchResult {
+    data: [Job!]!
+    page: SearchPageInfo!
+  }
+
+  input JobSearchInput {
+    query: String!
+    provider: ATSProvider
+    boardId: String
+    employmentTypes: [EmploymentType!]
+    countryCodes: [String!]
+    workplaceTypes: [WorkplaceType!]
+    publishedAfter: String
+    publishedBefore: String
+    limit: Int = ${DEFAULT_PAGE_SIZE}
+    cursor: String
+  }
+
   type SyncFailure {
     code: SyncFailureCode!
     message: String!
@@ -297,6 +321,7 @@ export const typeDefs = /* GraphQL */ `
     board(provider: ATSProvider!, boardId: String!): Board
     boards(provider: ATSProvider, status: BoardStatus, limit: Int = ${DEFAULT_PAGE_SIZE}, offset: Int = 0): BoardPage!
     jobs(provider: ATSProvider, boardId: String, limit: Int = ${DEFAULT_PAGE_SIZE}, offset: Int = 0): JobPage!
+    searchJobs(input: JobSearchInput!): JobSearchResult!
     syncRun(runId: String!): SyncRun
     syncRuns(
       provider: ATSProvider

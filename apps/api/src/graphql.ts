@@ -5,7 +5,7 @@ import { GraphQLError } from 'graphql';
 import { typeDefs } from './graphql/schema.ts';
 import type { BoardStatus } from '@relay/discovery';
 import type { ATSProvider } from '@relay/domain';
-import type { SyncRunStatus } from '@relay/ingestion';
+import type { JobSearchFilter, SyncRunStatus } from '@relay/ingestion';
 import type { RelayEventType } from '@relay/events';
 import type { RelayApplication } from '@relay/application';
 import { createRequestSignal, isNullish, pageResponse } from './shared/index.ts';
@@ -19,6 +19,7 @@ import {
   normalizeOffset,
   normalizeMetadata,
   validateHttpUrl,
+  validateJobSearchInput,
   validateNonBlankString,
   validateWebhookInput,
   validateWebhookUpdate,
@@ -42,6 +43,10 @@ interface BoardFilterArgs extends PaginationArgs {
 interface JobFilterArgs extends PaginationArgs {
   readonly provider?: ATSProvider | null;
   readonly boardId?: string | null;
+}
+
+interface JobSearchArgs {
+  readonly input: unknown;
 }
 
 interface SyncRunFilterArgs extends JobFilterArgs {
@@ -156,6 +161,46 @@ export function createGraphQLHandler(
           });
 
           return pageResponse(rows, limit, offset);
+        },
+        searchJobs: async (_parent: unknown, args: JobSearchArgs, context: GraphQLContext) => {
+          const filter = validateJobSearchInput(args.input);
+          const searchFilter: JobSearchFilter = {
+            query: filter.query,
+            ...(isNullish(filter.provider) ? {} : { provider: filter.provider }),
+            ...(isNullish(filter.boardId) ? {} : { boardId: filter.boardId }),
+            ...(isNullish(filter.employmentTypes)
+              ? {}
+              : { employmentTypes: filter.employmentTypes }),
+            ...(isNullish(filter.countryCodes) ? {} : { countryCodes: filter.countryCodes }),
+            ...(isNullish(filter.workplaceTypes) ? {} : { workplaceTypes: filter.workplaceTypes }),
+            ...(isNullish(filter.publishedAfter) ? {} : { publishedAfter: filter.publishedAfter }),
+            ...(isNullish(filter.publishedBefore)
+              ? {}
+              : { publishedBefore: filter.publishedBefore }),
+            limit: filter.limit,
+            ...(isNullish(filter.cursor) ? {} : { cursor: filter.cursor }),
+          };
+
+          try {
+            const result = await context.application.jobs.searchJobsPage(searchFilter);
+
+            return {
+              data: result.jobs,
+              page: {
+                limit: filter.limit,
+                hasMore: result.nextCursor !== undefined,
+                ...(result.nextCursor === undefined ? {} : { nextCursor: result.nextCursor }),
+              },
+            };
+          } catch (error) {
+            if (error instanceof RangeError || error instanceof TypeError) {
+              throw new GraphQLError('Search cursor or input is invalid', {
+                extensions: { code: 'BAD_USER_INPUT' },
+              });
+            }
+
+            throw error;
+          }
         },
         syncRun: (_parent: unknown, args: SyncRunArgs, context: GraphQLContext) =>
           context.application.jobs.getSyncRun(validateNonBlankString(args.runId, 'runId')),

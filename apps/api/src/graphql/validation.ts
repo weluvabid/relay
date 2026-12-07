@@ -4,6 +4,8 @@ import type { ATSProvider } from '@relay/domain';
 import type { DiscoveryCandidate, DiscoveryMetadata } from '@relay/discovery';
 import { WebhookSubscriptionInputSchema, WebhookSubscriptionUpdateSchema } from '@relay/events';
 
+import { JobSearchQuerySchema } from '../schemas.ts';
+
 import {
   isNullish,
   MAX_PAGE_OFFSET,
@@ -26,6 +28,33 @@ export interface DiscoveryCandidateInput {
   readonly companyWebsite?: string | null;
   readonly source: 'manual' | 'seed' | 'crawl' | 'import';
   readonly discoveredAt: string;
+}
+
+export function validateJobSearchInput(input: unknown) {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw new GraphQLError('Search input must be an object', {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+
+  const normalizedInput = Object.fromEntries(
+    Object.entries(input).filter(([, value]) => value !== null),
+  );
+  const result = JobSearchQuerySchema.safeParse(normalizedInput);
+
+  if (!result.success) {
+    throw new GraphQLError('Search input is invalid', {
+      extensions: {
+        code: 'BAD_USER_INPUT',
+        issues: result.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      },
+    });
+  }
+
+  return result.data;
 }
 
 export function validateWebhookInput(input: unknown) {

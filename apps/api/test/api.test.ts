@@ -531,3 +531,85 @@ await test('job search exposes a separate cursor-based REST contract', async () 
     await server.close();
   }
 });
+
+await test('GraphQL exposes the cursor-based job search contract', async () => {
+  const { server, application } = await createTestServer([
+    createJob('role-1'),
+    createJob('role-2'),
+  ]);
+
+  try {
+    await application.boards.discoverUrl('https://jobs.ashbyhq.com/acme');
+    await application.boards.verifyBoard('ashby', 'acme', {
+      signal: new AbortController().signal,
+    });
+    await application.jobs.syncBoard(
+      { provider: 'ashby', boardId: 'acme' },
+      new AbortController().signal,
+    );
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query: `
+          query SearchJobs($input: JobSearchInput!) {
+            searchJobs(input: $input) {
+              data {
+                source {
+                  externalId
+                }
+                title
+              }
+              page {
+                limit
+                hasMore
+                nextCursor
+              }
+            }
+          }
+        `,
+        variables: {
+          input: {
+            query: 'Job',
+            provider: 'ashby',
+            boardId: 'acme',
+            employmentTypes: ['FULL_TIME'],
+            limit: 10,
+          },
+        },
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().errors, undefined);
+    assert.equal(response.json().data.searchJobs.data.length, 2);
+    assert.equal(response.json().data.searchJobs.page.limit, 10);
+    assert.equal(response.json().data.searchJobs.page.hasMore, false);
+    assert.equal(response.json().data.searchJobs.page.nextCursor, null);
+
+    const invalidInput = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query: `
+          query SearchJobs($input: JobSearchInput!) {
+            searchJobs(input: $input) {
+              page { limit }
+            }
+          }
+        `,
+        variables: {
+          input: {
+            query: 'é'.repeat(129),
+          },
+        },
+      },
+    });
+
+    assert.equal(invalidInput.statusCode, 200);
+    assert.equal(invalidInput.json().errors[0].extensions.code, 'BAD_USER_INPUT');
+  } finally {
+    await server.close();
+  }
+});
