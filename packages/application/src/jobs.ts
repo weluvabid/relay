@@ -4,6 +4,7 @@ import type { JobDraft } from '@relay/domain';
 import { IngestionService } from '@relay/ingestion';
 import type {
   IngestionStore,
+  JobSearchFilter,
   StoredJobFilter,
   SyncBoardInput,
   SyncBoardResult,
@@ -60,5 +61,9 @@ export class JobApplicationService {
 
   listJobs(filter: StoredJobFilter = {}): Promise<readonly JobDraft[]> {
     return this.store.listJobs(filter);
+  }
+
+  searchJobs(filter: JobSearchFilter): Promise<readonly JobDraft[]> {
+    return this.store.searchJobs(filter);
   }
 }

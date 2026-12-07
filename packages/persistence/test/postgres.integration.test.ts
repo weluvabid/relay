@@ -648,6 +648,111 @@ await test(
 );
 
 await test(
+  'PostgreSQL job search ranks title matches and applies structured filters',
+  { timeout: 60_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const registry = new PostgresBoardRegistry(prisma);
+    const store = new PostgresIngestionStore(prisma);
+    const provider: ATSProvider = 'lever';
+    const boardId = `relay-search-${randomUUID()}`;
+    const timestamp = new Date().toISOString();
+    const makeJob = (
+      externalId: string,
+      title: string,
+      description: string,
+      countryCode: string,
+    ): JobDraft => {
+      const url = `https://${boardId}.example/jobs/${externalId}`;
+
+      return {
+        source: { provider, boardId, externalId, canonicalUrl: url },
+        title,
+        description,
+        department: 'Platform Engineering',
+        employmentType: 'FULL_TIME',
+        locations: [{ countryCode, workplaceType: 'REMOTE' }],
+        applicationUrl: url,
+      };
+    };
+
+    try {
+      await registry.upsertCandidate({
+        provider,
+        boardId,
+        sourceUrl: `https://${boardId}.example/careers`,
+        source: 'manual',
+        companyName: 'Northstar Systems',
+        discoveredAt: timestamp,
+      });
+
+      const run = await store.createRun({ provider, boardId, startedAt: timestamp });
+
+      await store.commitPage(run.id, {
+        jobs: [
+          makeJob('title-match', 'Staff Platform Engineer', 'Build distributed systems', 'US'),
+          makeJob(
+            'description-match',
+            'Backend Engineer',
+            'Staff platform engineer experience preferred',
+            'IN',
+          ),
+        ],
+        committedAt: timestamp,
+      });
+
+      const titleResults = await store.searchJobs({ query: 'Staff Platform Engineer' });
+
+      assert.equal(titleResults[0]?.source.externalId, 'title-match');
+      assert.equal(titleResults.length, 2);
+
+      const companyResults = await store.searchJobs({ query: 'Northstar Systems' });
+
+      assert.deepEqual(
+        companyResults.map(({ source }) => source.externalId),
+        ['description-match', 'title-match'],
+      );
+
+      const filtered = await store.searchJobs({
+        query: 'engineer',
+        countryCodes: ['IN'],
+        workplaceTypes: ['REMOTE'],
+        employmentTypes: ['FULL_TIME'],
+        provider,
+        boardId,
+      });
+
+      assert.deepEqual(
+        filtered.map(({ source }) => source.externalId),
+        ['description-match'],
+      );
+      assert.deepEqual(await store.searchJobs({ query: 'engineer', countryCodes: [] }), []);
+      await assert.rejects(store.searchJobs({ query: '   ' }), /1–256 UTF-8 bytes/u);
+      await assert.rejects(store.searchJobs({ query: 'x'.repeat(257) }), /1–256 UTF-8 bytes/u);
+      await assert.rejects(store.searchJobs({ query: 'engineer', limit: 51 }), /between 1 and 50/u);
+    } finally {
+      const runs = await prisma.syncRun.findMany({
+        where: { provider, boardId },
+        select: { id: true },
+      });
+
+      await prisma.outboxEvent.deleteMany({
+        where: {
+          OR: [
+            { aggregateId: { contains: boardId } },
+            { aggregateId: { in: runs.map(({ id }) => id) } },
+          ],
+        },
+      });
+      await prisma.syncRun.deleteMany({ where: { provider, boardId } });
+      await prisma.job.deleteMany({ where: { provider, boardId } });
+      await prisma.board.deleteMany({ where: { provider, boardId } });
+      await prisma.$disconnect();
+    }
+  },
+);
+
+await test(
   'PostgreSQL rolls back job, outbox and checkpoint writes when a transaction fails',
   { timeout: 60_000 },
   async () => {

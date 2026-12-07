@@ -42,6 +42,23 @@ The first release should not promise geospatial radius search, synonym expansion
 
 The search document is updated automatically when the indexed job columns change. No application-side indexing queue is required for the first implementation. Treat indexes as workload-specific: validate representative plans with `EXPLAIN (ANALYZE, BUFFERS)` and avoid speculative composite indexes that increase ingestion write amplification.
 
+## Implementation progress
+
+### PostgreSQL search foundation and persistence query
+
+The PostgreSQL index migration and persistence search operation are implemented.
+
+- `searchJobs` is a separate application/store operation; `listJobs` retains its existing offset-pagination contract.
+- Search input is normalized to NFC, whitespace is collapsed, and query size is bounded to 256 UTF-8 bytes.
+- The persistence query uses `websearch_to_tsquery('simple', ...)`, the weighted generated search document, and trigram matching restricted to title and company name.
+- Ranking boosts exact and prefix title matches, then combines weighted full-text rank with title/company similarity.
+- Structured provider, board, employment type, country, workplace type, and publication-time filters are applied before the result limit.
+- Country and workplace filters use JSONB containment predicates so the locations GIN index remains eligible.
+- Trigram similarity threshold is set transaction-locally for each search, avoiding pooled-connection configuration leakage.
+- Results use deterministic tie-breakers after relevance: publication time descending with nulls last, then provider, board, and external job identity ascending.
+
+The persistence operation currently returns a bounded first page. Signed keyset cursors and public REST/GraphQL contracts are the next implementation increment; do not expose offset pagination as a substitute for those contracts.
+
 ## Query and ranking
 
 - Parse user input with `websearch_to_tsquery('simple', query)` so quoted phrases and OR syntax work without exposing raw `tsquery` syntax.

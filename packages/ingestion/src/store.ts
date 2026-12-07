@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { ATS_PROVIDERS, JobDraftSchema } from '@relay/domain';
-import type { ATSProvider, JobDraft } from '@relay/domain';
+import type { ATSProvider, EmploymentType, JobDraft, WorkplaceType } from '@relay/domain';
 
 import { SyncRunSchema } from './schemas.ts';
 import type { SyncFailure, SyncRun, SyncRunStatus } from './schemas.ts';
@@ -33,6 +33,18 @@ export interface SyncRunFilter {
   readonly offset?: number;
 }
 
+export interface JobSearchFilter {
+  readonly query: string;
+  readonly provider?: ATSProvider;
+  readonly boardId?: string;
+  readonly employmentTypes?: readonly EmploymentType[];
+  readonly countryCodes?: readonly string[];
+  readonly workplaceTypes?: readonly WorkplaceType[];
+  readonly publishedAfter?: string;
+  readonly publishedBefore?: string;
+  readonly limit?: number;
+}
+
 export interface StoredJobFilter {
   readonly provider?: ATSProvider;
   readonly boardId?: string;
@@ -51,6 +63,7 @@ export interface IngestionStore {
   getRun(runId: string): Promise<SyncRun | undefined>;
   listRuns(filter?: SyncRunFilter): Promise<readonly SyncRun[]>;
   listJobs(filter?: StoredJobFilter): Promise<readonly JobDraft[]>;
+  searchJobs(filter: JobSearchFilter): Promise<readonly JobDraft[]>;
 }
 
 /**
@@ -218,6 +231,62 @@ export class InMemoryIngestionStore implements IngestionStore {
       .slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? Number.POSITIVE_INFINITY));
   }
 
+  async searchJobs(filter: JobSearchFilter): Promise<readonly JobDraft[]> {
+    const query = normalizeSearchText(filter.query);
+    const terms = query.split(/\\s+/u).filter(Boolean);
+    const limit = normalizeSearchLimit(filter.limit);
+
+    return [...this.jobs.values()]
+      .filter((job) => filter.provider === undefined || job.source.provider === filter.provider)
+      .filter((job) => filter.boardId === undefined || job.source.boardId === filter.boardId)
+      .filter(
+        (job) =>
+          filter.employmentTypes === undefined ||
+          filter.employmentTypes.includes(job.employmentType),
+      )
+      .filter(
+        (job) =>
+          filter.publishedAfter === undefined ||
+          (job.publishedAt !== undefined && job.publishedAt >= filter.publishedAfter),
+      )
+      .filter(
+        (job) =>
+          filter.publishedBefore === undefined ||
+          (job.publishedAt !== undefined && job.publishedAt <= filter.publishedBefore),
+      )
+      .filter(
+        (job) =>
+          filter.countryCodes === undefined ||
+          job.locations.some(
+            (location) =>
+              location.countryCode !== undefined &&
+              filter.countryCodes?.includes(location.countryCode),
+          ),
+      )
+      .filter(
+        (job) =>
+          filter.workplaceTypes === undefined ||
+          job.locations.some((location) => filter.workplaceTypes?.includes(location.workplaceType)),
+      )
+      .map((job) => ({
+        job,
+        text: [job.title, job.description, job.department, job.team]
+          .filter(Boolean)
+          .join(' ')
+          .toLocaleLowerCase('en'),
+      }))
+      .filter(({ text }) => terms.every((term) => text.includes(term)))
+      .sort(
+        (left, right) =>
+          left.job.title.localeCompare(right.job.title) ||
+          left.job.source.provider.localeCompare(right.job.source.provider) ||
+          left.job.source.boardId.localeCompare(right.job.source.boardId) ||
+          left.job.source.externalId.localeCompare(right.job.source.externalId),
+      )
+      .slice(0, limit)
+      .map(({ job }) => job);
+  }
+
   private requireRun(runId: string): SyncRun {
     const run = this.runs.get(runId);
 
@@ -227,4 +296,24 @@ export class InMemoryIngestionStore implements IngestionStore {
 
     return run;
   }
+}
+
+function normalizeSearchText(value: string): string {
+  const normalized = value.normalize('NFC').trim().replace(/\\s+/gu, ' ');
+
+  if (normalized.length === 0 || Buffer.byteLength(normalized, 'utf8') > 256) {
+    throw new RangeError('Search query must contain 1–256 UTF-8 bytes');
+  }
+
+  return normalized.toLocaleLowerCase('en');
+}
+
+function normalizeSearchLimit(value: number | undefined): number {
+  const limit = value ?? 20;
+
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+    throw new RangeError('Search limit must be an integer between 1 and 50');
+  }
+
+  return limit;
 }

@@ -16,6 +16,7 @@ import type {
   CreateSyncRunInput,
   FinishSyncRunInput,
   IngestionStore,
+  JobSearchFilter,
   StoredJobFilter,
   SyncFailure,
   SyncRun,
@@ -417,6 +418,160 @@ export class PostgresIngestionStore implements IngestionStore {
     return runs.map(toSyncRun);
   }
 
+  async searchJobs(filter: JobSearchFilter): Promise<readonly JobDraft[]> {
+    const query = normalizeSearchQuery(filter.query);
+    const limit = normalizeSearchLimit(filter.limit);
+    const countryCodes = normalizeCountryCodes(filter.countryCodes);
+    const predicates: Prisma.Sql[] = [];
+
+    if (filter.provider !== undefined) {
+      predicates.push(Prisma.sql`j.provider = ${filter.provider}::ats_provider`);
+    }
+
+    if (filter.boardId !== undefined) {
+      predicates.push(Prisma.sql`j.board_id = ${filter.boardId}`);
+    }
+
+    if (filter.employmentTypes !== undefined) {
+      if (filter.employmentTypes.length === 0) {
+        return [];
+      }
+
+      predicates.push(
+        Prisma.sql`j.employment_type IN (${Prisma.join(
+          filter.employmentTypes.map((value) => Prisma.sql`${value}::employment_type`),
+        )})`,
+      );
+    }
+
+    if (countryCodes !== undefined) {
+      if (countryCodes.length === 0) {
+        return [];
+      }
+
+      predicates.push(
+        Prisma.sql`(${Prisma.join(
+          countryCodes.map(
+            (countryCode) => Prisma.sql`j.locations @> ${JSON.stringify([{ countryCode }])}::jsonb`,
+          ),
+          ' OR ',
+        )})`,
+      );
+    }
+
+    if (filter.workplaceTypes !== undefined) {
+      if (filter.workplaceTypes.length === 0) {
+        return [];
+      }
+
+      predicates.push(
+        Prisma.sql`(${Prisma.join(
+          filter.workplaceTypes.map(
+            (workplaceType) =>
+              Prisma.sql`j.locations @> ${JSON.stringify([{ workplaceType }])}::jsonb`,
+          ),
+          ' OR ',
+        )})`,
+      );
+    }
+
+    if (filter.publishedAfter !== undefined) {
+      const publishedAfter = parseSearchDate(filter.publishedAfter, 'publishedAfter');
+
+      predicates.push(Prisma.sql`j.published_at >= ${publishedAfter}`);
+    }
+
+    if (filter.publishedBefore !== undefined) {
+      const publishedBefore = parseSearchDate(filter.publishedBefore, 'publishedBefore');
+
+      predicates.push(Prisma.sql`j.published_at <= ${publishedBefore}`);
+    }
+
+    const structuredFilters =
+      predicates.length === 0 ? Prisma.empty : Prisma.sql`AND ${Prisma.join(predicates, ' AND ')}`;
+
+    const rows = await this.prisma.$transaction(async (tx) => {
+      // The trigram threshold is transaction-local so concurrent searches on
+      // pooled connections cannot leak ranking behaviour into other requests.
+      await tx.$queryRaw`SELECT set_config('pg_trgm.similarity_threshold', '0.25', true)`;
+
+      return tx.$queryRaw<JobRow[]>(Prisma.sql`
+        WITH search_query AS MATERIALIZED (
+          SELECT websearch_to_tsquery('simple'::regconfig, ${query}) AS tsquery
+        ),
+        candidates AS MATERIALIZED (
+          SELECT
+            j.provider,
+            j.board_id AS "boardId",
+            j.external_id AS "externalId",
+            j.canonical_url AS "canonicalUrl",
+            j.title,
+            j.description,
+            j.department,
+            j.team,
+            j.employment_type AS "employmentType",
+            j.locations,
+            j.compensation,
+            j.published_at AS "publishedAt",
+            j.provider_updated_at AS "updatedAt",
+            j.application_url AS "applicationUrl",
+            (
+              CASE
+                WHEN lower(j.title) = lower(${query}) THEN 6.0
+                WHEN left(lower(j.title), char_length(${query})) = lower(${query}) THEN 3.0
+                ELSE 0.0
+              END
+              + ts_rank_cd(j.search_document, search_query.tsquery, 32) * 2.0
+              + CASE
+                  WHEN j.title % ${query} THEN similarity(j.title, ${query}) * 1.5
+                  ELSE 0.0
+                END
+              + CASE
+                  WHEN b.company_name IS NOT NULL AND b.company_name % ${query}
+                    THEN similarity(b.company_name, ${query}) * 0.5
+                  ELSE 0.0
+                END
+            )::double precision AS score
+          FROM jobs j
+          INNER JOIN boards b
+            ON b.provider = j.provider AND b.board_id = j.board_id
+          CROSS JOIN search_query
+          WHERE (
+            j.search_document @@ search_query.tsquery
+            OR j.title % ${query}
+            OR (b.company_name IS NOT NULL AND b.company_name % ${query})
+          )
+          ${structuredFilters}
+        )
+        SELECT
+          "provider",
+          "boardId",
+          "externalId",
+          "canonicalUrl",
+          "title",
+          "description",
+          "department",
+          "team",
+          "employmentType",
+          "locations",
+          "compensation",
+          "publishedAt",
+          "updatedAt",
+          "applicationUrl"
+        FROM candidates
+        ORDER BY
+          score DESC,
+          "publishedAt" DESC NULLS LAST,
+          "provider" ASC,
+          "boardId" ASC,
+          "externalId" ASC
+        LIMIT ${limit}
+      `);
+    });
+
+    return rows.map(toJobDraft);
+  }
+
   async listJobs(filter: StoredJobFilter = {}): Promise<readonly JobDraft[]> {
     const jobs = await this.prisma.job.findMany({
       where: {
@@ -566,4 +721,56 @@ function toJobDraft(row: JobRow): JobDraft {
 
 function isUniqueConstraintError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002';
+}
+
+function normalizeSearchQuery(value: string): string {
+  const normalized = value.normalize('NFC').trim().replace(/\\s+/gu, ' ');
+
+  if (normalized.length === 0 || Buffer.byteLength(normalized, 'utf8') > 256) {
+    throw new RangeError('Search query must contain 1–256 UTF-8 bytes');
+  }
+
+  return normalized;
+}
+
+function normalizeSearchLimit(value: number | undefined): number {
+  const limit = value ?? 20;
+
+  if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+    throw new RangeError('Search limit must be an integer between 1 and 50');
+  }
+
+  return limit;
+}
+
+function parseSearchDate(value: string, field: string): Date {
+  if (
+    !/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$/u.test(value)
+  ) {
+    throw new RangeError(`${field} must be an ISO timestamp with an explicit offset`);
+  }
+
+  const parsed = new Date(value);
+
+  if (!Number.isFinite(parsed.getTime())) {
+    throw new RangeError(`${field} must be a valid ISO timestamp`);
+  }
+
+  return parsed;
+}
+
+function normalizeCountryCodes(values: readonly string[] | undefined): string[] | undefined {
+  if (values === undefined) {
+    return undefined;
+  }
+
+  return values.map((value) => {
+    const normalized = value.toUpperCase();
+
+    if (!/^[A-Z]{2}$/u.test(normalized)) {
+      throw new RangeError('Country codes must be ISO Alpha-2 values');
+    }
+
+    return normalized;
+  });
 }
