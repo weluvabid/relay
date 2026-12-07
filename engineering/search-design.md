@@ -36,8 +36,11 @@ The first release should not promise geospatial radius search, synonym expansion
 4. Add trigram GIN indexes on `jobs.title` and `boards.company_name` for partial title/company matching.
 5. Keep company name in the board relation rather than duplicating it into every job row. Join boards for company filtering/ranking; index the board field independently.
 6. Location filtering should initially use the canonical JSON location values with bounded predicates. If query plans show this becoming a bottleneck, introduce a normalized `job_locations` relation rather than prematurely duplicating the current JSON model.
+7. Use B-tree indexes for selective structured filters: `boards.company_name`, `boards.source`, `jobs.employment_type`, and `jobs.published_at`. The existing `boards(status, updated_at DESC)` index already supports board-status filtering; the existing board primary key and `jobs(provider, board_id, published_at DESC)` index cover provider/board access paths. Do not add duplicate indexes for those paths.
+8. Add a GIN `jsonb_path_ops` index on `jobs.locations` for bounded JSONB containment predicates. There is no job-status column in the current model; do not invent a status filter or index until that domain field exists.
+9. Add trigram GIN indexes only to `jobs.title` and non-null `boards.company_name`. Keep the ordinary company-name B-tree for exact matching and ordering; retain the existing title B-tree until query-plan evidence shows it is redundant.
 
-The search document is updated automatically when the indexed job columns change. No application-side indexing queue is required for the first implementation.
+The search document is updated automatically when the indexed job columns change. No application-side indexing queue is required for the first implementation. Treat indexes as workload-specific: validate representative plans with `EXPLAIN (ANALYZE, BUFFERS)` and avoid speculative composite indexes that increase ingestion write amplification.
 
 ## Query and ranking
 

@@ -50,6 +50,7 @@ await test(
         boardId,
         sourceUrl: `https://${boardId}.example/careers`,
         source: 'manual',
+        companyName: 'Relay Search Systems',
         discoveredAt: timestamp,
       });
 
@@ -203,6 +204,60 @@ await test(
 
       await store.commitPage(enrichedRun.id, { jobs: [enrichedJob], committedAt: timestamp });
       await store.finishRun(enrichedRun.id, { status: 'succeeded', completedAt: timestamp });
+
+      const searchDocumentRows = await prisma.$queryRaw<
+        { matchesDepartment: boolean; matchesTeam: boolean; matchesDescription: boolean }[]
+      >`SELECT
+        search_document @@ plainto_tsquery('simple', 'engineering') AS "matchesDepartment",
+        search_document @@ plainto_tsquery('simple', 'platform') AS "matchesTeam",
+        search_document @@ plainto_tsquery('simple', 'detailed') AS "matchesDescription"
+      FROM jobs
+      WHERE provider = ${provider}::ats_provider
+        AND board_id = ${boardId}
+        AND external_id = 'preserve-optional-fields'`;
+
+      assert.deepEqual(searchDocumentRows[0], {
+        matchesDepartment: true,
+        matchesTeam: true,
+        matchesDescription: true,
+      });
+
+      const searchIndexRows = await prisma.$queryRaw<{ indexname: string }[]>`
+        SELECT indexname
+        FROM pg_indexes
+        WHERE schemaname = current_schema()
+          AND indexname IN (
+            'jobs_search_document_gin_idx',
+            'jobs_title_trgm_gin_idx',
+            'boards_company_name_trgm_gin_idx',
+            'boards_company_name_idx',
+            'boards_source_idx',
+            'jobs_employment_type_idx',
+            'jobs_published_at_idx',
+            'jobs_locations_gin_idx'
+          )
+        ORDER BY indexname`;
+
+      assert.deepEqual(
+        searchIndexRows.map(({ indexname }) => indexname),
+        [
+          'boards_company_name_idx',
+          'boards_company_name_trgm_gin_idx',
+          'boards_source_idx',
+          'jobs_employment_type_idx',
+          'jobs_locations_gin_idx',
+          'jobs_published_at_idx',
+          'jobs_search_document_gin_idx',
+          'jobs_title_trgm_gin_idx',
+        ],
+      );
+
+      const trigramExtensionRows = await prisma.$queryRaw<{ installed: boolean }[]>`
+        SELECT EXISTS (
+          SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'
+        ) AS installed`;
+
+      assert.equal(trigramExtensionRows[0]?.installed, true);
 
       const {
         description: _description,
