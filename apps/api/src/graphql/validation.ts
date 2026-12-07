@@ -4,7 +4,13 @@ import type { ATSProvider } from '@relay/domain';
 import type { DiscoveryCandidate, DiscoveryMetadata } from '@relay/discovery';
 import { WebhookSubscriptionInputSchema, WebhookSubscriptionUpdateSchema } from '@relay/events';
 
-import { isNullish } from '../shared/index.ts';
+import {
+  isNullish,
+  MAX_PAGE_OFFSET,
+  MAX_PAGE_SIZE,
+  normalizePageLimit,
+  normalizePageOffset,
+} from '../shared/index.ts';
 
 export interface DiscoveryMetadataInput {
   readonly companyName?: string | null;
@@ -49,6 +55,26 @@ export function validateWebhookUpdate(input: unknown) {
 export function assertBatchSize(size: number, field: string): void {
   if (size < 1 || size > 250) {
     throw new GraphQLError(`${field} must contain between 1 and 250 items`, {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+}
+
+export function normalizeLimit(value?: number | null): number {
+  try {
+    return normalizePageLimit(value);
+  } catch {
+    throw new GraphQLError(`limit must be an integer between 1 and ${MAX_PAGE_SIZE}`, {
+      extensions: { code: 'BAD_USER_INPUT' },
+    });
+  }
+}
+
+export function normalizeOffset(value?: number | null): number {
+  try {
+    return normalizePageOffset(value);
+  } catch {
+    throw new GraphQLError(`offset must be an integer between 0 and ${MAX_PAGE_OFFSET}`, {
       extensions: { code: 'BAD_USER_INPUT' },
     });
   }
@@ -104,32 +130,4 @@ export function normalizeCandidate(candidate: DiscoveryCandidateInput): Discover
     source: candidate.source,
     discoveredAt: candidate.discoveredAt,
   };
-}
-
-export function normalizeLimit(value?: number | null): number {
-  if (isNullish(value)) {
-    return 50;
-  }
-
-  if (!Number.isInteger(value) || value < 1 || value > 100) {
-    throw new GraphQLError('limit must be an integer between 1 and 100', {
-      extensions: { code: 'BAD_USER_INPUT' },
-    });
-  }
-
-  return value;
-}
-
-export function normalizeOffset(value?: number | null): number {
-  if (isNullish(value)) {
-    return 0;
-  }
-
-  if (!Number.isInteger(value) || value < 0 || value > 1_000_000) {
-    throw new GraphQLError('offset must be a non-negative integer no greater than 1000000', {
-      extensions: { code: 'BAD_USER_INPUT' },
-    });
-  }
-
-  return value;
 }

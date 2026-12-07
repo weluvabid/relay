@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isNullish, pageResponse } from '../src/shared/index.ts';
+import {
+  isNullish,
+  normalizePageLimit,
+  normalizePageOffset,
+  pageResponse,
+} from '../src/shared/index.ts';
 
 await test('shared pagination uses limit+1 rows to calculate hasMore and returns only the requested page', () => {
   assert.deepEqual(pageResponse(['a', 'b', 'c'], 2, 4), {
@@ -26,4 +31,18 @@ await test('isNullish distinguishes nullish values without treating other falsy 
   assert.equal(isNullish(false), false);
   assert.equal(isNullish(0), false);
   assert.equal(isNullish(''), false);
+});
+
+await test('shared pagination normalization applies one bounded contract', () => {
+  assert.equal(normalizePageLimit(undefined), 50);
+  assert.equal(normalizePageLimit(null), 50);
+  assert.equal(normalizePageLimit(100), 100);
+  assert.equal(normalizePageOffset(undefined), 0);
+  assert.equal(normalizePageOffset(null), 0);
+  assert.equal(normalizePageOffset(1_000_000), 1_000_000);
+
+  assert.throws(() => normalizePageLimit(0), RangeError);
+  assert.throws(() => normalizePageLimit(101), RangeError);
+  assert.throws(() => normalizePageOffset(-1), RangeError);
+  assert.throws(() => normalizePageOffset(1_000_001), RangeError);
 });

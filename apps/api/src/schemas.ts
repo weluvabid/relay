@@ -8,10 +8,17 @@ import {
   JobDraftSchema,
 } from '@relay/domain';
 import { SyncRunSchema, SyncRunStatusSchema, SyncFailureSchema } from '@relay/ingestion';
+import { DEFAULT_PAGE_SIZE, MAX_PAGE_OFFSET, MAX_PAGE_SIZE } from './shared/pagination.ts';
+import {
+  RelayEventTypeSchema,
+  WebhookDeliveryAttemptStatusSchema,
+  WebhookDeliveryStatusSchema,
+  WebhookSubscriptionDisabledReasonSchema,
+} from '@relay/events';
 
 export const PaginationQuerySchema = z.strictObject({
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-  offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+  limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),
+  offset: z.coerce.number().int().min(0).max(MAX_PAGE_OFFSET).default(0),
 });
 
 export const PaginationMetadataSchema = z.strictObject({
@@ -95,3 +102,51 @@ export const SyncBoardResultsResponseSchema = z.array(SyncBoardResultSchema);
 export const HealthResponseSchema = z.strictObject({
   status: z.literal('ok'),
 });
+
+export const WebhookSubscriptionResponseSchema = z.strictObject({
+  id: z.uuid(),
+  url: z.url(),
+  description: z.string().optional(),
+  eventTypes: z.array(RelayEventTypeSchema).readonly(),
+  enabled: z.boolean(),
+  consecutiveFailures: z.number().int().nonnegative(),
+  lastFailureAt: z.iso.datetime().optional(),
+  disabledReason: WebhookSubscriptionDisabledReasonSchema.optional(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+
+export const CreatedWebhookSubscriptionResponseSchema = WebhookSubscriptionResponseSchema.extend({
+  secret: z.string().min(1),
+});
+
+export const WebhookDeliveryResponseSchema = z.strictObject({
+  id: z.uuid(),
+  eventId: z.uuid(),
+  subscriptionId: z.uuid(),
+  status: WebhookDeliveryStatusSchema,
+  attempts: z.number().int().nonnegative(),
+  nextAttemptAt: z.iso.datetime().optional(),
+  deliveredAt: z.iso.datetime().optional(),
+  lastError: z.string().optional(),
+  createdAt: z.iso.datetime(),
+});
+
+export const WebhookDeliveryAttemptResponseSchema = z.strictObject({
+  id: z.uuid(),
+  deliveryId: z.uuid(),
+  attemptNumber: z.number().int().positive(),
+  status: WebhookDeliveryAttemptStatusSchema,
+  startedAt: z.iso.datetime(),
+  completedAt: z.iso.datetime().optional(),
+  httpStatus: z.number().int().min(100).max(599).optional(),
+  error: z.string().optional(),
+});
+
+export const WebhookSubscriptionListResponseSchema = PageResponseSchema(
+  WebhookSubscriptionResponseSchema,
+);
+export const WebhookDeliveryListResponseSchema = PageResponseSchema(WebhookDeliveryResponseSchema);
+export const WebhookDeliveryAttemptListResponseSchema = PageResponseSchema(
+  WebhookDeliveryAttemptResponseSchema,
+);

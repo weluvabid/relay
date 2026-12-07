@@ -1,3 +1,5 @@
+import { DEFAULT_PAGE_SIZE } from '../shared/pagination.ts';
+
 export const typeDefs = /* GraphQL */ `
   enum ATSProvider {
     ashby
@@ -291,23 +293,23 @@ export const typeDefs = /* GraphQL */ `
   type Query {
     health: Health!
     board(provider: ATSProvider!, boardId: String!): Board
-    boards(provider: ATSProvider, status: BoardStatus, limit: Int = 50, offset: Int = 0): BoardPage!
-    jobs(provider: ATSProvider, boardId: String, limit: Int = 50, offset: Int = 0): JobPage!
+    boards(provider: ATSProvider, status: BoardStatus, limit: Int = ${DEFAULT_PAGE_SIZE}, offset: Int = 0): BoardPage!
+    jobs(provider: ATSProvider, boardId: String, limit: Int = ${DEFAULT_PAGE_SIZE}, offset: Int = 0): JobPage!
     syncRun(runId: String!): SyncRun
     syncRuns(
       provider: ATSProvider
       boardId: String
       status: SyncRunStatus
-      limit: Int = 50
+      limit: Int = ${DEFAULT_PAGE_SIZE}
       offset: Int = 0
     ): SyncRunPage!
     webhook(id: String!): WebhookSubscription
-    webhooks(limit: Int = 50, offset: Int = 0): WebhookSubscriptionPage!
-    webhookDeliveries(id: String!, limit: Int = 50, offset: Int = 0): WebhookDeliveryPage!
+    webhooks(limit: Int = ${DEFAULT_PAGE_SIZE}, offset: Int = 0): WebhookSubscriptionPage!
+    webhookDeliveries(id: String!, limit: Int = ${DEFAULT_PAGE_SIZE}, offset: Int = 0): WebhookDeliveryPage!
     webhookDeliveryAttempts(
       subscriptionId: String!
       deliveryId: String!
-      limit: Int = 50
+      limit: Int = ${DEFAULT_PAGE_SIZE}
       offset: Int = 0
     ): WebhookDeliveryAttemptPage!
   }
