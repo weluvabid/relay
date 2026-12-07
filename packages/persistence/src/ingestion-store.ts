@@ -105,6 +105,12 @@ export class PostgresIngestionStore implements IngestionStore {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+        // Serialize page commits and terminal transitions for this run. Without
+        // the row lock, a page can pass the `running` check and commit after
+        // finishRun has already made the run terminal.
+        await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+          SELECT id FROM sync_runs WHERE id = ${runId} FOR UPDATE
+        `);
         const run = await tx.syncRun.findUnique({ where: { id: runId } });
 
         if (run === null) {
@@ -121,6 +127,14 @@ export class PostgresIngestionStore implements IngestionStore {
 
         if (existingPage !== null) {
           return toSyncRun(run);
+        }
+
+        // A run is a single ordered cursor chain. Reject stale, skipped, or
+        // out-of-order pages rather than silently moving the checkpoint.
+        if ((input.cursor ?? null) !== run.nextCursor) {
+          throw new Error(
+            `Unexpected sync cursor for run ${runId}: expected ${run.nextCursor ?? 'initial'}`,
+          );
         }
 
         for (const job of parsedJobs) {
@@ -261,6 +275,11 @@ export class PostgresIngestionStore implements IngestionStore {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      // Share the same lock as commitPage so completion is ordered against
+      // in-flight page commits, not merely checked against a stale snapshot.
+      await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT id FROM sync_runs WHERE id = ${runId} FOR UPDATE
+      `);
       const current = await tx.syncRun.findUnique({ where: { id: runId } });
 
       if (current === null) {

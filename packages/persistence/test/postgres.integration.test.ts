@@ -83,6 +83,15 @@ await test(
       assert.equal(replayedPage.pagesFetched, firstPage.pagesFetched);
       assert.equal(replayedPage.jobsFetched, firstPage.jobsFetched);
 
+      await assert.rejects(
+        store.commitPage(run.id, {
+          cursor: 'page-3',
+          jobs: [secondJob],
+          committedAt: timestamp,
+        }),
+        /Unexpected sync cursor/,
+      );
+
       const completedPage = await store.commitPage(run.id, {
         cursor: 'page-2',
         jobs: [firstJob, secondJob],
@@ -99,6 +108,14 @@ await test(
       });
 
       assert.equal(succeeded.status, 'succeeded');
+      await assert.rejects(
+        store.commitPage(run.id, {
+          cursor: 'page-2',
+          jobs: [makeJob('late-page')],
+          committedAt: timestamp,
+        }),
+        /Cannot append a page to succeeded sync run/,
+      );
       assert.equal((await store.listJobs({ provider, boardId })).length, 2);
       const completedEvents = await prisma.outboxEvent.findMany({
         where: {
