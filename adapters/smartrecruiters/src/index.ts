@@ -180,24 +180,19 @@ export class SmartRecruitersAdapter implements ATSAdapter {
       );
     }
 
-    const detailAbortController = new AbortController();
-    const detailContext: AdapterExecutionContext = {
-      ...context,
-      signal: AbortSignal.any([context.signal, detailAbortController.signal]),
-    };
-
-    let jobs: JobDraft[];
-
-    try {
-      jobs = await mapWithConcurrency(response.content, DETAIL_CONCURRENCY, async (posting) => {
-        const detail = await this.fetchPostingDetail(parsedBoard, posting, detailContext);
+    const jobs = await mapWithConcurrency(
+      response.content,
+      DETAIL_CONCURRENCY,
+      async (posting, _index, signal) => {
+        const detail = await this.fetchPostingDetail(parsedBoard, posting, {
+          ...context,
+          signal,
+        });
 
         return this.normalizeJob(parsedBoard, posting, detail);
-      });
-    } catch (error) {
-      detailAbortController.abort();
-      throw error;
-    }
+      },
+      { signal: context.signal },
+    );
 
     const nextOffset = offset + response.content.length;
 
@@ -314,6 +309,15 @@ export class SmartRecruitersAdapter implements ATSAdapter {
 function parseOffset(cursor: string | undefined): number {
   if (cursor === undefined) {
     return 0;
+  }
+
+  if (!/^\d+$/u.test(cursor)) {
+    throw new AdapterError(
+      'smartrecruiters',
+      'fetch-jobs',
+      'INVALID_RESPONSE',
+      'SmartRecruiters cursor is invalid',
+    );
   }
 
   const offset = Number(cursor);

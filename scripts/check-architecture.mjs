@@ -32,7 +32,7 @@ const ALLOWED_DEPENDENCIES = new Map([
       '@relay/ingestion',
     ],
   ],
-  ['@relay/delivery', ['@relay/events']],
+  ['@relay/delivery', ['@relay/events', '@relay/transport']],
   [
     '@relay/adapter-utils',
     ['@relay/adapter-sdk', '@relay/async', '@relay/domain', '@relay/transport'],

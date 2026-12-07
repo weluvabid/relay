@@ -227,6 +227,10 @@ function parseOffset(cursor: string | undefined): number {
     return 0;
   }
 
+  if (!/^\d+$/u.test(cursor)) {
+    throw new AdapterError('lever', 'fetch-jobs', 'INVALID_RESPONSE', 'Lever cursor is invalid');
+  }
+
   const offset = Number(cursor);
 
   if (!Number.isSafeInteger(offset) || offset < 0) {

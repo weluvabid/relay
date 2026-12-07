@@ -48,7 +48,15 @@ export type DeliveryAttemptRow = {
   error: string | null;
 };
 
-export type OutboxClaimRow = { id: string; payload: unknown };
+export type OutboxClaimRow = {
+  id: string;
+  eventType: string;
+  version: number;
+  aggregateType: string;
+  aggregateId: string;
+  occurredAt: Date;
+  payload: unknown;
+};
 export type DeliveryClaimRow = {
   id: string;
   attempts: number;

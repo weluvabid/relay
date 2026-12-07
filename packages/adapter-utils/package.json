@@ -5,10 +5,11 @@
   "type": "module",
   "dependencies": {
     "@relay/adapter-sdk": "workspace:*",
+    "@relay/async": "workspace:*",
     "@relay/domain": "workspace:*",
     "@relay/transport": "workspace:*",
-    "zod": "4.6.7",
-    "@relay/async": "workspace:*"
+    "countries-list": "3.4.1",
+    "zod": "4.6.7"
   },
   "exports": {
     ".": "./src/index.ts"

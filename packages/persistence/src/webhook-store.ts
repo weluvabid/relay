@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { RelayEventSchema } from '@relay/events';
 import type {
   ClaimedWebhookDelivery,
+  RelayEvent,
   WebhookDeliveryAttemptRecord,
   WebhookDeliveryRecord,
   WebhookDeliveryStore,
@@ -53,14 +54,20 @@ export class PostgresWebhookStore
 
   async getQueueDepths(): Promise<{
     readonly outboxPending: number;
+    readonly outboxDeadLettered: number;
     readonly deliveriesPending: number;
   }> {
-    const [outboxPending, deliveriesPending] = await Promise.all([
-      this.prisma.outboxEvent.count({ where: { dispatchedAt: null } }),
-      this.prisma.webhookDelivery.count({ where: { status: 'pending' } }),
+    const [outboxPending, outboxDeadLettered, deliveriesPending] = await Promise.all([
+      this.prisma.outboxEvent.count({
+        where: { dispatchedAt: null, deadLetteredAt: null },
+      }),
+      this.prisma.outboxEvent.count({ where: { deadLetteredAt: { not: null } } }),
+      this.prisma.webhookDelivery.count({
+        where: { status: { in: ['pending', 'retry', 'delivering'] } },
+      }),
     ]);
 
-    return { outboxPending, deliveriesPending };
+    return { outboxPending, outboxDeadLettered, deliveriesPending };
   }
 
   async dispatchOutbox(
@@ -74,6 +81,7 @@ export class PostgresWebhookStore
           SELECT id
           FROM outbox_events
           WHERE dispatched_at IS NULL
+            AND dead_lettered_at IS NULL
             AND (lease_until IS NULL OR lease_until < clock_timestamp())
           ORDER BY created_at ASC, id ASC
           LIMIT ${limit}
@@ -85,13 +93,61 @@ export class PostgresWebhookStore
             attempts = event.attempts + 1
         FROM candidates
         WHERE event.id = candidates.id
-        RETURNING event.id, event.payload
+        RETURNING event.id, event.event_type AS "eventType", event.version,
+          event.aggregate_type AS "aggregateType", event.aggregate_id AS "aggregateId",
+          event.occurred_at AS "occurredAt", event.payload
       `);
 
-      const events = rows.map((row) => ({
-        id: row.id,
-        event: RelayEventSchema.parse(parseJson(row.payload)),
-      }));
+      const events: Array<{ readonly id: string; readonly event: RelayEvent }> = [];
+      const invalidEvents: Array<{ readonly id: string; readonly error: string }> = [];
+
+      for (const row of rows) {
+        try {
+          const event = RelayEventSchema.parse(parseJson(row.payload));
+
+          if (
+            row.id !== event.id ||
+            row.eventType !== event.type ||
+            row.version !== event.version ||
+            row.aggregateType !== event.aggregate.type ||
+            row.aggregateId !== event.aggregate.id ||
+            row.occurredAt.getTime() !== new Date(event.occurredAt).getTime()
+          ) {
+            throw new Error('Outbox metadata does not match the event payload');
+          }
+
+          events.push({ id: row.id, event });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+
+          invalidEvents.push({
+            id: row.id,
+            error: `Invalid outbox event payload: ${message}`.slice(0, 2_000),
+          });
+        }
+      }
+
+      for (const invalidEvent of invalidEvents) {
+        const updated = await tx.outboxEvent.updateMany({
+          where: {
+            id: invalidEvent.id,
+            leaseOwner: workerId,
+            dispatchedAt: null,
+            deadLetteredAt: null,
+          },
+          data: {
+            deadLetteredAt: new Date(),
+            leaseOwner: null,
+            leaseUntil: null,
+            lastError: invalidEvent.error,
+          },
+        });
+
+        if (updated.count !== 1) {
+          throw new Error(`Outbox event lease was lost while dead-lettering: ${invalidEvent.id}`);
+        }
+      }
+
       const subscriptions = await tx.webhookSubscription.findMany({
         where: { enabled: true },
         select: { id: true, eventTypes: true },
@@ -122,7 +178,7 @@ export class PostgresWebhookStore
         });
       }
 
-      return rows.length;
+      return events.length;
     });
 
     return claimed;

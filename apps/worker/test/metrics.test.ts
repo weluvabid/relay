@@ -55,7 +55,7 @@ await test('worker exposes iteration progress and failure state metrics', async 
   const logger = pino({ level: 'silent' });
   const store = {
     async getQueueDepths() {
-      return { outboxPending: 2, deliveriesPending: 3 };
+      return { outboxPending: 2, outboxDeadLettered: 1, deliveriesPending: 3 };
     },
   } as unknown as PostgresWebhookStore;
   const metrics = createWorkerMetrics(store, logger);
@@ -79,4 +79,7 @@ await test('worker exposes iteration progress and failure state metrics', async 
     /relay_worker_last_successful_iteration_timestamp_seconds(?:\{[^}]*\})? 1799999999/,
   );
   assert.match(exposition, /relay_worker_consecutive_failures(?:\{[^}]*\})? 2/);
+  assert.match(exposition, /relay_queue_pending\{[^}]*queue="outbox"[^}]*\} 2/);
+  assert.match(exposition, /relay_queue_pending\{[^}]*queue="outbox_dead_lettered"[^}]*\} 1/);
+  assert.match(exposition, /relay_queue_pending\{[^}]*queue="webhook_delivery"[^}]*\} 3/);
 });

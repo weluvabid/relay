@@ -82,6 +82,14 @@ await test(
 
       assert.equal(replayedPage.pagesFetched, firstPage.pagesFetched);
       assert.equal(replayedPage.jobsFetched, firstPage.jobsFetched);
+      await assert.rejects(
+        store.commitPage(run.id, {
+          jobs: [{ ...firstJob, title: 'Conflicting replay payload' }],
+          nextCursor: 'page-2',
+          committedAt: timestamp,
+        }),
+        /Conflicting replay for sync page/u,
+      );
 
       await assert.rejects(
         store.commitPage(run.id, {
@@ -179,6 +187,91 @@ await test(
         'job.updated',
       ]);
 
+      const enrichedJob: JobDraft = {
+        ...makeJob('preserve-optional-fields'),
+        description: 'A detailed description',
+        department: 'Engineering',
+        team: 'Platform',
+        employmentType: 'FULL_TIME',
+        locations: [{ name: 'Pune', countryCode: 'IN', workplaceType: 'ONSITE' }],
+        compensation: { currency: 'INR', minAmount: 1_000_000, interval: 'YEAR' },
+        publishedAt: '2026-11-01T00:00:00.000Z',
+        updatedAt: '2026-11-15T00:00:00.000Z',
+      };
+      const enrichedRun = await store.createRun({ provider, boardId, startedAt: timestamp });
+
+      await store.commitPage(enrichedRun.id, { jobs: [enrichedJob], committedAt: timestamp });
+      await store.finishRun(enrichedRun.id, { status: 'succeeded', completedAt: timestamp });
+
+      const {
+        description: _description,
+        department: _department,
+        team: _team,
+        compensation: _compensation,
+        publishedAt: _publishedAt,
+        updatedAt: _updatedAt,
+        ...sparseJobFields
+      } = enrichedJob;
+      const sparseRun = await store.createRun({ provider, boardId, startedAt: timestamp });
+
+      await store.commitPage(sparseRun.id, {
+        jobs: [
+          {
+            ...sparseJobFields,
+            title: 'Updated title with sparse provider data',
+            employmentType: 'UNKNOWN',
+          },
+        ],
+        committedAt: timestamp,
+      });
+      await store.finishRun(sparseRun.id, { status: 'succeeded', completedAt: timestamp });
+
+      const preservedJob = await prisma.job.findUnique({
+        where: {
+          provider_boardId_externalId: {
+            provider,
+            boardId,
+            externalId: 'preserve-optional-fields',
+          },
+        },
+      });
+
+      assert.equal(preservedJob?.title, 'Updated title with sparse provider data');
+      assert.equal(preservedJob?.description, enrichedJob.description);
+      assert.equal(preservedJob?.department, enrichedJob.department);
+      assert.equal(preservedJob?.team, enrichedJob.team);
+      assert.equal(preservedJob?.employmentType, 'FULL_TIME');
+      assert.deepEqual(preservedJob?.compensation, enrichedJob.compensation);
+      assert.equal(preservedJob?.publishedAt?.toISOString(), enrichedJob.publishedAt);
+      assert.equal(preservedJob?.updatedAt?.toISOString(), enrichedJob.updatedAt);
+      assert.deepEqual(preservedJob?.locations, enrichedJob.locations);
+      assert.equal(preservedJob?.revision, 2);
+
+      const replayRun = await store.createRun({ provider, boardId, startedAt: timestamp });
+
+      await store.commitPage(replayRun.id, {
+        jobs: [
+          {
+            ...sparseJobFields,
+            title: 'Updated title with sparse provider data',
+            employmentType: 'UNKNOWN',
+          },
+        ],
+        committedAt: timestamp,
+      });
+      await store.finishRun(replayRun.id, { status: 'succeeded', completedAt: timestamp });
+      const unchangedJob = await prisma.job.findUnique({
+        where: {
+          provider_boardId_externalId: {
+            provider,
+            boardId,
+            externalId: 'preserve-optional-fields',
+          },
+        },
+      });
+
+      assert.equal(unchangedJob?.revision, 2);
+
       const webhookStore = new PostgresWebhookStore(prisma, Buffer.alloc(32, 7).toString('base64'));
       const subscription = await webhookStore.create({
         url: 'https://receiver.example/relay',
@@ -195,10 +288,14 @@ await test(
 
       assert.match(storedWebhookSecret?.secret ?? '', /^enc:v1:/u);
       const expectedOutboxCount = await prisma.outboxEvent.count({
-        where: { dispatchedAt: null },
+        where: { dispatchedAt: null, deadLetteredAt: null },
       });
       const expectedDeliveryCount = await prisma.outboxEvent.count({
-        where: { dispatchedAt: null, eventType: { in: [...subscription.eventTypes] } },
+        where: {
+          dispatchedAt: null,
+          deadLetteredAt: null,
+          eventType: { in: [...subscription.eventTypes] },
+        },
       });
       const dispatched = await webhookStore.dispatchOutbox('integration-worker', 100, 30_000);
 
@@ -249,6 +346,10 @@ await test(
         'Receiver unavailable',
         false,
         503,
+      );
+      assert.equal(
+        (await webhookStore.getQueueDepths()).deliveriesPending,
+        expectedDeliveryCount - 1,
       );
 
       const crashedAttempt = (await webhookStore.claimDeliveries('crashed-worker', 1, 30_000))[0];
@@ -327,7 +428,9 @@ await test(
 
       assert.equal(deliveries.length, expectedDeliveryCount);
       assert.equal(deliveries.filter(({ status }) => status === 'delivered').length, 1);
-      assert.equal(deliveries.filter(({ status }) => status === 'dead').length, 2);
+      const deadDeliveries = deliveries.filter(({ status }) => status === 'dead');
+
+      assert.equal(deadDeliveries.length, expectedDeliveryCount - 1);
       const deliveredAttempts = await webhookStore.listAttempts(
         subscription.id,
         delivered.id,
@@ -408,6 +511,55 @@ await test(
 
       assert.equal(concurrentStoredJob?.revision, 1);
       assert.equal(concurrentEvents.length, 1);
+
+      const poisonEventId = randomUUID();
+      const mismatchedEventId = randomUUID();
+
+      await prisma.outboxEvent.createMany({
+        data: [
+          {
+            id: poisonEventId,
+            eventType: 'invalid.event',
+            version: 1,
+            aggregateType: 'test',
+            aggregateId: boardId,
+            dedupeKey: `test:invalid-outbox:${poisonEventId}`,
+            payload: { type: 'invalid.event', version: 1 },
+            occurredAt: new Date(timestamp),
+          },
+          {
+            id: mismatchedEventId,
+            eventType: 'job.updated',
+            version: 1,
+            aggregateType: 'job',
+            aggregateId: boardId,
+            dedupeKey: `test:mismatched-outbox:${mismatchedEventId}`,
+            payload: {
+              id: randomUUID(),
+              version: 1,
+              type: 'job.created',
+              aggregate: { type: 'job', id: boardId },
+              occurredAt: timestamp,
+              data: { job: {} },
+            },
+            occurredAt: new Date(timestamp),
+          },
+        ],
+      });
+      await webhookStore.dispatchOutbox('poison-worker', 100, 30_000);
+      const [poisonEvent, mismatchedEvent] = await Promise.all([
+        prisma.outboxEvent.findUnique({ where: { id: poisonEventId } }),
+        prisma.outboxEvent.findUnique({ where: { id: mismatchedEventId } }),
+      ]);
+
+      assert.ok(poisonEvent?.deadLetteredAt);
+      assert.match(poisonEvent?.lastError ?? '', /Invalid outbox event payload/u);
+      assert.ok(mismatchedEvent?.deadLetteredAt);
+      assert.match(mismatchedEvent?.lastError ?? '', /metadata does not match/u);
+      const finalQueueDepths = await webhookStore.getQueueDepths();
+
+      assert.equal(finalQueueDepths.outboxPending, 0);
+      assert.equal(finalQueueDepths.outboxDeadLettered, 2);
 
       await prisma.webhookSubscription.delete({ where: { id: subscription.id } });
     } finally {

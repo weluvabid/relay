@@ -96,3 +96,22 @@ await test('Lever offset pagination advances by the number of returned postings'
   assert.equal(requestedUrl, 'https://api.lever.co/v0/postings/acme?mode=json&skip=100&limit=100');
   assert.equal(result.nextCursor, undefined);
 });
+
+await test('Lever rejects non-decimal offset cursors before making a request', async () => {
+  let requested = false;
+  const adapter = new LeverAdapter({
+    httpClient: new HttpClient({
+      fetch: async () => {
+        requested = true;
+
+        return new Response('[]', { headers: { 'content-type': 'application/json' } });
+      },
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs({ provider: 'lever', boardId: 'acme' }, '1e2', context),
+    /Lever cursor is invalid/u,
+  );
+  assert.equal(requested, false);
+});

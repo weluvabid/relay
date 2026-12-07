@@ -1,3 +1,51 @@
+const IMF_FIXDATE_PATTERN =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/u;
+const RFC850_DATE_PATTERN =
+  /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT$/u;
+const ASCTIME_DATE_PATTERN =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: [1-9]|\d{2}) \d{2}:\d{2}:\d{2} \d{4}$/u;
+
+/** Parse the HTTP Retry-After header into a non-negative millisecond delay. */
+export function parseRetryAfter(
+  value: string | null,
+  nowMilliseconds = Date.now(),
+): number | undefined {
+  if (value === null || value.trim().length === 0) {
+    return undefined;
+  }
+
+  const normalized = value.trim();
+
+  if (/^\d+$/u.test(normalized)) {
+    const seconds = Number(normalized);
+
+    return Number.isSafeInteger(seconds) && seconds <= Number.MAX_SAFE_INTEGER / 1_000
+      ? seconds * 1_000
+      : undefined;
+  }
+
+  // Date.parse accepts non-date numeric strings such as decimals and exponents.
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/iu.test(normalized)) {
+    return undefined;
+  }
+
+  if (
+    !IMF_FIXDATE_PATTERN.test(normalized) &&
+    !RFC850_DATE_PATTERN.test(normalized) &&
+    !ASCTIME_DATE_PATTERN.test(normalized)
+  ) {
+    return undefined;
+  }
+
+  const timestamp = Date.parse(normalized);
+
+  if (Number.isNaN(timestamp) || !Number.isFinite(nowMilliseconds)) {
+    return undefined;
+  }
+
+  return Math.max(0, timestamp - nowMilliseconds);
+}
+
 export type HttpRequestErrorCode =
   | 'ABORTED'
   | 'HTTP_STATUS'
@@ -141,7 +189,7 @@ export class HttpClient {
 
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
-        const retryAfterMs = this.parseRetryAfter(response.headers.get('retry-after'));
+        const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
         const errorOptions =
           retryAfterMs === undefined
             ? { statusCode: response.status }
@@ -265,30 +313,6 @@ export class HttpClient {
     } finally {
       reader.releaseLock();
     }
-  }
-
-  private parseRetryAfter(value: string | null): number | undefined {
-    if (value === null || value.trim().length === 0) {
-      return undefined;
-    }
-
-    const seconds = Number(value);
-
-    if (
-      Number.isSafeInteger(seconds) &&
-      seconds >= 0 &&
-      seconds <= Number.MAX_SAFE_INTEGER / 1_000
-    ) {
-      return seconds * 1_000;
-    }
-
-    const timestamp = Date.parse(value);
-
-    if (Number.isNaN(timestamp)) {
-      return undefined;
-    }
-
-    return Math.max(0, timestamp - Date.now());
   }
 
   private toRequestError(

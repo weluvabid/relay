@@ -6,11 +6,13 @@ import { HttpRequestError } from '@relay/transport';
 
 import {
   createAdapterPage,
+  createLocation,
   createJobDraft,
   dateToIso,
   dedupeLocations,
   normalizeCompensation,
   normalizeCompensationInterval,
+  normalizeCountryCode,
   normalizeEmploymentType,
   normalizeWorkplaceType,
   parseAdapterEnvironment,
@@ -38,13 +40,20 @@ await test('employment and workplace normalization preserves unknown values', ()
     }),
     'UNSPECIFIED',
   );
-  assert.equal(normalizeCompensationInterval('two_weeks'), 'UNKNOWN');
+  assert.equal(normalizeCompensationInterval('two_weeks'), 'BIWEEK');
+  assert.equal(normalizeCompensationInterval('fortnightly'), 'BIWEEK');
+  assert.equal(normalizeCompensationInterval('every 2 weeks'), 'BIWEEK');
+  assert.equal(normalizeCompensationInterval('semi-monthly'), 'SEMIMONTH');
+  assert.equal(normalizeCompensationInterval('twice per month'), 'SEMIMONTH');
   assert.equal(normalizeCompensationInterval('per-week-salary'), 'WEEK');
 });
 
 await test('date normalization rejects unparseable provider dates', () => {
   assert.equal(dateToIso('2026-11-01T10:00:00Z'), '2026-11-01T10:00:00.000Z');
   assert.equal(dateToIso('Posted yesterday'), undefined);
+  assert.equal(dateToIso('2026-02-30'), undefined);
+  assert.equal(dateToIso('2026-11-01T10:00:00'), undefined);
+  assert.equal(dateToIso('2026-11-01'), '2026-11-01T00:00:00.000Z');
   assert.equal(dateToIso(undefined), undefined);
 });
 
@@ -125,16 +134,78 @@ await test('board verification reports unsupported when the provider cannot veri
   assert.equal(verification.jobCount, undefined);
 });
 
+await test('country normalization accepts only known ISO alpha-2 codes', () => {
+  assert.equal(normalizeCountryCode(' in '), 'IN');
+  assert.equal(normalizeCountryCode('US'), 'US');
+  assert.equal(normalizeCountryCode('IND'), undefined);
+  assert.equal(normalizeCountryCode('ZZ'), undefined);
+  assert.equal(normalizeCountryCode('XX'), undefined);
+  assert.equal(normalizeCountryCode('12'), undefined);
+});
+
+await test('location deduplication merges one uniquely identified city-only record with a named office', () => {
+  const deduped = dedupeLocations([
+    { name: 'Pune Office', city: 'Pune', workplaceType: 'ONSITE' },
+    {
+      name: 'Pune Office',
+      region: 'Maharashtra',
+      countryCode: 'in',
+      workplaceType: 'ONSITE',
+    },
+  ]);
+
+  assert.deepEqual(deduped, [
+    {
+      name: 'Pune Office',
+      city: 'Pune',
+      region: 'Maharashtra',
+      countryCode: 'IN',
+      workplaceType: 'ONSITE',
+    },
+  ]);
+});
+
+await test('location deduplication does not merge different offices or ambiguous city-only records', () => {
+  const deduped = dedupeLocations([
+    { name: 'Pune Office A', city: 'Pune', countryCode: 'IN', workplaceType: 'ONSITE' },
+    { name: 'Pune Office B', city: 'Pune', countryCode: 'IN', workplaceType: 'ONSITE' },
+    { city: 'Pune', countryCode: 'IN', workplaceType: 'ONSITE' },
+  ]);
+
+  assert.equal(deduped.length, 3);
+});
+
+await test('location creation omits invalid country codes', () => {
+  assert.deepEqual(createLocation('Pune', 'ONSITE', { countryCode: 'in' }), {
+    name: 'Pune',
+    countryCode: 'IN',
+    workplaceType: 'ONSITE',
+  });
+  assert.deepEqual(createLocation('Pune', 'ONSITE', { countryCode: '12' }), {
+    name: 'Pune',
+    workplaceType: 'ONSITE',
+  });
+  assert.deepEqual(createLocation('Pune', 'ONSITE', { countryCode: 'ZZ' }), {
+    name: 'Pune',
+    workplaceType: 'ONSITE',
+  });
+});
+
 await test('location normalization deduplicates equivalent locations without collapsing distinct workplace types', () => {
   assert.deepEqual(
     dedupeLocations([
       { name: 'Pune', workplaceType: 'ONSITE' },
       { name: ' pune ', workplaceType: 'ONSITE' },
       { name: 'Pune', workplaceType: 'HYBRID' },
+      { name: 'Pune', city: 'West|India', workplaceType: 'ONSITE' },
+      { name: 'Pune', city: 'West', region: 'India', workplaceType: 'ONSITE' },
+      { name: 'Ｐｕｎｅ', workplaceType: 'ONSITE' },
     ]),
     [
       { name: 'Pune', workplaceType: 'ONSITE' },
       { name: 'Pune', workplaceType: 'HYBRID' },
+      { name: 'Pune', city: 'West|India', workplaceType: 'ONSITE' },
+      { name: 'Pune', city: 'West', region: 'India', workplaceType: 'ONSITE' },
     ],
   );
 });
@@ -146,10 +217,12 @@ await test('createJobDraft trims provider identity and titles before validation'
     canonicalUrl: 'https://jobs.example.test/req-123',
     applicationUrl: 'https://jobs.example.test/req-123/apply',
     title: '  Senior Engineer  ',
+    locations: [{ name: 'Pune', countryCode: 'in', workplaceType: 'ONSITE' }],
   });
 
   assert.equal(job.source.externalId, 'req-123');
   assert.equal(job.title, 'Senior Engineer');
+  assert.equal(job.locations[0]?.countryCode, 'IN');
 });
 
 await test('adapter page contract rejects cross-board jobs, duplicate IDs and non-advancing cursors', () => {

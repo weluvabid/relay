@@ -232,8 +232,7 @@ export class GreenhouseAdapter implements ATSAdapter {
     }
 
     const page = parsePositivePageParameter(url.searchParams.get('page'), 1, 'page');
-
-    parsePositivePageParameter(url.searchParams.get('per_page'), 100, 'per_page');
+    const pageSize = parsePositivePageParameter(url.searchParams.get('per_page'), 100, 'per_page');
 
     if (page <= 1) {
       throw new AdapterError(
@@ -241,6 +240,15 @@ export class GreenhouseAdapter implements ATSAdapter {
         'fetch-jobs',
         'INVALID_RESPONSE',
         'Greenhouse pagination cursor did not advance to a later page',
+      );
+    }
+
+    if (pageSize > 100) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Greenhouse pagination cursor exceeds the supported page size',
       );
     }
 
@@ -318,6 +326,15 @@ export class GreenhouseAdapter implements ATSAdapter {
 function parsePositivePageParameter(value: string | null, fallback: number, name: string): number {
   if (value === null) {
     return fallback;
+  }
+
+  if (!/^\d+$/u.test(value)) {
+    throw new AdapterError(
+      'greenhouse',
+      'fetch-jobs',
+      'INVALID_RESPONSE',
+      `Greenhouse pagination parameter ${name} is invalid`,
+    );
   }
 
   const parsed = Number(value);

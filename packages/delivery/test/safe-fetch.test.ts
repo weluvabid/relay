@@ -28,6 +28,10 @@ await test('public webhook address validation rejects private, local and reserve
 
   assert.equal(isPublicWebhookAddress('1.1.1.1'), true);
   assert.equal(isPublicWebhookAddress('8.8.8.8'), true);
+  assert.equal(isPublicWebhookAddress('192.0.0.9'), false);
+  assert.equal(isPublicWebhookAddress('999.1.1.1'), false);
+  assert.equal(isPublicWebhookAddress('127.1'), false);
+  assert.equal(isPublicWebhookAddress('0x7f.1'), false);
 });
 
 await test('public webhook address validation accepts only global-unicast IPv6', () => {
@@ -36,6 +40,9 @@ await test('public webhook address validation accepts only global-unicast IPv6',
   }
 
   assert.equal(isPublicWebhookAddress('2606:4700:4700::1111'), true);
+  assert.equal(isPublicWebhookAddress('::ffff:1.1.1.1'), false);
+  assert.equal(isPublicWebhookAddress('2001:4860::1%eth0'), false);
+  assert.equal(isPublicWebhookAddress('not-an-ip'), false);
 });
 
 await test('safe webhook fetch rejects HTTP and embedded credentials before DNS resolution', async () => {

@@ -14,6 +14,10 @@ export class Semaphore {
   private readonly limit: number;
 
   constructor(limit: number) {
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      throw new RangeError('Semaphore limit must be a positive safe integer');
+    }
+
     this.limit = limit;
   }
 

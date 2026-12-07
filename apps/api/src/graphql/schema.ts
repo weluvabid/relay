@@ -77,6 +77,8 @@ export const typeDefs = /* GraphQL */ `
     HOUR
     DAY
     WEEK
+    BIWEEK
+    SEMIMONTH
     MONTH
     YEAR
     UNKNOWN

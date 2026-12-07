@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import * as z from 'zod';
 
-import { HttpClient, HttpRequestError } from '../src/index.ts';
+import { HttpClient, HttpRequestError, parseRetryAfter } from '../src/index.ts';
 
 const payloadSchema = z.strictObject({ id: z.string(), title: z.string() });
 
@@ -147,4 +147,28 @@ await test('requestJson distinguishes request deadlines from caller cancellation
     client.requestJson({ url: 'https://api.example.test/jobs', timeoutMs: 5 }, payloadSchema),
     (error: unknown) => error instanceof HttpRequestError && error.code === 'TIMEOUT',
   );
+});
+
+await test('parseRetryAfter handles delta-seconds and HTTP dates without accepting numeric coercions', () => {
+  const now = Date.parse('2026-12-07T10:00:00.000Z');
+
+  assert.equal(parseRetryAfter('3', now), 3_000);
+  assert.equal(parseRetryAfter(' 0 ', now), 0);
+  assert.equal(parseRetryAfter('Mon, 07 Dec 2026 10:00:05 GMT', now), 5_000);
+  assert.equal(parseRetryAfter('Mon, 07 Dec 2026 09:59:55 GMT', now), 0);
+  assert.equal(parseRetryAfter(null, now), undefined);
+  assert.equal(parseRetryAfter('3.5', now), undefined);
+  assert.equal(parseRetryAfter('1e3', now), undefined);
+  assert.equal(parseRetryAfter('-1', now), undefined);
+  assert.equal(parseRetryAfter('not a date', now), undefined);
+  assert.equal(parseRetryAfter('2026-12-07', now), undefined);
+  assert.equal(
+    parseRetryAfter('Sunday, 06-Nov-94 08:49:37 GMT', Date.parse('Sun, 06 Nov 1994 08:49:37 GMT')),
+    0,
+  );
+  assert.equal(
+    parseRetryAfter('Sun Nov  6 08:49:37 1994', Date.parse('Sun, 06 Nov 1994 08:49:37 GMT')),
+    0,
+  );
+  assert.equal(parseRetryAfter('Mon, 07 Dec 2026 10:00:05 GMT', Number.NaN), undefined);
 });

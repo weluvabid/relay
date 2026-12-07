@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@relay/events": "workspace:*"
+    "@relay/events": "workspace:*",
+    "@relay/transport": "workspace:*",
+    "ipaddr.js": "2.5.0"
   },
   "exports": {
     ".": "./src/index.ts"

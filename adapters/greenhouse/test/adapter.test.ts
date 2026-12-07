@@ -137,6 +137,54 @@ await test('Greenhouse rejects pagination cursors outside its board jobs endpoin
   );
 });
 
+await test('Greenhouse rejects pagination cursors that exceed the provider page-size limit', async () => {
+  let requested = false;
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async () => {
+        requested = true;
+
+        return new Response('{}');
+      },
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs(
+      { provider: 'greenhouse', boardId: 'acme' },
+      'https://boards-api.greenhouse.io/v1/boards/acme/jobs?page=2&per_page=100000',
+      context,
+    ),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message === 'Greenhouse pagination cursor exceeds the supported page size',
+  );
+  assert.equal(requested, false);
+});
+
+await test('Greenhouse rejects non-decimal pagination parameters', async () => {
+  let requested = false;
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async () => {
+        requested = true;
+
+        return new Response('{}');
+      },
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs(
+      { provider: 'greenhouse', boardId: 'acme' },
+      'https://boards-api.greenhouse.io/v1/boards/acme/jobs?page=2&per_page=1e2',
+      context,
+    ),
+    /Greenhouse pagination parameter per_page is invalid/u,
+  );
+  assert.equal(requested, false);
+});
+
 await test('Greenhouse rejects a missing next link when metadata reports more jobs', async () => {
   const adapter = new GreenhouseAdapter({
     httpClient: new HttpClient({

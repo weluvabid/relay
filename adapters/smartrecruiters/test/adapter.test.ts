@@ -362,3 +362,22 @@ await test('SmartRecruiters rejects pagination pages that skip records or repeat
       error instanceof Error && error.message.includes('inconsistent pagination page'),
   );
 });
+
+await test('SmartRecruiters rejects non-decimal offset cursors before making a request', async () => {
+  let requested = false;
+  const adapter = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async () => {
+        requested = true;
+
+        return new Response('{}', { headers: { 'content-type': 'application/json' } });
+      },
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs({ provider: 'smartrecruiters', boardId: 'acme' }, '0x64', context),
+    /SmartRecruiters cursor is invalid/u,
+  );
+  assert.equal(requested, false);
+});

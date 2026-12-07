@@ -40,3 +40,88 @@ await test('mapWithConcurrency rejects invalid concurrency and propagates mapper
     /mapper failed/,
   );
 });
+
+await test('mapWithConcurrency stops scheduling after failure and drains active work', async () => {
+  const started: number[] = [];
+  let active = 0;
+  let maximum = 0;
+  let drained = false;
+
+  await assert.rejects(
+    mapWithConcurrency([0, 1, 2, 3, 4], 2, async (value, _index, signal) => {
+      started.push(value);
+      active += 1;
+      maximum = Math.max(maximum, active);
+
+      try {
+        if (value === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          throw new Error('first failure');
+        }
+
+        await new Promise((resolve) => {
+          if (signal.aborted) {
+            resolve(undefined);
+
+            return;
+          }
+
+          signal.addEventListener('abort', () => resolve(undefined), { once: true });
+        });
+        drained = true;
+
+        return value;
+      } finally {
+        active -= 1;
+      }
+    }),
+    /first failure/,
+  );
+
+  assert.deepEqual(started, [0, 1]);
+  assert.equal(maximum, 2);
+  assert.equal(active, 0);
+  assert.equal(drained, true);
+});
+
+await test('mapWithConcurrency stops scheduling and drains when the caller aborts', async () => {
+  const controller = new AbortController();
+  const started: number[] = [];
+
+  const pending = mapWithConcurrency(
+    [0, 1, 2],
+    2,
+    async (value, _index, signal) => {
+      started.push(value);
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) {
+          resolve();
+
+          return;
+        }
+
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+
+      return value;
+    },
+    { signal: controller.signal },
+  );
+
+  controller.abort(new Error('caller cancelled'));
+  await assert.rejects(pending, /caller cancelled/);
+  assert.deepEqual(started, [0, 1]);
+});
+
+await test('mapWithConcurrency preserves an undefined mapper rejection as the first failure', async () => {
+  await assert.rejects(
+    mapWithConcurrency([0, 1], 2, async (value) => {
+      if (value === 0) throw undefined;
+
+      await new Promise((resolve) => setTimeout(resolve, 1));
+
+      return value;
+    }),
+    (error: unknown) => error === undefined,
+  );
+});

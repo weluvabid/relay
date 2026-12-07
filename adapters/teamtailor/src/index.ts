@@ -211,6 +211,58 @@ export class TeamtailorAdapter implements ATSAdapter {
       );
     }
 
+    const allowedQueryParameters = new Set([
+      'page[after]',
+      'page[size]',
+      'filter[status]',
+      'include',
+    ]);
+    const queryKeys = [...url.searchParams.keys()];
+
+    if (
+      queryKeys.some((key) => !allowedQueryParameters.has(key)) ||
+      [...allowedQueryParameters].some((key) => url.searchParams.getAll(key).length > 1)
+    ) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Teamtailor pagination cursor contains unsupported query parameters',
+      );
+    }
+
+    const after = url.searchParams.get('page[after]');
+    const pageSize = url.searchParams.get('page[size]');
+    const status = url.searchParams.get('filter[status]');
+    const include = url.searchParams.get('include');
+
+    if (
+      after === null ||
+      after.trim().length === 0 ||
+      (pageSize !== null && pageSize !== '30') ||
+      (status !== null && status !== 'published') ||
+      (include !== null && include !== 'department,locations')
+    ) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Teamtailor pagination cursor contains invalid pagination state',
+      );
+    }
+
+    if (pageSize === null) {
+      url.searchParams.set('page[size]', '30');
+    }
+
+    if (status === null) {
+      url.searchParams.set('filter[status]', 'published');
+    }
+
+    if (include === null) {
+      url.searchParams.set('include', 'department,locations');
+    }
+
     return url;
   }
 

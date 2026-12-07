@@ -45,9 +45,9 @@ export class IngestionService {
     this.now = dependencies.now ?? (() => new Date());
     this.random = dependencies.random ?? Math.random;
     this.sleep = dependencies.sleep ?? abortableSleep;
-    this.globalGate = new Semaphore(this.options.maxConcurrentBoards);
 
     validateSyncOptions(this.options);
+    this.globalGate = new Semaphore(this.options.maxConcurrentBoards);
 
     for (const provider of this.adapters.keys()) {
       this.providerGates.set(provider, new Semaphore(this.options.maxConcurrentPerProvider));

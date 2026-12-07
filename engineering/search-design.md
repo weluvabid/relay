@@ -1,0 +1,80 @@
+# Job search design (internal proposal)
+
+## Current capability
+
+Relay supports provider/board filtering and offset pagination through REST and GraphQL. It does not currently support text queries over job title or description. The CLI also has no query-based job search.
+
+## Goals
+
+- Search normalized jobs across all providers with deterministic ranking.
+- Support title, description, department, team, and company-name queries.
+- Support structured filters without turning search into an ATS-specific query language.
+- Preserve existing list APIs; search is a distinct operation with its own contract.
+- Keep indexing synchronous with job writes through PostgreSQL-maintained indexes.
+
+## Proposed query contract
+
+`JobSearchInput`:
+
+- `query`: required non-blank text, bounded to 256 UTF-8 bytes after normalization.
+- `provider`: optional provider filter.
+- `boardId`: optional board filter.
+- `employmentTypes`: optional set of canonical employment types.
+- `countryCodes`: optional ISO Alpha-2 set.
+- `workplaceTypes`: optional set of canonical workplace types.
+- `publishedAfter` / `publishedBefore`: optional ISO timestamps.
+- `limit`: default 20, maximum 50.
+- `cursor`: opaque keyset cursor; no arbitrary offset parameter in the search API.
+
+The first release should not promise geospatial radius search, synonym expansion, semantic/vector search, or fuzzy matching over full descriptions.
+
+## PostgreSQL indexing
+
+1. Add the `pg_trgm` extension through a dedicated migration.
+2. Add a stored generated `tsvector` column for title, description, department, and team, using an explicit `simple` text-search configuration. Weight title highest, department/team next, and description lowest.
+3. Add a GIN index on the generated search document.
+4. Add trigram GIN indexes on `jobs.title` and `boards.company_name` for partial title/company matching.
+5. Keep company name in the board relation rather than duplicating it into every job row. Join boards for company filtering/ranking; index the board field independently.
+6. Location filtering should initially use the canonical JSON location values with bounded predicates. If query plans show this becoming a bottleneck, introduce a normalized `job_locations` relation rather than prematurely duplicating the current JSON model.
+
+The search document is updated automatically when the indexed job columns change. No application-side indexing queue is required for the first implementation.
+
+## Query and ranking
+
+- Parse user input with `websearch_to_tsquery('simple', query)` so quoted phrases and OR syntax work without exposing raw `tsquery` syntax.
+- Compute full-text rank over the weighted document.
+- Compute title trigram similarity and company-name trigram similarity separately.
+- Combine scores with explicit weights; exact title and title-prefix matches must outrank description-only matches.
+- Apply structured filters before pagination.
+- Use deterministic tie-breakers: score descending, `published_at` descending with nulls last, then `(provider, board_id, external_id)` ascending.
+- Keep fuzzy matching bounded to title and company fields; do not use a global trigram scan over descriptions.
+
+Weights must be calibrated against a fixture corpus before release. Do not hard-code claims of relevance quality without ranking tests.
+
+## Pagination and consistency
+
+Use keyset pagination over the deterministic sort tuple. The cursor must include the query fingerprint, normalized filters, last rank, publication timestamp, and canonical job identity, and must be signed or authenticated so clients cannot alter its contents.
+
+A search cursor is valid only for the exact normalized query/filter fingerprint. Reject mismatched cursors. Cap cursor size and query size. Search results are eventually consistent across concurrent ingestion; a row updated between pages can move in ranking. The initial contract should document this and rely on stable tie-breakers plus client-side ID deduplication rather than holding long-lived database snapshots.
+
+## API placement
+
+- Add a dedicated `searchJobs` application use case and persistence query contract.
+- Expose `GET /v1/jobs/search` with the same authentication and response conventions as existing REST routes.
+- Expose a GraphQL `searchJobs(input: JobSearchInput!)` field returning a page and opaque cursor.
+- Add `relay jobs search` to the CLI after REST/GraphQL semantics are stable.
+- Do not overload `listJobs`; its existing provider/board filters and offset pagination remain backward compatible.
+
+## Acceptance tests
+
+- Exact title, title prefix, phrase, OR query, description-only, department/team, and company-name matches.
+- Ranking order and deterministic tie-breaking.
+- Filter combinations, empty result sets, and malformed/oversized query rejection.
+- Cursor tampering, query mismatch, expired/oversized cursor, and repeated cursor handling.
+- Concurrent updates between pages and duplicate-result behaviour.
+- `EXPLAIN (ANALYZE, BUFFERS)` on representative data volumes; verify GIN/trigram index use and bounded query latency.
+- Ingestion updates correctly refresh the generated search document without a separate indexing worker.
+
+## Explicitly deferred
+
+Semantic/vector search, geospatial distance search, synonyms, typo correction outside title/company, saved searches, alerts, and external search services. Revisit only with evidence that PostgreSQL FTS plus trigram matching is insufficient.

@@ -231,28 +231,19 @@ export class WorkdayAdapter implements ATSAdapter {
         partitionedAtBoundary = true;
       }
 
-      const detailAbortController = new AbortController();
-      const detailContext: AdapterExecutionContext = {
-        ...context,
-        signal: AbortSignal.any([context.signal, detailAbortController.signal]),
-      };
+      const jobs = await mapWithConcurrency(
+        response.jobPostings,
+        WORKDAY_DETAIL_CONCURRENCY,
+        async (posting, _index, signal) => {
+          const detail = await this.fetchPostingDetail(details, posting, {
+            ...context,
+            signal,
+          });
 
-      let jobs: JobDraft[];
-
-      try {
-        jobs = await mapWithConcurrency(
-          response.jobPostings,
-          WORKDAY_DETAIL_CONCURRENCY,
-          async (posting) => {
-            const detail = await this.fetchPostingDetail(details, posting, detailContext);
-
-            return this.normalizeJob(parsedBoard, details, posting, detail);
-          },
-        );
-      } catch (error) {
-        detailAbortController.abort();
-        throw error;
-      }
+          return this.normalizeJob(parsedBoard, details, posting, detail);
+        },
+        { signal: context.signal },
+      );
 
       const nextOffset = query.offset + WORKDAY_PAGE_SIZE;
       const hasMore =

@@ -196,6 +196,7 @@ model SyncPage {
   runId       String   @map("run_id")
   cursorKey   String   @map("cursor_key")
   nextCursor  String?  @map("next_cursor")
+  contentHash String   @default("") @map("content_hash")
   committedAt DateTime @db.Timestamptz(3) @map("committed_at")
   syncRun     SyncRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
 
@@ -204,23 +205,25 @@ model SyncPage {
 }
 
 model OutboxEvent {
-  id           String            @id
-  eventType    String            @map("event_type")
-  version      Int               @default(1)
-  aggregateType String           @map("aggregate_type")
-  aggregateId  String            @map("aggregate_id")
-  dedupeKey    String            @unique @map("dedupe_key")
-  payload      Json
-  occurredAt   DateTime          @db.Timestamptz(3) @map("occurred_at")
-  createdAt    DateTime          @default(now()) @db.Timestamptz(3) @map("created_at")
-  dispatchedAt DateTime?         @db.Timestamptz(3) @map("dispatched_at")
-  leaseOwner   String?           @map("lease_owner")
-  leaseUntil   DateTime?         @db.Timestamptz(3) @map("lease_until")
-  attempts     Int               @default(0)
-  lastError    String?           @map("last_error")
-  deliveries   WebhookDelivery[]
+  id              String            @id
+  eventType       String            @map("event_type")
+  version         Int               @default(1)
+  aggregateType   String            @map("aggregate_type")
+  aggregateId     String            @map("aggregate_id")
+  dedupeKey       String            @unique @map("dedupe_key")
+  payload         Json
+  occurredAt      DateTime          @db.Timestamptz(3) @map("occurred_at")
+  createdAt       DateTime          @default(now()) @db.Timestamptz(3) @map("created_at")
+  dispatchedAt    DateTime?         @db.Timestamptz(3) @map("dispatched_at")
+  deadLetteredAt  DateTime?         @db.Timestamptz(3) @map("dead_lettered_at")
+  leaseOwner      String?           @map("lease_owner")
+  leaseUntil      DateTime?         @db.Timestamptz(3) @map("lease_until")
+  attempts        Int               @default(0)
+  lastError       String?           @map("last_error")
+  deliveries      WebhookDelivery[]
 
-  @@index([dispatchedAt, leaseUntil, createdAt])
+  @@index([dispatchedAt, leaseUntil, createdAt], map: "outbox_events_dispatch_idx")
+  @@index([deadLetteredAt], map: "outbox_events_dead_lettered_at_idx")
   @@map("outbox_events")
 }
 

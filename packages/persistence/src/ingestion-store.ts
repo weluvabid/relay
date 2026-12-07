@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { JobDraftSchema } from '@relay/domain';
 import type { JobDraft } from '@relay/domain';
@@ -104,6 +104,9 @@ export class PostgresIngestionStore implements IngestionStore {
   async commitPage(runId: string, input: CommitSyncPageInput): Promise<SyncRun> {
     const parsedJobs = input.jobs.map((job) => JobDraftSchema.parse(job));
     const cursorKey = input.cursor === undefined ? 'initial' : `cursor:${input.cursor}`;
+    const contentHash = createHash('sha256')
+      .update(stableSerialize({ jobs: parsedJobs, nextCursor: input.nextCursor ?? null }))
+      .digest('hex');
 
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -128,6 +131,13 @@ export class PostgresIngestionStore implements IngestionStore {
         });
 
         if (existingPage !== null) {
+          if (
+            existingPage.nextCursor !== (input.nextCursor ?? null) ||
+            (existingPage.contentHash !== '' && existingPage.contentHash !== contentHash)
+          ) {
+            throw new Error(`Conflicting replay for sync page ${runId}/${cursorKey}`);
+          }
+
           return toSyncRun(run);
         }
 
@@ -195,18 +205,20 @@ export class PostgresIngestionStore implements IngestionStore {
             ':',
           );
           const existing = existingByExternalId.get(job.source.externalId);
+          const persistedJob = mergeJobDraft(existing?.job, job);
           const changed =
-            existing === undefined || JSON.stringify(existing.job) !== JSON.stringify(job);
+            existing === undefined ||
+            stableSerialize(existing.job) !== stableSerialize(persistedJob);
           const eventType =
             existing === undefined ? 'job.created' : changed ? 'job.updated' : undefined;
           const revision = existing === undefined ? 1 : existing.revision + (changed ? 1 : 0);
 
           if (changed) {
-            await upsertJob(tx, job, revision);
+            await upsertJob(tx, persistedJob, revision);
             // Pages can contain duplicate external IDs. Keep the in-memory
             // view current so later entries retain the same revision/event
             // behavior as sequential database reads.
-            existingByExternalId.set(job.source.externalId, { job, revision });
+            existingByExternalId.set(job.source.externalId, { job: persistedJob, revision });
           }
 
           if (eventType !== undefined) {
@@ -220,8 +232,8 @@ export class PostgresIngestionStore implements IngestionStore {
             };
             const event =
               eventType === 'job.created'
-                ? createJobCreatedEvent(metadata, job)
-                : createJobUpdatedEvent(metadata, job);
+                ? createJobCreatedEvent(metadata, persistedJob)
+                : createJobUpdatedEvent(metadata, persistedJob);
             const outbox = createOutboxWrite({
               event,
               dedupeKey: `job:${aggregateId}:revision:${revision}`,
@@ -261,6 +273,7 @@ export class PostgresIngestionStore implements IngestionStore {
             runId,
             cursorKey,
             nextCursor: input.nextCursor ?? null,
+            contentHash,
             committedAt: new Date(input.committedAt),
           },
         });
@@ -293,6 +306,15 @@ export class PostgresIngestionStore implements IngestionStore {
       ]);
 
       if (page !== null && run !== null) {
+        if (
+          page.nextCursor !== (input.nextCursor ?? null) ||
+          (page.contentHash !== '' && page.contentHash !== contentHash)
+        ) {
+          throw new Error(`Conflicting replay for sync page ${runId}/${cursorKey}`, {
+            cause: error,
+          });
+        }
+
         return toSyncRun(run);
       }
 
@@ -408,6 +430,52 @@ export class PostgresIngestionStore implements IngestionStore {
 
     return jobs.map(toJobDraft);
   }
+}
+
+function stableSerialize(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+
+  if (Array.isArray(value)) {
+    return `[${value.map(stableSerialize).join(',')}]`;
+  }
+
+  const entries = Object.entries(value)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+
+  return `{${entries
+    .map(([key, entryValue]) => `${JSON.stringify(key)}:${stableSerialize(entryValue)}`)
+    .join(',')}}`;
+}
+
+function mergeJobDraft(existing: JobDraft | undefined, incoming: JobDraft): JobDraft {
+  if (existing === undefined) {
+    return incoming;
+  }
+
+  return {
+    ...incoming,
+    ...(incoming.description === undefined && existing.description !== undefined
+      ? { description: existing.description }
+      : {}),
+    ...(incoming.department === undefined && existing.department !== undefined
+      ? { department: existing.department }
+      : {}),
+    ...(incoming.team === undefined && existing.team !== undefined ? { team: existing.team } : {}),
+    ...(incoming.compensation === undefined && existing.compensation !== undefined
+      ? { compensation: existing.compensation }
+      : {}),
+    ...(incoming.publishedAt === undefined && existing.publishedAt !== undefined
+      ? { publishedAt: existing.publishedAt }
+      : {}),
+    ...(incoming.updatedAt === undefined && existing.updatedAt !== undefined
+      ? { updatedAt: existing.updatedAt }
+      : {}),
+    employmentType:
+      incoming.employmentType === 'UNKNOWN' ? existing.employmentType : incoming.employmentType,
+  };
 }
 
 async function upsertJob(

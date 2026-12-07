@@ -60,6 +60,22 @@ await test('job drafts preserve optional fields as absent and accept multiple lo
   assert.equal('compensation' in parsed, false);
 });
 
+await test('job location country codes are normalized to uppercase without rejecting legacy casing', () => {
+  const parsed = JobDraftSchema.parse({
+    ...validJobDraft,
+    locations: [{ city: 'Pune', countryCode: 'in', workplaceType: 'HYBRID' }],
+  });
+
+  assert.equal(parsed.locations[0]?.countryCode, 'IN');
+  assert.equal(
+    JobDraftSchema.safeParse({
+      ...validJobDraft,
+      locations: [{ city: 'Pune', countryCode: '12', workplaceType: 'HYBRID' }],
+    }).success,
+    false,
+  );
+});
+
 await test('job drafts require timezone-qualified dates and reject invalid URLs and enums', () => {
   assert.equal(
     JobDraftSchema.safeParse({ ...validJobDraft, publishedAt: '2026-12-06T10:00:00' }).success,

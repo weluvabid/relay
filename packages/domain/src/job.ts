@@ -36,6 +36,8 @@ export const CompensationIntervalSchema = z.enum([
   'HOUR',
   'DAY',
   'WEEK',
+  'BIWEEK',
+  'SEMIMONTH',
   'MONTH',
   'YEAR',
   'UNKNOWN',
@@ -55,7 +57,11 @@ export const JobLocationSchema = z
     name: NonBlankStringSchema.optional(),
     city: NonBlankStringSchema.optional(),
     region: NonBlankStringSchema.optional(),
-    countryCode: z.string().length(2).optional(),
+    countryCode: z
+      .string()
+      .regex(/^[A-Za-z]{2}$/u)
+      .transform((value) => value.toUpperCase())
+      .optional(),
     workplaceType: WorkplaceTypeSchema,
   })
   .readonly();

@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 
 import type { ClaimedWebhookDelivery, WebhookDeliveryStore } from '@relay/events';
+import { parseRetryAfter } from '@relay/transport';
 import { createSafeWebhookFetch, WebhookDestinationError } from './safe-fetch.ts';
 
 export {
@@ -257,7 +258,10 @@ export class WebhookDispatcher {
         response.status === 425 ||
         response.status === 429 ||
         response.status >= 500;
-      const retryAfter = parseRetryAfter(response.headers.get('retry-after'), this.options.now());
+      const retryAfter = parseRetryAfter(
+        response.headers.get('retry-after'),
+        this.options.now().getTime(),
+      );
 
       outcome = await this.fail(
         delivery,
@@ -313,22 +317,6 @@ export class WebhookDispatcher {
 
     return terminal ? 'dead' : 'retry';
   }
-}
-
-function parseRetryAfter(value: string | null, now: Date): number | undefined {
-  if (value === null) {
-    return undefined;
-  }
-
-  const seconds = Number(value);
-
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.floor(seconds * 1_000);
-  }
-
-  const date = Date.parse(value);
-
-  return Number.isNaN(date) ? undefined : Math.max(0, date - now.getTime());
 }
 
 function errorMessage(error: unknown): string {

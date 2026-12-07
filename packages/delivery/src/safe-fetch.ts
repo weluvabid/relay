@@ -1,7 +1,13 @@
-import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
-import { request as httpsRequest } from 'node:https';
 import type { IncomingHttpHeaders } from 'node:http';
+import { lookup } from 'node:dns/promises';
+import { request as httpsRequest } from 'node:https';
+import { isIP } from 'node:net';
+
+import * as ipaddrNamespace from 'ipaddr.js';
+
+// ipaddr.js is CommonJS; Node exposes its module.exports object as the ESM default.
+const ipaddr =
+  (ipaddrNamespace as unknown as { default?: typeof ipaddrNamespace }).default ?? ipaddrNamespace;
 
 export class WebhookDestinationError extends Error {
   constructor(message: string) {
@@ -27,120 +33,26 @@ const resolveAddresses: WebhookAddressResolver = async (hostname) => {
   return lookup(hostname, { all: true, verbatim: true });
 };
 
-function ipv4ToNumber(address: string): number | undefined {
-  const parts = address.split('.').map(Number);
-
-  if (
-    parts.length !== 4 ||
-    parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)
-  ) {
-    return undefined;
-  }
-
-  return parts.reduce((value, part) => (value * 256 + part) >>> 0, 0);
-}
-
-function inIpv4Range(address: number, network: number, prefix: number): boolean {
-  const mask = prefix === 0 ? 0 : (0xffff_ffff << (32 - prefix)) >>> 0;
-
-  return (address & mask) === (network & mask);
-}
-
-function expandIpv6(address: string): bigint | undefined {
-  const normalized = address.toLowerCase().split('%', 1)[0];
-
-  if (normalized === undefined || normalized.length === 0) {
-    return undefined;
-  }
-
-  const halves = normalized.split('::');
-
-  if (halves.length > 2) {
-    return undefined;
-  }
-
-  const parseHalf = (half: string): string[] => (half.length === 0 ? [] : half.split(':'));
-  const left = parseHalf(halves[0] ?? '');
-  const right = parseHalf(halves[1] ?? '');
-  const groups = [...left, ...right];
-
-  if (groups.some((group) => !/^[0-9a-f]{1,4}$/u.test(group))) {
-    return undefined;
-  }
-
-  const missing = 8 - groups.length;
-
-  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) {
-    return undefined;
-  }
-
-  const expanded = halves.length === 1 ? groups : [...left, ...Array(missing).fill('0'), ...right];
-
-  return expanded.reduce((value, group) => (value << 16n) | BigInt(`0x${group}`), 0n);
-}
-
 export function isPublicWebhookAddress(address: string): boolean {
-  const family = isIP(address);
-
-  if (family === 4) {
-    const value = ipv4ToNumber(address);
-
-    if (value === undefined) {
-      return false;
-    }
-
-    const denied: readonly [string, number][] = [
-      ['0.0.0.0', 8],
-      ['10.0.0.0', 8],
-      ['100.64.0.0', 10],
-      ['127.0.0.0', 8],
-      ['169.254.0.0', 16],
-      ['172.16.0.0', 12],
-      ['192.0.0.0', 24],
-      ['192.0.2.0', 24],
-      ['192.88.99.0', 24],
-      ['192.168.0.0', 16],
-      ['198.18.0.0', 15],
-      ['198.51.100.0', 24],
-      ['203.0.113.0', 24],
-      ['224.0.0.0', 4],
-      ['240.0.0.0', 4],
-    ];
-
-    return denied.every(([network, prefix]) => {
-      const networkValue = ipv4ToNumber(network);
-
-      return networkValue === undefined || !inIpv4Range(value, networkValue, prefix);
-    });
+  // ipaddr.js intentionally accepts legacy inet_aton IPv4 forms in its general
+  // parser. DNS resolver output must be canonical four-part decimal instead.
+  if (ipaddr.IPv4.isValidFourPartDecimal(address)) {
+    return ipaddr.IPv4.parse(address).range() === 'unicast';
   }
 
-  if (family !== 6) {
+  if (!ipaddr.IPv6.isValid(address)) {
     return false;
   }
 
-  const value = expandIpv6(address);
+  const ipv6 = ipaddr.IPv6.parse(address);
 
-  if (value === undefined) {
-    return false;
-  }
-
-  // Only global unicast (2000::/3) is accepted. Special-purpose, transition,
-  // documentation and IPv4-mapped ranges are excluded explicitly.
-  const globalUnicast = value >> 125n === 1n;
-  const denied = [
-    ['2001:db8::', 32],
-    ['2001::', 23],
-    ['2002::', 16],
-  ] as const;
-
+  // Restrict IPv6 to global unicast and reject scoped or mapped forms. Mapped
+  // addresses are intentionally rejected rather than reinterpreted as IPv4.
   return (
-    globalUnicast &&
-    denied.every(([network, prefix]) => {
-      const networkValue = expandIpv6(network);
-      const shift = BigInt(128 - prefix);
-
-      return networkValue === undefined || value >> shift !== networkValue >> shift;
-    })
+    ipv6.zoneId === undefined &&
+    !ipv6.isIPv4MappedAddress() &&
+    ipv6.range() === 'unicast' &&
+    ipv6.match(ipaddr.IPv6.parse('2000::'), 3)
   );
 }
 

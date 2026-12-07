@@ -92,7 +92,7 @@ export function createWorkerMetrics(store: PostgresWebhookStore, logger: Logger)
   });
   const queueDepth = new Gauge({
     name: 'relay_queue_pending',
-    help: 'Number of pending items by durable queue.',
+    help: 'Number of items by durable queue state.',
     labelNames: ['queue'] as const,
     registers: [registry],
     async collect() {
@@ -100,6 +100,7 @@ export function createWorkerMetrics(store: PostgresWebhookStore, logger: Logger)
         const depths = await store.getQueueDepths();
 
         this.set({ queue: 'outbox' }, depths.outboxPending);
+        this.set({ queue: 'outbox_dead_lettered' }, depths.outboxDeadLettered);
         this.set({ queue: 'webhook_delivery' }, depths.deliveriesPending);
       } catch (error) {
         queueDepthCollectionErrors.inc();
@@ -109,6 +110,7 @@ export function createWorkerMetrics(store: PostgresWebhookStore, logger: Logger)
   });
 
   queueDepth.labels('outbox').set(0);
+  queueDepth.labels('outbox_dead_lettered').set(0);
   queueDepth.labels('webhook_delivery').set(0);
 
   return {
