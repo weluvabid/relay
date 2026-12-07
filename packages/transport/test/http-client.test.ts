@@ -163,6 +163,10 @@ await test('parseRetryAfter handles delta-seconds and HTTP dates without accepti
   assert.equal(parseRetryAfter('-1', now), undefined);
   assert.equal(parseRetryAfter('not a date', now), undefined);
   assert.equal(parseRetryAfter('2026-12-07', now), undefined);
+  assert.equal(parseRetryAfter('Tue, 07 Dec 2026 10:00:05 GMT', now), undefined);
+  assert.equal(parseRetryAfter('Mon, 32 Dec 2026 10:00:05 GMT', now), undefined);
+  assert.equal(parseRetryAfter('9007199254740992', now), undefined);
+  assert.equal(parseRetryAfter('1.0', now), undefined);
   assert.equal(
     parseRetryAfter('Sunday, 06-Nov-94 08:49:37 GMT', Date.parse('Sun, 06 Nov 1994 08:49:37 GMT')),
     0,

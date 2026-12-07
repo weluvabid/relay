@@ -3,30 +3,21 @@ export function parseRetryAfter(
   value: string | null,
   nowMilliseconds = Date.now(),
 ): number | undefined {
-  if (value === null || value.trim().length === 0) {
+  if (value === null || value.trim().length === 0 || !Number.isFinite(nowMilliseconds)) {
     return undefined;
   }
 
   const normalized = value.trim();
 
-  // RFC 9110 delta-seconds is one or more decimal digits. BigInt rejects
-  // signs, decimal points, exponents and other Number() coercions.
-  try {
-    const seconds = BigInt(normalized);
+  if (/^\d+$/u.test(normalized)) {
+    const seconds = Number(normalized);
 
-    if (seconds < 0n) {
-      return undefined;
-    }
-
-    return seconds <= BigInt(Math.floor(Number.MAX_SAFE_INTEGER / 1_000))
-      ? Number(seconds) * 1_000
+    return Number.isSafeInteger(seconds) && seconds <= Math.floor(Number.MAX_SAFE_INTEGER / 1_000)
+      ? seconds * 1_000
       : undefined;
-  } catch {
-    // Not delta-seconds; continue with the HTTP-date grammar.
   }
 
-  // Number() also recognises decimal/exponent forms which are not valid
-  // delta-seconds and which Date.parse otherwise interprets inconsistently.
+  // Avoid Date.parse's non-standard numeric coercions (for example, "3.5").
   if (Number.isFinite(Number(normalized))) {
     return undefined;
   }
@@ -39,10 +30,9 @@ export function parseRetryAfter(
     return undefined;
   }
 
-  // Date.parse accepts IMF-fixdate and the two obsolete HTTP-date forms.
   const timestamp = Date.parse(normalized);
 
-  if (Number.isNaN(timestamp) || !Number.isFinite(nowMilliseconds)) {
+  if (Number.isNaN(timestamp) || new Date(timestamp).toUTCString().slice(0, 3) !== weekday) {
     return undefined;
   }
 
