@@ -67,6 +67,76 @@ await test('Workable merges repeated location rows for the same posting', async 
   assert.equal(result.jobs[0]?.applicationUrl, 'https://apply.workable.com/acme/j/ABC123/apply/');
 });
 
+await test('Workable normalizes component-only locations and respects hidden-location flags', async () => {
+  const adapter = new WorkableAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                title: 'Engineer - Paris',
+                shortcode: 'PARIS1',
+                url: 'https://apply.workable.com/acme/j/PARIS1/',
+                telecommuting: false,
+                locations: [
+                  {
+                    country: 'France',
+                    countryCode: 'FR',
+                    city: 'Paris',
+                    region: 'Île-de-France',
+                    hidden: false,
+                  },
+                ],
+              },
+              {
+                title: 'Engineer - Confidential',
+                shortcode: 'HIDDEN1',
+                url: 'https://apply.workable.com/acme/j/HIDDEN1/',
+                telecommuting: true,
+                locations: [
+                  {
+                    country: 'United States',
+                    countryCode: 'US',
+                    city: 'New York',
+                    region: 'New York',
+                    hidden: true,
+                  },
+                ],
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'workable', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  const paris = result.jobs.find((job) => job.source.externalId === 'PARIS1');
+  const hidden = result.jobs.find((job) => job.source.externalId === 'HIDDEN1');
+
+  assert.deepEqual(paris?.locations, [
+    {
+      name: 'Paris, Île-de-France, France',
+      city: 'Paris',
+      region: 'Île-de-France',
+      countryCode: 'FR',
+      workplaceType: 'UNSPECIFIED',
+    },
+  ]);
+  assert.deepEqual(hidden?.locations, [
+    {
+      countryCode: 'US',
+      workplaceType: 'REMOTE',
+    },
+  ]);
+});
+
 await test('Workable rejects unsupported pagination cursors', async () => {
   const adapter = new WorkableAdapter({
     httpClient: new HttpClient({ fetch: async () => new Response('{}') }),

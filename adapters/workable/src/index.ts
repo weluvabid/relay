@@ -36,6 +36,7 @@ const WorkableLocationSchema = z.object({
   countryCode: z.string().nullish(),
   telecommuting: z.boolean().nullish(),
   workplace_type: z.string().nullish(),
+  hidden: z.boolean().nullish(),
 });
 
 const WorkableJobSchema = z.object({
@@ -185,16 +186,23 @@ export class WorkableAdapter implements ATSAdapter {
       if (typeof item === 'string') {
         location = createLocation(item, workplaceType);
       } else {
-        const region = item.state ?? item.region;
-        const countryCode = item.country_code ?? item.countryCode ?? item.country;
+        const hidden = item.hidden === true;
+        const region = hidden ? undefined : (item.state ?? item.region);
+        const city = hidden ? undefined : item.city;
+        const countryCode = item.country_code ?? item.countryCode;
+        const country = optionalString(item.country);
+        const name = hidden
+          ? undefined
+          : (optionalString(item.name) ??
+            [city, region, country].map(optionalString).filter(Boolean).join(', '));
 
         location = createLocation(
-          item.name,
+          name,
           normalizeWorkplaceType(item.workplace_type, {
             remote: item.telecommuting ?? remote,
           }),
           {
-            ...(item.city !== undefined ? { city: item.city } : {}),
+            ...(city !== undefined ? { city } : {}),
             ...(region !== undefined ? { region } : {}),
             ...(countryCode !== undefined ? { countryCode } : {}),
           },
@@ -214,16 +222,22 @@ export class WorkableAdapter implements ATSAdapter {
           locations.push(location);
         }
       } else if (job.location !== null && job.location !== undefined) {
-        const region = job.location.state ?? job.location.region;
-        const countryCode =
-          job.location.country_code ?? job.location.countryCode ?? job.location.country;
+        const hidden = job.location.hidden === true;
+        const region = hidden ? undefined : (job.location.state ?? job.location.region);
+        const city = hidden ? undefined : job.location.city;
+        const countryCode = job.location.country_code ?? job.location.countryCode;
+        const country = optionalString(job.location.country);
+        const name = hidden
+          ? undefined
+          : (optionalString(job.location.name) ??
+            [city, region, country].map(optionalString).filter(Boolean).join(', '));
         const location = createLocation(
-          job.location.name,
+          name,
           normalizeWorkplaceType(job.location.workplace_type, {
             remote: job.location.telecommuting ?? remote,
           }),
           {
-            ...(job.location.city !== undefined ? { city: job.location.city } : {}),
+            ...(city !== undefined ? { city } : {}),
             ...(region !== undefined ? { region } : {}),
             ...(countryCode !== undefined ? { countryCode } : {}),
           },
@@ -234,7 +248,7 @@ export class WorkableAdapter implements ATSAdapter {
         }
       } else {
         const region = job.state ?? job.region;
-        const countryCode = job.country_code ?? job.country;
+        const countryCode = job.country_code;
         const location = createLocation(undefined, workplaceType, {
           ...(job.city !== undefined ? { city: job.city } : {}),
           ...(region !== undefined ? { region } : {}),

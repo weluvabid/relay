@@ -45,7 +45,9 @@
     "stack:destroy": "node scripts/compose.mjs down --volumes",
     "test:adapters:live": "node --env-file-if-exists=.env scripts/test-adapters-live.mjs",
     "architecture:check": "node scripts/check-architecture.mjs",
-    "test:load": "node scripts/test-load.mjs"
+    "test:load": "node scripts/test-load.mjs",
+    "relay:audit-normalization": "node --env-file-if-exists=.env scripts/audit-adapter-normalization.mjs",
+    "test:normalization-audit": "node --test scripts/audit-adapter-normalization.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

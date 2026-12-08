@@ -43,3 +43,6 @@ test-results/
 
 # Generated Prisma Client
 /packages/persistence/generated/
+
+# Captured upstream payloads and normalization audit reports
+artifacts/normalization-audit/

@@ -303,21 +303,17 @@ export class GreenhouseAdapter implements ATSAdapter {
     }
 
     const locations: JobLocation[] = [];
-    const offices = job.offices ?? [];
+    const primaryLocation = createLocation(job.location?.name, 'UNSPECIFIED');
 
-    for (const office of offices) {
-      const location = createLocation(office.location ?? office.name, 'UNSPECIFIED');
+    if (primaryLocation !== undefined) {
+      locations.push(primaryLocation);
+    } else {
+      for (const office of job.offices ?? []) {
+        const location = createLocation(office.location ?? office.name, 'UNSPECIFIED');
 
-      if (location !== undefined) {
-        locations.push(location);
-      }
-    }
-
-    if (locations.length === 0) {
-      const location = createLocation(job.location?.name, 'UNSPECIFIED');
-
-      if (location !== undefined) {
-        locations.push(location);
+        if (location !== undefined) {
+          locations.push(location);
+        }
       }
     }
 

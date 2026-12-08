@@ -51,8 +51,43 @@ await test('Greenhouse requests job descriptions and maps offices and department
   assert.equal(result.jobs[0]?.source.externalId, '123');
   assert.equal(result.jobs[0]?.department, 'Engineering');
   assert.equal(result.jobs[0]?.description, '&lt;p&gt;Build things&lt;/p&gt;');
-  assert.equal(result.jobs[0]?.locations.length, 2);
+  assert.equal(result.jobs[0]?.locations.length, 1);
+  assert.equal(result.jobs[0]?.locations[0]?.name, 'Pune');
   assert.equal(result.jobs[0]?.employmentType, 'UNKNOWN');
+});
+
+await test('Greenhouse prefers the job location over broad office grouping labels', async () => {
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                id: 789,
+                title: 'Software Engineer',
+                absolute_url: 'https://boards.greenhouse.io/acme/jobs/789',
+                location: { name: 'San Francisco, CA' },
+                offices: [{ name: 'US', location: null }],
+              },
+            ],
+            meta: { total: 1 },
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'greenhouse', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.deepEqual(
+    result.jobs[0]?.locations.map((location) => location.name),
+    ['San Francisco, CA'],
+  );
 });
 
 await test('Greenhouse follows the provider Link header and preserves pagination state', async () => {
