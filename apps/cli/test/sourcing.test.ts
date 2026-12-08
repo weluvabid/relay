@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Readable } from 'node:stream';
 
-import { parseSourcingCsvStream, SOURCING_PROVIDERS } from '../src/sourcing.ts';
+import { parseSourcingCsvStream, sourceSourcingSlug, SOURCING_PROVIDERS } from '../src/sourcing.ts';
 import type { ProviderSource, SourcingProvider } from '../src/sourcing.ts';
 
 const PROVENANCE = {
@@ -301,4 +301,189 @@ await test('Sourcing Engine distinguishes invalid Ashby board IDs from unsupport
     result.rejectionDiagnostics.examplesByReason.invalid_board_id?.[0]?.message ?? '',
     /Ashby board ID "1st formations" contains unsupported characters/u,
   );
+});
+
+await test('Sourcing Engine authenticates GitHub metadata requests with GITHUB_TOKEN', async () => {
+  const originalFetch = globalThis.fetch;
+  const previousGitHubToken = process.env.GITHUB_TOKEN;
+  const previousGhToken = process.env.GH_TOKEN;
+  const authorizations: (string | null)[] = [];
+
+  process.env.GITHUB_TOKEN = 'relay-test-github-token';
+  delete process.env.GH_TOKEN;
+
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+
+    authorizations.push(new Headers(init?.headers).get('authorization'));
+
+    if (url.includes('/commits?')) {
+      return new Response(
+        JSON.stringify([
+          {
+            sha: 'b'.repeat(40),
+            commit: {
+              author: { date: '2026-12-01T10:00:00Z' },
+              committer: { date: '2026-12-01T10:05:00Z' },
+            },
+          },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+
+    return new Response(
+      JSON.stringify([
+        {
+          path: 'ats-companies/recruitee.csv',
+          type: 'file',
+          sha: 'a'.repeat(40),
+          size: 1024,
+        },
+      ]),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  try {
+    await sourceSourcingSlug({
+      provider: 'recruitee',
+      slug: 'example',
+      approveDownload: false,
+      dryRun: true,
+    });
+
+    assert.deepEqual(authorizations, [
+      'Bearer relay-test-github-token',
+      'Bearer relay-test-github-token',
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+
+    if (previousGitHubToken === undefined) {
+      delete process.env.GITHUB_TOKEN;
+    } else {
+      process.env.GITHUB_TOKEN = previousGitHubToken;
+    }
+
+    if (previousGhToken === undefined) {
+      delete process.env.GH_TOKEN;
+    } else {
+      process.env.GH_TOKEN = previousGhToken;
+    }
+  }
+});
+
+await test('Sourcing Engine supports GH_TOKEN when GITHUB_TOKEN is not configured', async () => {
+  const originalFetch = globalThis.fetch;
+  const previousGitHubToken = process.env.GITHUB_TOKEN;
+  const previousGhToken = process.env.GH_TOKEN;
+  const authorizations: (string | null)[] = [];
+
+  delete process.env.GITHUB_TOKEN;
+  process.env.GH_TOKEN = 'relay-gh-token';
+
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+
+    authorizations.push(new Headers(init?.headers).get('authorization'));
+
+    if (url.includes('/commits?')) {
+      return new Response(
+        JSON.stringify([
+          {
+            sha: 'b'.repeat(40),
+            commit: {
+              author: { date: '2026-12-01T10:00:00Z' },
+              committer: { date: '2026-12-01T10:05:00Z' },
+            },
+          },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+
+    return new Response(
+      JSON.stringify([
+        {
+          path: 'ats-companies/recruitee.csv',
+          type: 'file',
+          sha: 'a'.repeat(40),
+          size: 1024,
+        },
+      ]),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  try {
+    await sourceSourcingSlug({
+      provider: 'recruitee',
+      slug: 'example',
+      approveDownload: false,
+      dryRun: true,
+    });
+
+    assert.deepEqual(authorizations, ['Bearer relay-gh-token', 'Bearer relay-gh-token']);
+  } finally {
+    globalThis.fetch = originalFetch;
+
+    if (previousGitHubToken === undefined) {
+      delete process.env.GITHUB_TOKEN;
+    } else {
+      process.env.GITHUB_TOKEN = previousGitHubToken;
+    }
+
+    if (previousGhToken === undefined) {
+      delete process.env.GH_TOKEN;
+    } else {
+      process.env.GH_TOKEN = previousGhToken;
+    }
+  }
+});
+
+await test('Sourcing Engine imports Recruitee and Teamtailor custom career domains from provider catalogs', async () => {
+  const fixtures = [
+    {
+      provider: 'recruitee' as const,
+      slug: 'budget-thuis',
+      url: 'https://werkenbijbudgetthuis.example/',
+    },
+    {
+      provider: 'teamtailor' as const,
+      slug: 'axpo',
+      url: 'https://careers.axpo.example/',
+    },
+  ];
+
+  for (const fixture of fixtures) {
+    const result = await parseSourcingCsvStream(
+      Readable.from([`name,slug,url\n${fixture.provider},${fixture.slug},${fixture.url}\n`]),
+      sourceFor(fixture.provider),
+      fixture.slug,
+      PROVENANCE,
+    );
+
+    assert.equal(result.candidate?.provider, fixture.provider);
+    assert.equal(result.candidate?.boardId, fixture.slug);
+    assert.equal(result.candidate?.sourceUrl, fixture.url);
+    assert.equal(result.candidate?.careerSiteUrl, fixture.url);
+    assert.equal(result.candidate?.provenance?.catalogCustomDomain, true);
+    assert.equal(result.counts.acceptedRows, 1);
+    assert.equal(result.counts.rejectedRows, 0);
+    assert.equal(result.normalizationDiagnostics.byReason.custom_domain, 1);
+  }
+});
+
+await test('Sourcing Engine rejects non-root custom-domain URLs', async () => {
+  const result = await parseSourcingCsvStream(
+    Readable.from(['name,slug,url\nAcme,acme,https://careers.acme.example/jobs\n']),
+    sourceFor('teamtailor'),
+    'acme',
+    PROVENANCE,
+  );
+
+  assert.equal(result.candidate, undefined);
+  assert.equal(result.counts.rejectedRows, 1);
+  assert.equal(result.rejectionDiagnostics.byReason.unsupported_url, 1);
 });

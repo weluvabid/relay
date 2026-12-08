@@ -18,7 +18,7 @@ const MANIFEST_RELATIVE_PATH = '.relay/catalog/manifest.json';
 const MANIFEST_PATH = join(process.cwd(), MANIFEST_RELATIVE_PATH);
 const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
 const EXPECTED_HEADERS = ['name', 'slug', 'url'];
-const PARSER_VERSION = 'csv-parse@7.0.3+relay-sourcing-v3';
+const PARSER_VERSION = 'csv-parse@7.0.3+relay-sourcing-v4';
 const MAX_REJECTION_EXAMPLES_PER_REASON = 5;
 const MAX_DIAGNOSTIC_VALUE_LENGTH = 160;
 
@@ -128,7 +128,7 @@ export interface RejectionDiagnostics {
   readonly omittedExamples: number;
 }
 
-export type NormalizationReason = 'slug_url' | 'case_insensitive_board_id';
+export type NormalizationReason = 'slug_url' | 'case_insensitive_board_id' | 'custom_domain';
 
 export interface NormalizationDiagnostic {
   readonly recordNumber: number;
@@ -471,6 +471,9 @@ export async function parseSourcingCsvStream(
       const parsedCandidate = parseCareerBoardUrl(url, {
         source: 'import',
         companyName: name,
+        ...(source.provider === 'recruitee' || source.provider === 'teamtailor'
+          ? { catalogProvider: source.provider, catalogBoardId: normalizedSlug }
+          : {}),
         provenance: {
           sourcingEngine: 'relay-sourcing-engine',
           sourceRepository: REPOSITORY,
@@ -546,6 +549,18 @@ export async function parseSourcingCsvStream(
           message:
             `Accepted case-only Ashby board ID difference: CSV slug "${normalizedSlug}", ` +
             `URL board ID "${parsedCandidate.boardId}"; preserved URL casing`,
+          fields: ['slug', 'url'],
+          values: diagnosticValues(row),
+        });
+      }
+
+      if (parsedCandidate.provenance?.catalogCustomDomain === true) {
+        addNormalizationDiagnostic(normalizationState, {
+          recordNumber: parsedRows,
+          reason: 'custom_domain',
+          message:
+            `Accepted custom career domain "${new URL(url).hostname}" for ${source.provider} ` +
+            `using provider board ID "${parsedCandidate.boardId}" from the catalog slug`,
           fields: ['slug', 'url'],
           values: diagnosticValues(row),
         });
@@ -791,6 +806,7 @@ async function fetchSourceMetadata(
     accept: 'application/vnd.github+json',
     'user-agent': 'relay-sourcing-engine',
     'x-github-api-version': '2022-11-28',
+    ...githubAuthorizationHeaders(),
   };
   const commitUrl = new URL(`https://api.github.com/repos/${REPOSITORY}/commits`);
 
@@ -889,7 +905,10 @@ async function downloadAndParse(
   readonly sha256: string;
 }> {
   const response = await fetch(upstream.downloadUrl, {
-    headers: { 'user-agent': 'relay-sourcing-engine' },
+    headers: {
+      'user-agent': 'relay-sourcing-engine',
+      ...githubAuthorizationHeaders(),
+    },
     signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
   });
 
@@ -1135,11 +1154,29 @@ async function githubError(response: Response, fallback: string): Promise<string
   const body = await response.text().catch(() => '');
   const detail = body.length > 0 ? `: ${body.slice(0, 500)}` : '';
 
-  if (response.status === 403 && response.headers.has('x-ratelimit-remaining')) {
-    return `${fallback} (GitHub API rate limit reached)${detail}`;
+  if (
+    (response.status === 403 || response.status === 429) &&
+    (response.headers.has('x-ratelimit-remaining') || response.status === 429)
+  ) {
+    const reset = response.headers.get('x-ratelimit-reset');
+    const retryAfter = response.headers.get('retry-after');
+    const guidance =
+      retryAfter !== null
+        ? `; retry after ${retryAfter} seconds`
+        : reset !== null && Number.isFinite(Number(reset))
+          ? `; reset at ${new Date(Number(reset) * 1000).toISOString()}`
+          : '';
+
+    return `${fallback} (GitHub API rate limit reached${guidance})${detail}`;
   }
 
   return `${fallback} (HTTP ${response.status})${detail}`;
+}
+
+function githubAuthorizationHeaders(): Record<string, string> {
+  const token = process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim();
+
+  return token === undefined || token.length === 0 ? {} : { authorization: `Bearer ${token}` };
 }
 
 function isNodeError(error: unknown, code: string): error is NodeJS.ErrnoException {

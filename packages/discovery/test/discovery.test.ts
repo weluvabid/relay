@@ -160,6 +160,47 @@ await test('URL discovery rejects unsupported hosts and insecure schemes', async
   );
 });
 
+await test('custom career domains require an explicit provider catalog import identity', () => {
+  const url = 'https://careers.acme.example/';
+
+  assert.equal(parseCareerBoardUrl(url), undefined);
+  assert.equal(
+    parseCareerBoardUrl(url, {
+      source: 'seed',
+      catalogProvider: 'teamtailor',
+      catalogBoardId: 'acme',
+    }),
+    undefined,
+  );
+  assert.equal(
+    parseCareerBoardUrl('https://careers.acme.example/jobs', {
+      source: 'import',
+      catalogProvider: 'teamtailor',
+      catalogBoardId: 'acme',
+    }),
+    undefined,
+  );
+  assert.equal(
+    parseCareerBoardUrl(url, {
+      source: 'import',
+      catalogProvider: 'teamtailor',
+      catalogBoardId: 'invalid board id',
+    }),
+    undefined,
+  );
+
+  const candidate = parseCareerBoardUrl(url, {
+    source: 'import',
+    catalogProvider: 'teamtailor',
+    catalogBoardId: 'acme',
+  });
+
+  assert.equal(candidate?.provider, 'teamtailor');
+  assert.equal(candidate?.boardId, 'acme');
+  assert.equal(candidate?.careerSiteUrl, url);
+  assert.equal(candidate?.provenance?.catalogCustomDomain, true);
+});
+
 await test('discovery deduplicates boards while retaining every source URL', async () => {
   const registry = new InMemoryBoardRegistry();
   const discovery = new BoardDiscoveryService(registry);

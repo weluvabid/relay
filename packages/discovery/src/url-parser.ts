@@ -5,6 +5,9 @@ import type { DiscoveryCandidate, DiscoveryMetadataInput, DiscoverySource } from
 
 export interface DiscoveryMetadata extends DiscoveryMetadataInput {
   readonly source?: DiscoverySource;
+  /** Provider and native board ID supplied by a provider-specific, curated catalog import. */
+  readonly catalogProvider?: ATSProvider;
+  readonly catalogBoardId?: string;
 }
 
 export function parseCareerBoardUrl(
@@ -40,6 +43,7 @@ export function parseCareerBoardUrl(
   let boardId: string | undefined;
   let providerBoardId: string | undefined;
   let careerSiteUrl: string | undefined;
+  let catalogCustomDomain = false;
 
   if (hostname === 'jobs.ashbyhq.com') {
     provider = 'ashby';
@@ -85,6 +89,30 @@ export function parseCareerBoardUrl(
     careerSiteUrl = `${url.origin}/`;
   }
 
+  // Recruitee and Teamtailor support customer-owned career-site domains. Those
+  // URLs do not encode the provider tenant, so only a provider-specific catalog
+  // import may supply the native board ID. Ordinary URL discovery remains strict.
+  if (
+    provider === undefined &&
+    metadata.source === 'import' &&
+    (metadata.catalogProvider === 'recruitee' || metadata.catalogProvider === 'teamtailor') &&
+    metadata.catalogBoardId !== undefined &&
+    ProviderBoardIdSchema.safeParse(metadata.catalogBoardId).success &&
+    url.port.length === 0 &&
+    url.pathname === '/' &&
+    url.search.length === 0 &&
+    url.hash.length === 0 &&
+    hostname.split('.').length >= 2 &&
+    !/^\\d{1,3}(?:\\.\\d{1,3}){3}$/u.test(hostname) &&
+    !hostname.endsWith('.localhost') &&
+    hostname.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u.test(label))
+  ) {
+    provider = metadata.catalogProvider;
+    boardId = metadata.catalogBoardId;
+    careerSiteUrl = `${url.origin}/`;
+    catalogCustomDomain = true;
+  }
+
   const providerId = providerBoardId ?? boardId;
 
   if (
@@ -127,8 +155,11 @@ export function parseCareerBoardUrl(
     candidate.companyWebsite = metadata.companyWebsite;
   }
 
-  if (metadata.provenance !== undefined) {
-    candidate.provenance = metadata.provenance;
+  if (metadata.provenance !== undefined || catalogCustomDomain) {
+    candidate.provenance = {
+      ...metadata.provenance,
+      ...(catalogCustomDomain ? { catalogCustomDomain: true } : {}),
+    };
   }
 
   return DiscoveryCandidateSchema.parse(candidate);
