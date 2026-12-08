@@ -33,7 +33,7 @@ await test('Pinpoint reads postings.json and preserves published compensation', 
                 compensation_frequency: 'year',
                 department: { name: 'Product' },
                 division: { name: 'Engineering' },
-                location: { name: 'India' },
+                location: { name: 'India', city: 'Pune', province: 'Maharashtra' },
               },
               {
                 id: 'posting-2',
@@ -70,6 +70,8 @@ await test('Pinpoint reads postings.json and preserves published compensation', 
   assert.equal(result.jobs[0]?.department, 'Product');
   assert.equal(result.jobs[0]?.team, 'Engineering');
   assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'REMOTE');
+  assert.equal(result.jobs[0]?.locations[0]?.city, 'Pune');
+  assert.equal(result.jobs[0]?.locations[0]?.region, 'Maharashtra');
   assert.equal(result.jobs[0]?.compensation?.interval, 'YEAR');
   assert.equal(result.jobs[1]?.department, 'Creative');
   assert.equal(result.jobs[1]?.team, 'Design');

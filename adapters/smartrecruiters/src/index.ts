@@ -68,9 +68,16 @@ const SmartRecruitersDetailSchema = z.object({
     .object({
       sections: z
         .object({
+          companyDescription: SmartRecruitersSectionSchema,
           jobDescription: SmartRecruitersSectionSchema,
           qualifications: SmartRecruitersSectionSchema,
           additionalInformation: SmartRecruitersSectionSchema,
+        })
+        .nullish(),
+      videos: z
+        .object({
+          title: z.string().nullish(),
+          urls: z.array(z.string()).nullish(),
         })
         .nullish(),
     })
@@ -273,6 +280,7 @@ export class SmartRecruitersAdapter implements ATSAdapter {
     const sections = detail.jobAd?.sections;
     const description = optionalString(
       [
+        sections?.companyDescription?.text,
         sections?.jobDescription?.text,
         sections?.qualifications?.text,
         sections?.additionalInformation?.text,

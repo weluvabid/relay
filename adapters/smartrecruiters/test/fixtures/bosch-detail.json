@@ -1,0 +1,173 @@
+{
+  "id": "744000165940899",
+  "name": "Maintenance Engineer Epitaxy/RTP (w/m/div.)",
+  "uuid": "3bcb2a1f-e484-45a8-aefa-57c189b240eb",
+  "jobId": "d35facf5-92e9-4bf6-bcbc-41808cb16ebf",
+  "jobAdId": "8bb7d517-e364-4a55-ad1e-4e5b84e78e69",
+  "defaultJobAd": true,
+  "refNumber": "REF298033V",
+  "company": { "name": "Bosch Group", "identifier": "BoschGroup" },
+  "location": {
+    "city": "Dresden",
+    "region": "SN",
+    "country": "de",
+    "address": "Robert-Bosch-Ring",
+    "postalCode": "01109",
+    "remote": false,
+    "hybrid": false,
+    "latitude": "51.1292726",
+    "longitude": "13.739938",
+    "fullLocation": "Dresden, SN, Germany"
+  },
+  "customField": [
+    {
+      "fieldId": "5abe2a4ab60a5e486a2d9b1d",
+      "fieldLabel": "Contract type",
+      "valueId": "1e46492b-d24f-460c-b095-38cf08a778d8",
+      "valueLabel": "Unlimited"
+    },
+    {
+      "fieldId": "5abe28e96d8bc56863dd9746",
+      "fieldLabel": "Tariff Area",
+      "valueId": "45a4fe7c-ec96-4eda-907f-4aa0356a7704",
+      "valueLabel": "Not tariff-bound / non-tariff / SLx"
+    },
+    {
+      "fieldId": "5aca30e46d8bc56863dd98d8",
+      "fieldLabel": "Tags",
+      "valueId": "f8aadd7e-9952-41c5-af48-02debb3e9010",
+      "valueLabel": "Please enter Career Site Tags"
+    },
+    {
+      "fieldId": "5aca31126d8bc56863dd98d9",
+      "fieldLabel": "Career Site Tags",
+      "valueLabel": "Halbleiter,Dresden,Wafer,SiliconSaxony,SEMICONDUCTORFORTHEFUTURE "
+    },
+    {
+      "fieldId": "586a997ee4b05fd937b86098",
+      "fieldLabel": "Legal Entity(acronym)",
+      "valueId": "cf16041b-b0c2-4762-8870-8b15a99f81e1",
+      "valueLabel": "RBDD"
+    },
+    {
+      "fieldId": "6463ee88f4ba4e3063baf201",
+      "fieldLabel": "Do you want to publish on StepStone?",
+      "valueId": "2237b973-e7eb-4ef8-af79-18f23b23d8a3",
+      "valueLabel": "Yes"
+    },
+    {
+      "fieldId": "586a99b5e4b0daa006ae1079",
+      "fieldLabel": "Working Location",
+      "valueId": "3572cfa2-4d4e-4eb5-a516-39cc7d3f14fe",
+      "valueLabel": "Dresden"
+    },
+    {
+      "fieldId": "5abe295a6d8bc56863dd9747",
+      "fieldLabel": "Global Salary Level",
+      "valueId": "427b1359-5057-4375-a2ae-6c649782296d",
+      "valueLabel": "Experienced/ Middle Tariff"
+    },
+    {
+      "fieldId": "69ca83a2489188782a1e9f87",
+      "fieldLabel": "Direct Or Indirect",
+      "valueId": "0d8b2ae9-fc67-447b-9165-201f59f71e90",
+      "valueLabel": "Direct"
+    },
+    {
+      "fieldId": "5abe29f9b60a5e486a2d9b1c",
+      "fieldLabel": "Working hours",
+      "valueId": "60756b3e-dbab-4353-ac3a-0064d2bb27d8",
+      "valueLabel": "Full-time"
+    },
+    {
+      "fieldId": "586a9995e4b0daa006ae1078",
+      "fieldLabel": "Legal Entity",
+      "valueId": "f1daa033-49c3-40c6-841e-a6883a28536b",
+      "valueLabel": "Robert Bosch Semiconductor Manufacturing Dresden GmbH"
+    },
+    {
+      "fieldId": "691cf1c93001c782b9560ab7",
+      "fieldLabel": "Division full name",
+      "valueId": "acbd0fb4-afd1-49f8-8abc-ec454a4e33bd",
+      "valueLabel": "Mobility Electronics"
+    },
+    {
+      "fieldId": "5abe27936d8bc56863dd9745",
+      "fieldLabel": "Position type",
+      "valueId": "e1a146c4-6212-4f0d-b2f6-060dd801354f",
+      "valueLabel": "Blue-collar workers"
+    },
+    {
+      "fieldId": "COUNTRY",
+      "fieldLabel": "Country/Region",
+      "valueId": "de",
+      "valueLabel": "Germany"
+    },
+    {
+      "fieldId": "6463ef12c9dd3a37c45b3d41",
+      "fieldLabel": "Select one of the following StepStone products",
+      "valueId": "5399d0d4-956e-436e-ba81-842047ab2b2f",
+      "valueLabel": "Blue Collar: Select Plus"
+    },
+    {
+      "fieldId": "586a971ee4b0daa006ae1077",
+      "fieldLabel": "Brands",
+      "valueId": "default",
+      "valueLabel": "Bosch Group"
+    },
+    {
+      "fieldId": "586a996ce4b05fd937b86097",
+      "fieldLabel": "Working Country",
+      "valueId": "34525254-83b2-42bc-9932-cf9f16db5281",
+      "valueLabel": "Germany"
+    },
+    {
+      "fieldId": "586a9b22e4b05fd937b8609a",
+      "fieldLabel": "Local Grade",
+      "valueId": "445d6740-cb19-4d22-b0c8-9919b144b78e",
+      "valueLabel": "Analog middle Tariff"
+    },
+    {
+      "fieldId": "586a99a5e4b05fd937b86099",
+      "fieldLabel": "Division",
+      "valueId": "AE",
+      "valueLabel": "ME"
+    }
+  ],
+  "releasedDate": "2026-12-08T09:46:28.245Z",
+  "creator": { "name": "", "avatarUrl": "" },
+  "postingUrl": "https://jobs.smartrecruiters.com/BoschGroup/744000165940899-maintenance-engineer-epitaxy-rtp-w-m-div-",
+  "applyUrl": "https://jobs.smartrecruiters.com/BoschGroup/744000165940899-maintenance-engineer-epitaxy-rtp-w-m-div-?oga=true",
+  "referralUrl": "https://jobs.smartrecruiters.com/external-referrals/company/BoschGroup/publication/3bcb2a1f-e484-45a8-aefa-57c189b240eb?dcr_ci=BoschGroup",
+  "jobAd": {
+    "sections": {
+      "companyDescription": {
+        "title": "Unternehmensbeschreibung",
+        "text": "<p><strong>Bei Bosch gestalten wir Zukunft mit hochwertigen Technologien und Dienstleistungen, die Begeisterung wecken und das Leben der Menschen verbessern. Unser Versprechen an unsere Mitarbeiterinnen und Mitarbeiter steht dabei felsenfest: Wir wachsen gemeinsam, haben Freude an unserer Arbeit und inspirieren uns gegenseitig. Willkommen bei Bosch.</strong></p><p>Die Robert Bosch Semiconductor Manufacturing Dresden GmbH<em>&#xa0;</em>freut sich auf Ihre Bewerbung!</p>"
+      },
+      "jobDescription": {
+        "title": "Stellenbeschreibung",
+        "text": "<ul><li>Als Instandhalter Epitaxy / RTP (w/m/div.) im vollkontinuierlichen 24/7 Schichtsystem stellen Sie gemeinsam mit dem Team die Produktionsverfügbarkeit sowie die fachgerechte und qualitative Durchführung von Wartungsmaßnahmen der Anlagen in Ihrem Bereich sicher.</li><li>Dazu gehören die Durchführung von geplanten und ungeplanten Wartungen, unter Einhaltung von sicherheitsrelevanten Vorgaben und Arbeitsanweisungen, sowie die eigenständige und vorausschauende Fehlersuche und -behebung von Fehlerbildern an elektrischen, elektronischen und mechanischen Systemen gemeinsam mit Ihrem internen Team sowie nach Abstimmung auch mit externen Servicepartnern.</li><li>Sie übernehmen selbstständig Qualifikationen anhand von vorgegebenen Qualifikationsanweisungen und bedienen eigenständig notwendige Anlagen.</li><li>Sie stellen eine hohe Maschinenverfügbarkeit (Uptime) und Anlagenstabilität unter Anwendung von Methoden wie SPC sicher.</li><li>Sie erstellen in Abstimmung Hantierungsanweisungen für Instandhaltungsmaßnahmen und die zugehörigen Checklisten. Eine detaillierte Dokumentation Ihrer Arbeit in unseren Instandhaltungs-Anwendungen ist für Sie selbstverständlich.</li><li>Ergänzt werden diese Aufgaben durch ein aktives Mitwirken im kontinuierlichen Verbesserungsprozess. Des Weiteren wirken Sie mit bei Anlageninbetriebnahmen.</li></ul><p>Auf dieser Stelle arbeiten Sie in unserem vollkontinuierlichen 6:4 Schichtmodell. Das heißt auf 6 Arbeitstage folgen 4 dienstfreie Tage.</p>"
+      },
+      "qualifications": {
+        "title": "Qualifikationen",
+        "text": "<ul><li><strong>Ausbildung:</strong> erfolgreich abgeschlossene Facharbeiterausbildung in einer technischen Fachrichtung (Elektrotechnik, Mechatronik, Elektronik o.ä.) mit erster fachspezifischer Berufserfahrung&#xa0;</li><li><strong>Erfahrungen und Know-how:</strong> Berufserfahrung in der praktischen Instandhaltung (Preventive Maintenance und Fehlersuche), bestenfalls in der Halbleiterindustrie; Kenntnisse in der Produktion und Instandhaltung von technischen Anlagen und Systemen (vorzugsweise an Anlage der Halbleiterindustrie); Methodenkenntnisse wie SPC wünschenswert</li><li><strong>Persönlichkeit:</strong> teamfähig, flexibel, motiviert, kommunikationsstark</li><li><strong>Arbeitsweise: </strong>vorausschauend, selbstständig, eigenverantwortlich, ergebnis- und qualitätsorientiert sowie im höchsten Maße zuverlässig; Kenntnisse der&#xa0;umfangreichen Sicherheitsregularien und Einschätzung möglicher Gefahrenpotentiale im Arbeitsalltag&#xa0;</li><li><strong>Sprachen: </strong>sehr gute Deutsch- und gute Englischkenntnisse</li></ul>"
+      },
+      "additionalInformation": {
+        "title": "Zusätzliche Informationen",
+        "text": "<p>Weitere Informationen rund um die Tätigkeit finden Sie&#xa0;<a href=\"https://www.bosch.de/karriere/instandhalter/\" rel=\"noopener noreferrer\">hier</a>.</p><p>Vielfalt und Inklusion sind für uns keine Trends, sondern fest verankert in unserer Unternehmenskultur. Daher freuen wir uns über alle Bewerbungen: unabhängig von Geschlecht, Alter, Behinderung, Religion, ethnischer Herkunft oder sexueller Identität.</p><p>Als global agierendes Unternehmen sind wir gesetzlich verpflichtet, die geltenden EU- und US - (Re-)Exportkontroll- und Sanktionsbestimmungen einzuhalten. Das bedeutet: Auf bestimmten, besonders sensiblen Stellen dürfen wir nur Personen beschäftigen, die eine zusätzliche gesetzliche Prüfung durchlaufen haben. Bei dieser Position handelt es sich um eine solche sensible Stelle. Wir werden dich daher im weiteren Verlauf des Prozesses um weitere, für diese zusätzliche Prüfung erforderliche Angaben bitten. Informationen zur Verarbeitung deiner Daten findest du in unseren <a href=\"https://jobs.bosch.com/en/dataprotection-notice/\" rel=\"noopener noreferrer\">Datenschutzhinweisen</a> für den Bewerbungsprozess.</p><p><strong>Sie haben Fragen zum Bewerbungsprozess?</strong><br>\n<em>Julia Ogasa</em> (Personalabteilung)<br>\n+49 351 8547 2117</p><p><strong>Sie haben fachliche Fragen zum Job?</strong><br>\n<em>Lars Lieske</em> (Fachabteilung)<br>\n+49 174 8657419</p><p>Work #LikeABosch beginnt hier: Jetzt bewerben!</p>"
+      },
+      "videos": {
+        "title": "Videos To Watch",
+        "urls": ["https://www.youtube.com/watch?v=19SomrDuq9U"]
+      }
+    }
+  },
+  "active": true,
+  "visibility": "PUBLIC",
+  "industry": { "id": "semiconductors", "label": "Semiconductors" },
+  "function": { "id": "production", "label": "Production" },
+  "experienceLevel": { "id": "associate", "label": "Associate" },
+  "typeOfEmployment": { "id": "permanent", "label": "Full-time" },
+  "language": { "code": "de", "label": "German", "labelNative": "Deutsch" }
+}

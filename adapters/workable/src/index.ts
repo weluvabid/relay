@@ -33,6 +33,7 @@ const WorkableLocationSchema = z.object({
   region: z.string().nullish(),
   country: z.string().nullish(),
   country_code: z.string().nullish(),
+  countryCode: z.string().nullish(),
   telecommuting: z.boolean().nullish(),
   workplace_type: z.string().nullish(),
 });
@@ -185,7 +186,7 @@ export class WorkableAdapter implements ATSAdapter {
         location = createLocation(item, workplaceType);
       } else {
         const region = item.state ?? item.region;
-        const countryCode = item.country_code ?? item.country;
+        const countryCode = item.country_code ?? item.countryCode ?? item.country;
 
         location = createLocation(
           item.name,
@@ -214,7 +215,8 @@ export class WorkableAdapter implements ATSAdapter {
         }
       } else if (job.location !== null && job.location !== undefined) {
         const region = job.location.state ?? job.location.region;
-        const countryCode = job.location.country_code ?? job.location.country;
+        const countryCode =
+          job.location.country_code ?? job.location.countryCode ?? job.location.country;
         const location = createLocation(
           job.location.name,
           normalizeWorkplaceType(job.location.workplace_type, {
@@ -289,7 +291,7 @@ function extractLocations(job: WorkableJob): z.infer<typeof WorkableLocationSche
       location.name ?? '',
       location.city ?? '',
       location.state ?? '',
-      location.country_code ?? '',
+      location.country_code ?? location.countryCode ?? '',
       location.workplace_type ?? '',
       location.telecommuting === true ? 'remote' : '',
     ].join('|');

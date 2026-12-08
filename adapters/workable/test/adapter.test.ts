@@ -39,7 +39,7 @@ await test('Workable merges repeated location rows for the same posting', async 
                   name: 'Chennai',
                   city: 'Chennai',
                   country: 'India',
-                  country_code: 'IN',
+                  countryCode: 'IN',
                 },
               },
             ],
@@ -62,6 +62,8 @@ await test('Workable merges repeated location rows for the same posting', async 
   assert.equal(result.jobs[0]?.description, '<p>Build services</p>');
   assert.equal(result.jobs[0]?.employmentType, 'FULL_TIME');
   assert.equal(result.jobs[0]?.source.externalId, 'ABC123');
+  assert.equal(result.jobs[0]?.applicationUrl, 'https://apply.workable.com/acme/j/ABC123/apply/');
+  assert.equal(result.jobs[0]?.locations[1]?.countryCode, 'IN');
   assert.equal(result.jobs[0]?.applicationUrl, 'https://apply.workable.com/acme/j/ABC123/apply/');
 });
 

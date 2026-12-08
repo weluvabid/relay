@@ -57,6 +57,8 @@ const PinpointPostingSchema = z.object({
     .object({
       id: z.string().optional(),
       name: z.string().nullish(),
+      city: z.string().nullish(),
+      province: z.string().nullish(),
     })
     .nullish(),
 });
@@ -173,7 +175,10 @@ export class PinpointAdapter implements ATSAdapter {
           interval: posting.compensation_frequency,
         })
       : undefined;
-    const location = createLocation(posting.location?.name, workplaceType);
+    const location = createLocation(posting.location?.name, workplaceType, {
+      ...(posting.location?.city !== undefined ? { city: posting.location.city } : {}),
+      ...(posting.location?.province !== undefined ? { region: posting.location.province } : {}),
+    });
 
     return createJobDraft(this.provider, board.boardId, {
       externalId: String(posting.id),

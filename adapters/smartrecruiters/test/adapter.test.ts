@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -384,4 +385,130 @@ await test('SmartRecruiters rejects non-decimal offset cursors before making a r
   }
 
   assert.equal(requested, false);
+});
+
+await test('SmartRecruiters parses and normalizes the Bosch production detail response', async () => {
+  const detailFixture = JSON.parse(
+    await readFile(new URL('./fixtures/bosch-detail.json', import.meta.url), 'utf8'),
+  ) as Record<string, unknown>;
+  const detailId = String(detailFixture.id);
+  const detailUrl = String(detailFixture.postingUrl);
+  const applicationUrl = String(detailFixture.applyUrl);
+
+  const adapter = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+
+        if (url.pathname.endsWith(`/postings/${detailId}`)) {
+          return new Response(JSON.stringify(detailFixture), {
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+
+        return new Response(
+          JSON.stringify({
+            limit: 100,
+            offset: 0,
+            totalFound: 1,
+            content: [
+              {
+                id: detailId,
+                name: detailFixture.name,
+                releasedDate: detailFixture.releasedDate,
+                location: detailFixture.location,
+                typeOfEmployment: detailFixture.typeOfEmployment,
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'smartrecruiters', boardId: 'BoschGroup' },
+    undefined,
+    context,
+  );
+  const job = result.jobs[0];
+
+  assert.ok(job);
+  assert.equal(job.source.externalId, detailId);
+  assert.equal(job.title, 'Maintenance Engineer Epitaxy/RTP (w/m/div.)');
+  assert.equal(job.source.canonicalUrl, detailUrl);
+  assert.equal(job.applicationUrl, applicationUrl);
+  assert.equal(job.employmentType, 'FULL_TIME');
+  assert.equal(job.locations[0]?.name, 'Dresden, SN, Germany');
+  assert.equal(job.locations[0]?.city, 'Dresden');
+  assert.equal(job.locations[0]?.region, 'SN');
+  assert.equal(job.locations[0]?.countryCode, 'DE');
+  assert.match(job.description ?? '', /Instandhalter Epitaxy/u);
+  assert.match(job.description ?? '', /Facharbeiterausbildung/u);
+  assert.match(job.description ?? '', /Julia Ogasa/u);
+  assert.match(job.description ?? '', /Bei Bosch gestalten wir Zukunft/u);
+});
+
+await test('SmartRecruiters parses and normalizes the Bosch production detail response', async () => {
+  const detailFixture = JSON.parse(
+    await readFile(new URL('./fixtures/bosch-detail.json', import.meta.url), 'utf8'),
+  ) as Record<string, unknown>;
+  const detailId = String(detailFixture.id);
+  const detailUrl = String(detailFixture.postingUrl);
+  const applicationUrl = String(detailFixture.applyUrl);
+
+  const adapter = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+
+        if (url.pathname.endsWith(`/postings/${detailId}`)) {
+          return new Response(JSON.stringify(detailFixture), {
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+
+        return new Response(
+          JSON.stringify({
+            limit: 100,
+            offset: 0,
+            totalFound: 1,
+            content: [
+              {
+                id: detailId,
+                name: detailFixture.name,
+                releasedDate: detailFixture.releasedDate,
+                location: detailFixture.location,
+                typeOfEmployment: detailFixture.typeOfEmployment,
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'smartrecruiters', boardId: 'BoschGroup' },
+    undefined,
+    context,
+  );
+  const job = result.jobs[0];
+
+  assert.ok(job);
+  assert.equal(job.source.externalId, detailId);
+  assert.equal(job.title, 'Maintenance Engineer Epitaxy/RTP (w/m/div.)');
+  assert.equal(job.source.canonicalUrl, detailUrl);
+  assert.equal(job.applicationUrl, applicationUrl);
+  assert.equal(job.employmentType, 'FULL_TIME');
+  assert.equal(job.locations[0]?.name, 'Dresden, SN, Germany');
+  assert.equal(job.locations[0]?.city, 'Dresden');
+  assert.equal(job.locations[0]?.region, 'SN');
+  assert.equal(job.locations[0]?.countryCode, 'DE');
+  assert.match(job.description ?? '', /Instandhalter Epitaxy/u);
+  assert.match(job.description ?? '', /Facharbeiterausbildung/u);
+  assert.match(job.description ?? '', /Julia Ogasa/u);
+  assert.match(job.description ?? '', /Bei Bosch gestalten wir Zukunft/u);
 });
