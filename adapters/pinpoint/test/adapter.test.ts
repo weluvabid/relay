@@ -33,7 +33,12 @@ await test('Pinpoint reads postings.json and preserves published compensation', 
                 compensation_frequency: 'year',
                 department: { name: 'Product' },
                 division: { name: 'Engineering' },
-                location: { name: 'India', city: 'Pune', province: 'Maharashtra' },
+                location: {
+                  name: 'India',
+                  city: 'Pune',
+                  province: 'Maharashtra',
+                  country_code: 'IN',
+                },
               },
               {
                 id: 'posting-2',
@@ -49,7 +54,7 @@ await test('Pinpoint reads postings.json and preserves published compensation', 
                   department: { id: 'department-2', name: 'Creative' },
                   division: { id: 'division-2', name: 'Design' },
                 },
-                location: { id: 'location-2', name: 'London' },
+                location: { id: 'location-2', name: 'London', country: 'GB' },
               },
             ],
           }),
@@ -72,12 +77,14 @@ await test('Pinpoint reads postings.json and preserves published compensation', 
   assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'REMOTE');
   assert.equal(result.jobs[0]?.locations[0]?.city, 'Pune');
   assert.equal(result.jobs[0]?.locations[0]?.region, 'Maharashtra');
+  assert.equal(result.jobs[0]?.locations[0]?.countryCode, 'IN');
   assert.equal(result.jobs[0]?.compensation?.interval, 'YEAR');
   assert.equal(result.jobs[1]?.department, 'Creative');
   assert.equal(result.jobs[1]?.team, 'Design');
   assert.equal(result.jobs[1]?.employmentType, 'CONTRACT');
   assert.equal(result.jobs[1]?.compensation, undefined);
   assert.equal(result.jobs[1]?.locations[0]?.workplaceType, 'HYBRID');
+  assert.equal(result.jobs[1]?.locations[0]?.countryCode, 'GB');
 });
 
 await test('Pinpoint does not invent compensation when the employer hides it', async () => {
