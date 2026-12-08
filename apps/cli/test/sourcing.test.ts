@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Readable } from 'node:stream';
 
-import { parseGreenhouseCsvStream } from '../src/sourcing.ts';
+import { parseSourcingCsvStream, SOURCING_PROVIDERS } from '../src/sourcing.ts';
+import type { ProviderSource, SourcingProvider } from '../src/sourcing.ts';
 
 const PROVENANCE = {
   blobSha: 'a'.repeat(40),
@@ -13,73 +14,130 @@ const PROVENANCE = {
   downloadedAt: '2026-12-08T10:01:00Z',
 };
 
-await test('Greenhouse sourcing parses the canonical CSV and maps one slug through URL discovery', async () => {
-  const csv =
-    'name,slug,url\n' +
-    'Acme,acme,https://job-boards.greenhouse.io/acme\n' +
-    '"Stripe, Inc.",stripe,https://job-boards.greenhouse.io/stripe\n' +
-    'Globex,globex,https://job-boards.greenhouse.io/globex\n';
-  const result = await parseGreenhouseCsvStream(Readable.from([csv]), 'stripe', PROVENANCE);
+const FIXTURES: readonly {
+  readonly provider: SourcingProvider;
+  readonly slug: string;
+  readonly url: string;
+}[] = [
+  { provider: 'ashby', slug: '0g', url: 'https://jobs.ashbyhq.com/0g' },
+  {
+    provider: 'greenhouse',
+    slug: 'stripe',
+    url: 'https://job-boards.greenhouse.io/stripe',
+  },
+  { provider: 'lever', slug: '100ms', url: 'https://jobs.lever.co/100ms' },
+  {
+    provider: 'smartrecruiters',
+    slug: 'Stripe',
+    url: 'https://careers.smartrecruiters.com/Stripe',
+  },
+  { provider: 'workable', slug: '0x', url: 'https://apply.workable.com/0x' },
+  { provider: 'recruitee', slug: '11bitstudios', url: 'https://11bitstudios.recruitee.com' },
+  { provider: 'teamtailor', slug: '123pousse', url: 'https://123pousse.teamtailor.com' },
+  { provider: 'pinpoint', slug: '10kai', url: 'https://10kai.pinpointhq.com' },
+];
 
-  assert.equal(result.candidate?.provider, 'greenhouse');
-  assert.equal(result.candidate?.boardId, 'stripe');
-  assert.equal(result.candidate?.companyName, 'Stripe, Inc.');
-  assert.equal(result.candidate?.source, 'import');
-  assert.deepEqual(result.counts, {
-    parsedRows: 3,
-    acceptedRows: 3,
-    rejectedRows: 0,
-    duplicateRows: 0,
-  });
-  assert.equal(result.candidate?.provenance?.sourceBlobSha, PROVENANCE.blobSha);
-  assert.equal(result.candidate?.provenance?.sourceCommitDate, PROVENANCE.commitDate);
-  assert.equal(result.candidate?.provenance?.sourceDownloadedAt, PROVENANCE.downloadedAt);
+function sourceFor(provider: SourcingProvider): ProviderSource {
+  return {
+    provider,
+    sourcePath: `ats-companies/${provider}.csv`,
+    sourceRef: 'main',
+  };
+}
+
+await test('Sourcing Engine supports all enabled provider catalogs and excludes Workday', () => {
+  assert.deepEqual(SOURCING_PROVIDERS, [
+    'ashby',
+    'greenhouse',
+    'lever',
+    'smartrecruiters',
+    'workable',
+    'recruitee',
+    'teamtailor',
+    'pinpoint',
+  ]);
 });
 
-await test('Greenhouse sourcing handles quoted commas, escaped quotes and embedded newlines', async () => {
+await test('Sourcing Engine maps canonical CSV rows through existing URL discovery', async () => {
+  for (const fixture of FIXTURES) {
+    const csv =
+      'name,slug,url\n' +
+      `Acme,other,${fixture.url.replace(fixture.slug, 'other')}\n` +
+      `${fixture.provider},${fixture.slug},${fixture.url}\n`;
+    const result = await parseSourcingCsvStream(
+      Readable.from([csv]),
+      sourceFor(fixture.provider),
+      fixture.slug,
+      PROVENANCE,
+    );
+
+    assert.equal(result.candidate?.provider, fixture.provider);
+    assert.equal(result.candidate?.boardId, fixture.slug);
+    assert.equal(result.candidate?.companyName, fixture.provider);
+    assert.equal(result.candidate?.source, 'import');
+    assert.deepEqual(result.counts, {
+      parsedRows: 2,
+      acceptedRows: 2,
+      rejectedRows: 0,
+      duplicateRows: 0,
+    });
+    assert.equal(result.candidate?.provenance?.sourceBlobSha, PROVENANCE.blobSha);
+    assert.equal(result.candidate?.provenance?.sourceCommitDate, PROVENANCE.commitDate);
+    assert.equal(result.candidate?.provenance?.sourceDownloadedAt, PROVENANCE.downloadedAt);
+  }
+});
+
+await test('Sourcing Engine handles quoted fields and embedded newlines', async () => {
+  const source = sourceFor('greenhouse');
   const csv =
     'name,slug,url\n' +
     '"Stripe, ""Inc.""\nEngineering",stripe,https://job-boards.greenhouse.io/stripe\n';
-  const result = await parseGreenhouseCsvStream(Readable.from([csv]), 'stripe', PROVENANCE);
+  const result = await parseSourcingCsvStream(Readable.from([csv]), source, 'stripe', PROVENANCE);
 
   assert.equal(result.candidate?.companyName, 'Stripe, "Inc."\nEngineering');
 });
 
-await test('Greenhouse sourcing rejects duplicate requested slugs', async () => {
+await test('Sourcing Engine rejects duplicate requested slugs', async () => {
+  const source = sourceFor('greenhouse');
   const csv =
     'name,slug,url\n' +
     'Stripe,stripe,https://job-boards.greenhouse.io/stripe\n' +
     'Stripe Ltd,stripe,https://job-boards.greenhouse.io/stripe\n';
 
   await assert.rejects(
-    parseGreenhouseCsvStream(Readable.from([csv]), 'stripe', PROVENANCE),
-    /duplicate slug "stripe"/u,
+    parseSourcingCsvStream(Readable.from([csv]), source, 'stripe', PROVENANCE),
+    /greenhouse source contains duplicate slug "stripe"/u,
   );
 });
 
-await test('Greenhouse sourcing rejects unexpected headers and malformed CSV', async () => {
+await test('Sourcing Engine rejects unexpected headers and malformed CSV', async () => {
+  const source = sourceFor('greenhouse');
+
   await assert.rejects(
-    parseGreenhouseCsvStream(
+    parseSourcingCsvStream(
       Readable.from(['company,slug,url\nStripe,stripe,https://job-boards.greenhouse.io/stripe\n']),
+      source,
       'stripe',
       PROVENANCE,
     ),
-    /Unexpected Greenhouse CSV headers/u,
+    /Unexpected greenhouse CSV headers/u,
   );
 
   await assert.rejects(
-    parseGreenhouseCsvStream(
+    parseSourcingCsvStream(
       Readable.from(['name,slug,url\n"Stripe,stripe,https://job-boards.greenhouse.io/stripe\n']),
+      source,
       'stripe',
       PROVENANCE,
     ),
-    /Unable to parse/u,
+    /Unable to parse ats-companies\/greenhouse\.csv/u,
   );
 });
 
-await test('Greenhouse sourcing rejects a target slug whose URL does not resolve to Greenhouse', async () => {
+await test('Sourcing Engine rejects a URL from another provider', async () => {
+  const source = sourceFor('greenhouse');
   const csv = 'name,slug,url\nStripe,stripe,https://example.com/careers/stripe\n';
-  const result = await parseGreenhouseCsvStream(Readable.from([csv]), 'stripe', PROVENANCE);
+  const result = await parseSourcingCsvStream(Readable.from([csv]), source, 'stripe', PROVENANCE);
 
   assert.equal(result.candidate, undefined);
   assert.deepEqual(result.counts, {
@@ -88,4 +146,13 @@ await test('Greenhouse sourcing rejects a target slug whose URL does not resolve
     rejectedRows: 1,
     duplicateRows: 0,
   });
+});
+
+await test('Sourcing Engine rejects source/provider mismatches', async () => {
+  const source = sourceFor('smartrecruiters');
+  const csv = 'name,slug,url\nStripe,stripe,https://job-boards.greenhouse.io/stripe\n';
+  const result = await parseSourcingCsvStream(Readable.from([csv]), source, 'stripe', PROVENANCE);
+
+  assert.equal(result.candidate, undefined);
+  assert.equal(result.counts.rejectedRows, 1);
 });

@@ -30,7 +30,8 @@ import {
 } from '@relay/persistence';
 import type { WebhookSecretCipherOptions } from '@relay/persistence';
 
-import { sourceGreenhouseSlug } from './sourcing.ts';
+import { isSourcingProvider, sourceSourcingSlug } from './sourcing.ts';
+import type { SourcingProvider } from './sourcing.ts';
 import { mapSettledWithConcurrency } from './concurrency.ts';
 import { parseInvocation } from './arguments.ts';
 import { writeResult } from './output.ts';
@@ -68,7 +69,8 @@ Usage:
 Source catalog:
   sources list [--provider <provider>] [--limit <n>] [--offset <n>]
   sources export --file <registry.jsonl> [--provider <provider>]
-  sourcing greenhouse --slug <board-slug> [--yes] [--dry-run]
+  sourcing <provider> --slug <board-slug> [--yes] [--dry-run]
+    providers: ashby, greenhouse, lever, smartrecruiters, workable, recruitee, teamtailor, pinpoint
 
 Companies:
   companies import-enrichment --file <company-enrichment.jsonl>
@@ -210,12 +212,15 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
   let sourcedCandidate: DiscoveryCandidate | undefined;
   let sourcingResult: unknown;
 
-  if (invocation.command === 'sourcing' && invocation.subcommand === 'greenhouse') {
+  let sourcedProvider: SourcingProvider | undefined;
+
+  if (invocation.command === 'sourcing' && isSourcingProvider(invocation.subcommand)) {
+    const provider = invocation.subcommand;
     const slug = invocation.slug;
 
     if (slug === undefined) {
       throw new CliError(
-        'sourcing greenhouse requires --slug <board-slug>',
+        `sourcing ${provider} requires --slug <board-slug>`,
         'INVALID_ARGUMENTS',
         2,
       );
@@ -231,7 +236,8 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
     process.once('SIGTERM', abortSourcing);
 
     try {
-      const result = await sourceGreenhouseSlug({
+      const result = await sourceSourcingSlug({
+        provider,
         slug,
         approveDownload: invocation.yes,
         dryRun: invocation.dryRun,
@@ -243,6 +249,7 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       }
 
       sourcedCandidate = result.candidate;
+      sourcedProvider = provider;
       sourcingResult = result.summary;
     } catch (error) {
       throw new CliError(
@@ -322,7 +329,7 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       return application.boards.discoverMany(invocation.positionals);
     }
 
-    if (command === 'sourcing' && subcommand === 'greenhouse') {
+    if (command === 'sourcing' && sourcedProvider !== undefined) {
       if (sourcedCandidate === undefined) {
         throw new CliError('Sourcing completed without a candidate', 'SOURCING_FAILED', 1);
       }

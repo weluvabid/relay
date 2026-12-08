@@ -8,18 +8,43 @@ import type { ReadableStream } from 'node:stream/web';
 import { parse } from 'csv-parse';
 import { parseCareerBoardUrl } from '@relay/discovery';
 import type { DiscoveryCandidate } from '@relay/discovery';
+import type { ATSProvider } from '@relay/domain';
 
 const REPOSITORY = 'kalil0321/ats-scrapers';
-const SOURCE_PATH = 'ats-companies/greenhouse.csv';
+const SOURCE_DIRECTORY = 'ats-companies';
 const SOURCE_REF = 'main';
-const COMMIT_API_URL = new URL(
-  `https://api.github.com/repos/${REPOSITORY}/commits?path=${SOURCE_PATH}&sha=${SOURCE_REF}&per_page=1`,
-);
 const CATALOG_ROOT = join(process.cwd(), '.relay', 'catalog');
 const MANIFEST_RELATIVE_PATH = '.relay/catalog/manifest.json';
 const MANIFEST_PATH = join(process.cwd(), MANIFEST_RELATIVE_PATH);
 const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
 const EXPECTED_HEADERS = ['name', 'slug', 'url'];
+const PARSER_VERSION = 'csv-parse@7.0.3';
+
+/** Providers with a published tenant CSV and a supported Relay URL parser. Workday stays paused. */
+export const SOURCING_PROVIDERS = [
+  'ashby',
+  'greenhouse',
+  'lever',
+  'smartrecruiters',
+  'workable',
+  'recruitee',
+  'teamtailor',
+  'pinpoint',
+] as const satisfies readonly ATSProvider[];
+
+export type SourcingProvider = (typeof SOURCING_PROVIDERS)[number];
+
+const SOURCING_PROVIDER_SET: ReadonlySet<string> = new Set(SOURCING_PROVIDERS);
+
+export function isSourcingProvider(value: string | undefined): value is SourcingProvider {
+  return value !== undefined && SOURCING_PROVIDER_SET.has(value);
+}
+
+export interface ProviderSource {
+  readonly provider: SourcingProvider;
+  readonly sourcePath: string;
+  readonly sourceRef: string;
+}
 
 interface GitHubFileMetadata {
   readonly path: string;
@@ -28,8 +53,17 @@ interface GitHubFileMetadata {
   readonly size: number;
 }
 
+interface UpstreamMetadata {
+  readonly blobSha: string;
+  readonly downloadUrl: string;
+  readonly size: number;
+  readonly commitSha: string;
+  readonly commitAuthorDate: string;
+  readonly commitDate: string;
+}
+
 interface SourceMetadata {
-  readonly provider: 'greenhouse';
+  readonly provider: SourcingProvider;
   readonly repository: string;
   readonly sourcePath: string;
   readonly sourceRef: string;
@@ -71,47 +105,49 @@ export interface SourcingResult {
   readonly summary: Readonly<Record<string, unknown>>;
 }
 
-export async function sourceGreenhouseSlug(options: {
+export async function sourceSourcingSlug(options: {
+  readonly provider: SourcingProvider;
   readonly slug: string;
   readonly approveDownload: boolean;
   readonly dryRun: boolean;
   readonly signal?: AbortSignal;
 }): Promise<SourcingResult> {
+  const source = getProviderSource(options.provider);
   const signal = options.signal ?? new AbortController().signal;
-  const upstream = await fetchSourceMetadata(signal);
+  const upstream = await fetchSourceMetadata(source, signal);
   const checkedAt = new Date().toISOString();
   const previousManifest = await readManifest();
-  const previous = previousManifest.sources.greenhouse;
-  const revisionKey = `greenhouse:${upstream.blobSha}`;
+  const previous = previousManifest.sources[options.provider];
+  const revisionKey = `${options.provider}:${upstream.blobSha}`;
   const matchingPrevious =
     previousManifest.revisions[revisionKey] ??
     (previous?.blobSha === upstream.blobSha ? previous : undefined);
-  const artifactRelativePath = `.relay/catalog/revisions/${upstream.blobSha}/greenhouse.csv`;
+  const artifactRelativePath = `.relay/catalog/revisions/${upstream.blobSha}/${options.provider}.csv`;
   const artifactPath = join(process.cwd(), artifactRelativePath);
-  const hasCurrentArtifact = await fileExists(artifactPath);
-  const unchanged = hasCurrentArtifact;
+  const localArtifactAvailable = await fileExists(artifactPath);
+  const downloadRequired = !localArtifactAvailable;
 
   const preflight = {
     engine: 'sourcing',
-    provider: 'greenhouse',
+    provider: options.provider,
     slug: options.slug,
     repository: REPOSITORY,
-    sourcePath: SOURCE_PATH,
-    sourceRef: SOURCE_REF,
+    sourcePath: source.sourcePath,
+    sourceRef: source.sourceRef,
     upstreamBlobSha: upstream.blobSha,
     upstreamCommitSha: upstream.commitSha,
     upstreamCommitAuthorDate: upstream.commitAuthorDate,
     upstreamCommitDate: upstream.commitDate,
     checkedAt,
     sourceSizeBytes: upstream.size,
-    downloadRequired: !unchanged,
-    estimatedDownloadBytes: unchanged ? 0 : upstream.size,
-    estimatedAdditionalDiskBytes: unchanged ? 0 : upstream.size,
+    downloadRequired,
+    estimatedDownloadBytes: downloadRequired ? upstream.size : 0,
+    estimatedAdditionalDiskBytes: downloadRequired ? upstream.size : 0,
     approvalRequired: !options.dryRun && !options.approveDownload,
-    downloadApprovalRequired: !options.dryRun && !options.approveDownload && !unchanged,
-    localArtifactAvailable: unchanged,
+    downloadApprovalRequired: !options.dryRun && !options.approveDownload && downloadRequired,
+    localArtifactAvailable,
     dryRun: options.dryRun,
-    nextCommand: `pnpm relay sourcing greenhouse --slug ${options.slug} --yes`,
+    nextCommand: `pnpm relay sourcing ${options.provider} --slug ${options.slug} --yes`,
   };
 
   if (options.dryRun) {
@@ -120,28 +156,30 @@ export async function sourceGreenhouseSlug(options: {
 
   if (!options.approveDownload) {
     const metadata = createMetadataRecord({
+      source,
       upstream,
       checkedAt,
-      ...(unchanged ? { artifactPath: artifactRelativePath } : {}),
+      ...(localArtifactAvailable ? { artifactPath: artifactRelativePath } : {}),
       previous: matchingPrevious,
     });
 
     await writeManifest({
       schemaVersion: 1,
-      sources: { ...previousManifest.sources, greenhouse: metadata },
+      sources: { ...previousManifest.sources, [options.provider]: metadata },
       revisions: previousManifest.revisions,
     });
 
     return { candidate: undefined, summary: preflight };
   }
 
-  if (!unchanged && upstream.size > MAX_SOURCE_BYTES) {
+  if (downloadRequired && upstream.size > MAX_SOURCE_BYTES) {
     throw new Error(
-      `Greenhouse source is ${upstream.size} bytes, above the ${MAX_SOURCE_BYTES}-byte safety limit`,
+      `${options.provider} source is ${upstream.size} bytes, above the ` +
+        `${MAX_SOURCE_BYTES}-byte safety limit`,
     );
   }
 
-  const transferDescription = unchanged
+  const transferDescription = localArtifactAvailable
     ? 'using retained source (0 bytes)'
     : `downloading approximately ${formatBytes(upstream.size)}`;
   const reportProgress = (progress: ParseProgress): void => {
@@ -152,24 +190,21 @@ export async function sourceGreenhouseSlug(options: {
     );
   };
 
-  process.stderr.write(`Sourcing greenhouse/${options.slug}: ${transferDescription}\n`);
+  process.stderr.write(`Sourcing ${options.provider}/${options.slug}: ${transferDescription}\n`);
 
   let counts: ParseCounts;
   let candidate: DiscoveryCandidate | undefined;
   let downloadedAt = matchingPrevious?.downloadedAt;
   let sha256 = matchingPrevious?.sha256;
   let downloadedBytes = matchingPrevious?.downloadedBytes;
-  const publishedArtifactPath = artifactRelativePath;
 
-  if (unchanged) {
-    const parsed = await parseGreenhouseFile(
+  if (localArtifactAvailable) {
+    const parsed = await parseSourcingFile(
       artifactPath,
+      source,
       options.slug,
       {
-        blobSha: upstream.blobSha,
-        commitSha: upstream.commitSha,
-        commitAuthorDate: upstream.commitAuthorDate,
-        commitDate: upstream.commitDate,
+        ...upstream,
         sourceSizeBytes: upstream.size,
         checkedAt,
         ...(downloadedAt === undefined ? {} : { downloadedAt }),
@@ -185,10 +220,9 @@ export async function sourceGreenhouseSlug(options: {
     sha256 = parsed.sha256;
   } else {
     const result = await downloadAndParse(
-      upstream.downloadUrl,
-      upstream.size,
-      options.slug,
+      source,
       upstream,
+      options.slug,
       checkedAt,
       signal,
       reportProgress,
@@ -200,29 +234,25 @@ export async function sourceGreenhouseSlug(options: {
     sha256 = result.sha256;
     downloadedBytes = result.downloadedBytes;
     await mkdir(join(CATALOG_ROOT, 'revisions', upstream.blobSha), { recursive: true });
-
-    if (await fileExists(artifactPath)) {
-      await rm(artifactPath, { force: true });
-    }
-
     await rename(result.temporaryPath, artifactPath);
   }
 
   const metadata = createMetadataRecord({
+    source,
     upstream,
     checkedAt,
-    artifactPath: publishedArtifactPath,
+    artifactPath: artifactRelativePath,
     previous: matchingPrevious,
     ...(downloadedAt === undefined ? {} : { downloadedAt }),
     ...(sha256 === undefined ? {} : { sha256 }),
     ...(downloadedBytes === undefined ? {} : { downloadedBytes }),
     counts,
-    downloaded: !unchanged,
+    downloaded: downloadRequired,
   });
 
   await writeManifest({
     schemaVersion: 1,
-    sources: { ...previousManifest.sources, greenhouse: metadata },
+    sources: { ...previousManifest.sources, [options.provider]: metadata },
     revisions: { ...previousManifest.revisions, [revisionKey]: metadata },
   });
 
@@ -230,350 +260,22 @@ export async function sourceGreenhouseSlug(options: {
     candidate,
     summary: {
       ...preflight,
-      downloaded: !unchanged,
+      downloaded: downloadRequired,
       slugFound: candidate !== undefined,
       downloadedAt: metadata.downloadedAt,
       parsedAt: metadata.parsedAt,
       sha256: metadata.sha256,
       downloadedBytes: metadata.downloadedBytes,
       counts,
-      artifactPath: publishedArtifactPath,
+      artifactPath: artifactRelativePath,
       manifestPath: MANIFEST_RELATIVE_PATH,
     },
   };
 }
 
-function createMetadataRecord(options: {
-  readonly upstream: {
-    readonly blobSha: string;
-    readonly size: number;
-    readonly commitSha: string;
-    readonly commitAuthorDate: string;
-    readonly commitDate: string;
-  };
-  readonly checkedAt: string;
-  readonly artifactPath?: string;
-  readonly previous: SourceMetadata | undefined;
-  readonly downloadedAt?: string;
-  readonly sha256?: string;
-  readonly counts?: ParseCounts;
-  readonly downloaded?: boolean;
-  readonly downloadedBytes?: number;
-}): SourceMetadata {
-  const { upstream, checkedAt, previous } = options;
-  const downloadedAt = options.downloadedAt ?? previous?.downloadedAt;
-  const sha256 = options.sha256 ?? previous?.sha256;
-  const parsedAt = options.counts === undefined ? previous?.parsedAt : new Date().toISOString();
-  const parserVersion = options.counts === undefined ? previous?.parserVersion : 'csv-parse@7.0.3';
-  const counts =
-    options.counts ??
-    (previous?.parsedRows === undefined
-      ? undefined
-      : {
-          parsedRows: previous.parsedRows,
-          acceptedRows: previous.acceptedRows ?? 0,
-          rejectedRows: previous.rejectedRows ?? 0,
-          duplicateRows: previous.duplicateRows ?? 0,
-        });
-
-  return {
-    provider: 'greenhouse',
-    repository: REPOSITORY,
-    sourcePath: SOURCE_PATH,
-    sourceRef: SOURCE_REF,
-    blobSha: upstream.blobSha,
-    commitSha: upstream.commitSha,
-    commitAuthorDate: upstream.commitAuthorDate,
-    commitDate: upstream.commitDate,
-    sourceSizeBytes: upstream.size,
-    checkedAt,
-    ...(downloadedAt === undefined ? {} : { downloadedAt }),
-    ...(parsedAt === undefined ? {} : { parsedAt }),
-    ...(sha256 === undefined ? {} : { sha256 }),
-    ...(options.downloaded
-      ? { downloadedBytes: options.downloadedBytes ?? upstream.size }
-      : previous?.downloadedBytes === undefined
-        ? {}
-        : { downloadedBytes: previous.downloadedBytes }),
-    ...(counts === undefined ? {} : counts),
-    ...(parserVersion === undefined ? {} : { parserVersion }),
-    ...(options.artifactPath === undefined ? {} : { artifactPath: options.artifactPath }),
-  };
-}
-
-async function fetchSourceMetadata(signal: AbortSignal): Promise<{
-  readonly blobSha: string;
-  readonly size: number;
-  readonly downloadUrl: string;
-  readonly commitSha: string;
-  readonly commitAuthorDate: string;
-  readonly commitDate: string;
-}> {
-  const headers = {
-    accept: 'application/vnd.github+json',
-    'user-agent': 'relay-sourcing-engine',
-    'x-github-api-version': '2022-11-28',
-  };
-  const commitResponse = await fetch(COMMIT_API_URL, {
-    headers,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-  });
-
-  if (!commitResponse.ok) {
-    throw new Error(await githubError(commitResponse, 'GitHub commit metadata request failed'));
-  }
-
-  const commits = (await commitResponse.json()) as {
-    readonly sha?: string;
-    readonly commit?: {
-      readonly author?: { readonly date?: string };
-      readonly committer?: { readonly date?: string };
-    };
-  }[];
-  const latestCommit = commits[0];
-  const commitAuthorDate = latestCommit?.commit?.author?.date;
-  const commitDate = latestCommit?.commit?.committer?.date;
-
-  if (
-    latestCommit?.sha === undefined ||
-    !/^[a-f0-9]{40}$/u.test(latestCommit.sha) ||
-    commitAuthorDate === undefined ||
-    !Number.isFinite(Date.parse(commitAuthorDate)) ||
-    commitDate === undefined ||
-    !Number.isFinite(Date.parse(commitDate))
-  ) {
-    throw new Error(`GitHub did not return valid commit metadata for ${SOURCE_PATH}`);
-  }
-
-  const directoryUrl = new URL(
-    `https://api.github.com/repos/${REPOSITORY}/contents/ats-companies?ref=${latestCommit.sha}`,
-  );
-  const directoryResponse = await fetch(directoryUrl, {
-    headers,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-  });
-
-  if (!directoryResponse.ok) {
-    throw new Error(await githubError(directoryResponse, 'GitHub source metadata request failed'));
-  }
-
-  const directory = (await directoryResponse.json()) as GitHubFileMetadata[];
-
-  if (!Array.isArray(directory)) {
-    throw new Error(`GitHub returned an invalid directory listing for ${SOURCE_PATH}`);
-  }
-
-  const file = directory.find((entry) => entry.type === 'file' && entry.path === SOURCE_PATH);
-
-  if (
-    file === undefined ||
-    !/^[a-f0-9]{40}$/u.test(file.sha) ||
-    !Number.isSafeInteger(file.size) ||
-    file.size < 1
-  ) {
-    throw new Error(`GitHub did not return valid metadata for ${SOURCE_PATH}`);
-  }
-
-  return {
-    blobSha: file.sha,
-    size: file.size,
-    downloadUrl: new URL(
-      `https://raw.githubusercontent.com/${REPOSITORY}/${latestCommit.sha}/${SOURCE_PATH}`,
-    ).toString(),
-    commitSha: latestCommit.sha,
-    commitAuthorDate,
-    commitDate,
-  };
-}
-
-async function downloadAndParse(
-  downloadUrl: string,
-  expectedBytes: number,
-  slug: string,
-  upstream: {
-    readonly blobSha: string;
-    readonly commitSha: string;
-    readonly commitAuthorDate: string;
-    readonly commitDate: string;
-  },
-  checkedAt: string,
-  signal: AbortSignal,
-  reportProgress: (progress: ParseProgress) => void,
-): Promise<{
-  readonly temporaryPath: string;
-  readonly counts: ParseCounts;
-  readonly candidate: DiscoveryCandidate | undefined;
-  readonly downloadedAt: string;
-  readonly downloadedBytes: number;
-  readonly sha256: string;
-}> {
-  const response = await fetch(downloadUrl, {
-    headers: { 'user-agent': 'relay-sourcing-engine' },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
-  });
-
-  if (!response.ok || response.body === null) {
-    throw new Error(await githubError(response, 'Greenhouse source download failed'));
-  }
-
-  const stagingDirectory = join(CATALOG_ROOT, 'staging');
-
-  await mkdir(stagingDirectory, { recursive: true });
-  const temporaryPath = join(stagingDirectory, `greenhouse-${randomUUID()}.csv.part`);
-  const file = await open(temporaryPath, 'wx');
-  const hash = createHash('sha256');
-  const gitBlobHash = createHash('sha1').update(`blob ${expectedBytes}\0`);
-  let actualBytes = 0;
-  let lastProgressBytes = 0;
-  const downloadedAt = new Date().toISOString();
-  let counts: ParseCounts = {
-    parsedRows: 0,
-    acceptedRows: 0,
-    rejectedRows: 0,
-    duplicateRows: 0,
-  };
-  let candidate: DiscoveryCandidate | undefined;
-
-  async function* persistAndForward(): AsyncGenerator<Buffer> {
-    const source = Readable.fromWeb(response.body as ReadableStream<Uint8Array>);
-
-    for await (const chunk of source) {
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-
-      actualBytes += buffer.byteLength;
-
-      if (actualBytes > expectedBytes || actualBytes > MAX_SOURCE_BYTES) {
-        throw new Error('Greenhouse source exceeded its advertised or configured size limit');
-      }
-
-      hash.update(buffer);
-      gitBlobHash.update(buffer);
-      await file.writeFile(buffer);
-
-      if (actualBytes - lastProgressBytes >= 1_000_000) {
-        lastProgressBytes = actualBytes;
-        process.stderr.write(`  received ${formatBytes(actualBytes)}\n`);
-      }
-
-      yield buffer;
-    }
-  }
-
-  let parseError: unknown;
-
-  try {
-    const parsed = await parseGreenhouseCsvStream(
-      Readable.from(persistAndForward()),
-      slug,
-      {
-        ...upstream,
-        checkedAt,
-        downloadedAt,
-      },
-      reportProgress,
-    );
-
-    counts = parsed.counts;
-    candidate = parsed.candidate;
-
-    if (actualBytes !== expectedBytes) {
-      throw new Error(
-        `Greenhouse source size mismatch: expected ${expectedBytes}, received ${actualBytes}`,
-      );
-    }
-
-    await file.sync();
-    const actualGitBlobSha = gitBlobHash.digest('hex');
-
-    if (actualGitBlobSha !== upstream.blobSha) {
-      throw new Error(
-        'Greenhouse source Git blob checksum mismatch: ' +
-          `expected ${upstream.blobSha}, received ${actualGitBlobSha}`,
-      );
-    }
-  } catch (error) {
-    parseError = error;
-  } finally {
-    await file.close();
-  }
-
-  if (parseError !== undefined) {
-    await rm(temporaryPath, { force: true });
-    throw parseError;
-  }
-
-  return {
-    temporaryPath,
-    counts,
-    candidate,
-    downloadedAt,
-    downloadedBytes: actualBytes,
-    sha256: hash.digest('hex'),
-  };
-}
-
-async function parseGreenhouseFile(
-  path: string,
-  slug: string,
-  provenance: {
-    readonly blobSha: string;
-    readonly commitSha: string;
-    readonly commitAuthorDate: string;
-    readonly commitDate: string;
-    readonly sourceSizeBytes: number;
-    readonly checkedAt: string;
-    readonly downloadedAt?: string;
-    readonly expectedSha256?: string;
-  },
-  reportProgress: (progress: ParseProgress) => void,
-): Promise<{
-  readonly counts: ParseCounts;
-  readonly candidate: DiscoveryCandidate | undefined;
-  readonly sha256: string;
-}> {
-  const fileStats = await stat(path);
-
-  if (fileStats.size !== provenance.sourceSizeBytes || fileStats.size > MAX_SOURCE_BYTES) {
-    throw new Error('Retained Greenhouse source size does not match its Git metadata');
-  }
-
-  const sha256 = createHash('sha256');
-  const gitBlobHash = createHash('sha1').update(`blob ${provenance.sourceSizeBytes}\0`);
-  let bytesRead = 0;
-
-  async function* hashAndForward(): AsyncGenerator<Buffer> {
-    for await (const chunk of createReadStream(path)) {
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-
-      bytesRead += buffer.byteLength;
-      sha256.update(buffer);
-      gitBlobHash.update(buffer);
-      yield buffer;
-    }
-  }
-
-  const parsed = await parseGreenhouseCsvStream(
-    Readable.from(hashAndForward()),
-    slug,
-    provenance,
-    reportProgress,
-  );
-  const actualSha256 = sha256.digest('hex');
-  const actualBlobSha = gitBlobHash.digest('hex');
-
-  if (bytesRead !== provenance.sourceSizeBytes || actualBlobSha !== provenance.blobSha) {
-    throw new Error('Retained Greenhouse source failed Git blob integrity verification');
-  }
-
-  if (provenance.expectedSha256 !== undefined && actualSha256 !== provenance.expectedSha256) {
-    throw new Error('Retained Greenhouse source failed SHA-256 integrity verification');
-  }
-
-  return { ...parsed, sha256: actualSha256 };
-}
-
-export async function parseGreenhouseCsvStream(
+export async function parseSourcingCsvStream(
   input: Readable,
+  source: ProviderSource,
   slug: string,
   provenance: {
     readonly blobSha: string;
@@ -616,7 +318,7 @@ export async function parseGreenhouseCsvStream(
         headers.some((header, index) => header !== EXPECTED_HEADERS[index])
       ) {
         throw new Error(
-          `Unexpected Greenhouse CSV headers; expected ${EXPECTED_HEADERS.join(', ')}`,
+          `Unexpected ${source.provider} CSV headers; expected ${EXPECTED_HEADERS.join(', ')}`,
         );
       }
 
@@ -658,8 +360,9 @@ export async function parseGreenhouseCsvStream(
         provenance: {
           sourcingEngine: 'relay-sourcing-engine',
           sourceRepository: REPOSITORY,
-          sourcePath: SOURCE_PATH,
-          sourceRef: SOURCE_REF,
+          sourcePath: source.sourcePath,
+          sourceRef: source.sourceRef,
+          sourceProvider: source.provider,
           sourceBlobSha: provenance.blobSha,
           sourceCommitSha: provenance.commitSha,
           sourceCommitAuthorDate: provenance.commitAuthorDate,
@@ -673,7 +376,7 @@ export async function parseGreenhouseCsvStream(
 
       if (
         parsedCandidate === undefined ||
-        parsedCandidate.provider !== 'greenhouse' ||
+        parsedCandidate.provider !== source.provider ||
         parsedCandidate.boardId !== rowSlug
       ) {
         rejectedRows += 1;
@@ -690,20 +393,22 @@ export async function parseGreenhouseCsvStream(
     input.destroy();
 
     throw new Error(
-      `Unable to parse ${SOURCE_PATH}: ${error instanceof Error ? error.message : 'invalid CSV'}`,
+      `Unable to parse ${source.sourcePath}: ` +
+        `${error instanceof Error ? error.message : 'invalid CSV'}`,
     );
   }
 
   reportProgress(true);
 
   if (!headersSeen || parsedRows === 0) {
-    throw new Error(`${SOURCE_PATH} is empty or contains only a header row`);
+    throw new Error(`${source.sourcePath} is empty or contains only a header row`);
   }
 
   if (targetMatches > 1) {
     duplicateRows = targetMatches - 1;
     throw new Error(
-      `Greenhouse source contains duplicate slug "${slug}" (${duplicateRows} duplicate row(s))`,
+      `${source.provider} source contains duplicate slug "${slug}" ` +
+        `(${duplicateRows} duplicate row(s))`,
     );
   }
 
@@ -711,6 +416,337 @@ export async function parseGreenhouseCsvStream(
     counts: { parsedRows, acceptedRows, rejectedRows, duplicateRows },
     candidate,
   };
+}
+
+function getProviderSource(provider: SourcingProvider): ProviderSource {
+  return {
+    provider,
+    sourcePath: `${SOURCE_DIRECTORY}/${provider}.csv`,
+    sourceRef: SOURCE_REF,
+  };
+}
+
+function createMetadataRecord(options: {
+  readonly source: ProviderSource;
+  readonly upstream: UpstreamMetadata;
+  readonly checkedAt: string;
+  readonly artifactPath?: string;
+  readonly previous: SourceMetadata | undefined;
+  readonly downloadedAt?: string;
+  readonly sha256?: string;
+  readonly counts?: ParseCounts;
+  readonly downloaded?: boolean;
+  readonly downloadedBytes?: number;
+}): SourceMetadata {
+  const { source, upstream, checkedAt, previous } = options;
+  const downloadedAt = options.downloadedAt ?? previous?.downloadedAt;
+  const sha256 = options.sha256 ?? previous?.sha256;
+  const parsedAt = options.counts === undefined ? previous?.parsedAt : new Date().toISOString();
+  const parserVersion = options.counts === undefined ? previous?.parserVersion : PARSER_VERSION;
+  const counts =
+    options.counts ??
+    (previous?.parsedRows === undefined
+      ? undefined
+      : {
+          parsedRows: previous.parsedRows,
+          acceptedRows: previous.acceptedRows ?? 0,
+          rejectedRows: previous.rejectedRows ?? 0,
+          duplicateRows: previous.duplicateRows ?? 0,
+        });
+
+  return {
+    provider: source.provider,
+    repository: REPOSITORY,
+    sourcePath: source.sourcePath,
+    sourceRef: source.sourceRef,
+    blobSha: upstream.blobSha,
+    commitSha: upstream.commitSha,
+    commitAuthorDate: upstream.commitAuthorDate,
+    commitDate: upstream.commitDate,
+    sourceSizeBytes: upstream.size,
+    checkedAt,
+    ...(downloadedAt === undefined ? {} : { downloadedAt }),
+    ...(parsedAt === undefined ? {} : { parsedAt }),
+    ...(sha256 === undefined ? {} : { sha256 }),
+    ...(options.downloaded
+      ? { downloadedBytes: options.downloadedBytes ?? upstream.size }
+      : previous?.downloadedBytes === undefined
+        ? {}
+        : { downloadedBytes: previous.downloadedBytes }),
+    ...(counts === undefined ? {} : counts),
+    ...(parserVersion === undefined ? {} : { parserVersion }),
+    ...(options.artifactPath === undefined ? {} : { artifactPath: options.artifactPath }),
+  };
+}
+
+async function fetchSourceMetadata(
+  source: ProviderSource,
+  signal: AbortSignal,
+): Promise<UpstreamMetadata> {
+  const headers = {
+    accept: 'application/vnd.github+json',
+    'user-agent': 'relay-sourcing-engine',
+    'x-github-api-version': '2022-11-28',
+  };
+  const commitUrl = new URL(`https://api.github.com/repos/${REPOSITORY}/commits`);
+
+  commitUrl.searchParams.set('path', source.sourcePath);
+  commitUrl.searchParams.set('sha', source.sourceRef);
+  commitUrl.searchParams.set('per_page', '1');
+  const commitResponse = await fetch(commitUrl, {
+    headers,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+  });
+
+  if (!commitResponse.ok) {
+    throw new Error(await githubError(commitResponse, 'GitHub commit metadata request failed'));
+  }
+
+  const commits = (await commitResponse.json()) as {
+    readonly sha?: string;
+    readonly commit?: {
+      readonly author?: { readonly date?: string };
+      readonly committer?: { readonly date?: string };
+    };
+  }[];
+  const latestCommit = commits[0];
+  const commitAuthorDate = latestCommit?.commit?.author?.date;
+  const commitDate = latestCommit?.commit?.committer?.date;
+
+  if (
+    latestCommit?.sha === undefined ||
+    !/^[a-f0-9]{40}$/u.test(latestCommit.sha) ||
+    commitAuthorDate === undefined ||
+    !Number.isFinite(Date.parse(commitAuthorDate)) ||
+    commitDate === undefined ||
+    !Number.isFinite(Date.parse(commitDate))
+  ) {
+    throw new Error(`GitHub did not return valid commit metadata for ${source.sourcePath}`);
+  }
+
+  const directoryUrl = new URL(
+    `https://api.github.com/repos/${REPOSITORY}/contents/${SOURCE_DIRECTORY}`,
+  );
+
+  directoryUrl.searchParams.set('ref', latestCommit.sha);
+  const directoryResponse = await fetch(directoryUrl, {
+    headers,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+  });
+
+  if (!directoryResponse.ok) {
+    throw new Error(await githubError(directoryResponse, 'GitHub source metadata request failed'));
+  }
+
+  const directory = (await directoryResponse.json()) as GitHubFileMetadata[];
+
+  if (!Array.isArray(directory)) {
+    throw new Error(`GitHub returned an invalid directory listing for ${source.sourcePath}`);
+  }
+
+  const file = directory.find((entry) => entry.type === 'file' && entry.path === source.sourcePath);
+
+  if (
+    file === undefined ||
+    !/^[a-f0-9]{40}$/u.test(file.sha) ||
+    !Number.isSafeInteger(file.size) ||
+    file.size < 1
+  ) {
+    throw new Error(`GitHub did not return valid metadata for ${source.sourcePath}`);
+  }
+
+  return {
+    blobSha: file.sha,
+    size: file.size,
+    downloadUrl: new URL(
+      `https://raw.githubusercontent.com/${REPOSITORY}/${latestCommit.sha}/${source.sourcePath}`,
+    ).toString(),
+    commitSha: latestCommit.sha,
+    commitAuthorDate,
+    commitDate,
+  };
+}
+
+async function downloadAndParse(
+  source: ProviderSource,
+  upstream: UpstreamMetadata,
+  slug: string,
+  checkedAt: string,
+  signal: AbortSignal,
+  reportProgress: (progress: ParseProgress) => void,
+): Promise<{
+  readonly temporaryPath: string;
+  readonly counts: ParseCounts;
+  readonly candidate: DiscoveryCandidate | undefined;
+  readonly downloadedAt: string;
+  readonly downloadedBytes: number;
+  readonly sha256: string;
+}> {
+  const response = await fetch(upstream.downloadUrl, {
+    headers: { 'user-agent': 'relay-sourcing-engine' },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+  });
+
+  if (!response.ok || response.body === null) {
+    throw new Error(await githubError(response, `${source.provider} source download failed`));
+  }
+
+  const stagingDirectory = join(CATALOG_ROOT, 'staging');
+
+  await mkdir(stagingDirectory, { recursive: true });
+  const temporaryPath = join(stagingDirectory, `${source.provider}-${randomUUID()}.csv.part`);
+  const file = await open(temporaryPath, 'wx');
+  const hash = createHash('sha256');
+  const gitBlobHash = createHash('sha1').update(`blob ${upstream.size}\0`);
+  let actualBytes = 0;
+  let lastProgressBytes = 0;
+  const downloadedAt = new Date().toISOString();
+  let counts: ParseCounts = {
+    parsedRows: 0,
+    acceptedRows: 0,
+    rejectedRows: 0,
+    duplicateRows: 0,
+  };
+  let candidate: DiscoveryCandidate | undefined;
+
+  async function* persistAndForward(): AsyncGenerator<Buffer> {
+    const responseStream = Readable.fromWeb(response.body as ReadableStream<Uint8Array>);
+
+    for await (const chunk of responseStream) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+
+      actualBytes += buffer.byteLength;
+
+      if (actualBytes > upstream.size || actualBytes > MAX_SOURCE_BYTES) {
+        throw new Error(
+          `${source.provider} source exceeded its advertised or configured size limit`,
+        );
+      }
+
+      hash.update(buffer);
+      gitBlobHash.update(buffer);
+      await file.writeFile(buffer);
+
+      if (actualBytes - lastProgressBytes >= 1_000_000) {
+        lastProgressBytes = actualBytes;
+        process.stderr.write(`  received ${formatBytes(actualBytes)}\n`);
+      }
+
+      yield buffer;
+    }
+  }
+
+  let parseError: unknown;
+
+  try {
+    const parsed = await parseSourcingCsvStream(
+      Readable.from(persistAndForward()),
+      source,
+      slug,
+      { ...upstream, checkedAt, downloadedAt },
+      reportProgress,
+    );
+
+    counts = parsed.counts;
+    candidate = parsed.candidate;
+
+    if (actualBytes !== upstream.size) {
+      throw new Error(
+        `${source.provider} source size mismatch: expected ${upstream.size}, ` +
+          `received ${actualBytes}`,
+      );
+    }
+
+    await file.sync();
+    const actualGitBlobSha = gitBlobHash.digest('hex');
+
+    if (actualGitBlobSha !== upstream.blobSha) {
+      throw new Error(
+        `${source.provider} source Git blob checksum mismatch: ` +
+          `expected ${upstream.blobSha}, received ${actualGitBlobSha}`,
+      );
+    }
+  } catch (error) {
+    parseError = error;
+  } finally {
+    await file.close();
+  }
+
+  if (parseError !== undefined) {
+    await rm(temporaryPath, { force: true });
+    throw parseError;
+  }
+
+  return {
+    temporaryPath,
+    counts,
+    candidate,
+    downloadedAt,
+    downloadedBytes: actualBytes,
+    sha256: hash.digest('hex'),
+  };
+}
+
+async function parseSourcingFile(
+  path: string,
+  source: ProviderSource,
+  slug: string,
+  provenance: {
+    readonly blobSha: string;
+    readonly commitSha: string;
+    readonly commitAuthorDate: string;
+    readonly commitDate: string;
+    readonly sourceSizeBytes: number;
+    readonly checkedAt: string;
+    readonly downloadedAt?: string;
+    readonly expectedSha256?: string;
+  },
+  reportProgress: (progress: ParseProgress) => void,
+): Promise<{
+  readonly counts: ParseCounts;
+  readonly candidate: DiscoveryCandidate | undefined;
+  readonly sha256: string;
+}> {
+  const fileStats = await stat(path);
+
+  if (fileStats.size !== provenance.sourceSizeBytes || fileStats.size > MAX_SOURCE_BYTES) {
+    throw new Error(`Retained ${source.provider} source size does not match its Git metadata`);
+  }
+
+  const sha256 = createHash('sha256');
+  const gitBlobHash = createHash('sha1').update(`blob ${provenance.sourceSizeBytes}\0`);
+  let bytesRead = 0;
+
+  async function* hashAndForward(): AsyncGenerator<Buffer> {
+    for await (const chunk of createReadStream(path)) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+
+      bytesRead += buffer.byteLength;
+      sha256.update(buffer);
+      gitBlobHash.update(buffer);
+      yield buffer;
+    }
+  }
+
+  const parsed = await parseSourcingCsvStream(
+    Readable.from(hashAndForward()),
+    source,
+    slug,
+    provenance,
+    reportProgress,
+  );
+  const actualSha256 = sha256.digest('hex');
+  const actualBlobSha = gitBlobHash.digest('hex');
+
+  if (bytesRead !== provenance.sourceSizeBytes || actualBlobSha !== provenance.blobSha) {
+    throw new Error(`Retained ${source.provider} source failed Git blob integrity verification`);
+  }
+
+  if (provenance.expectedSha256 !== undefined && actualSha256 !== provenance.expectedSha256) {
+    throw new Error(`Retained ${source.provider} source failed SHA-256 integrity verification`);
+  }
+
+  return { ...parsed, sha256: actualSha256 };
 }
 
 async function readManifest(): Promise<CatalogManifest> {

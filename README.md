@@ -115,13 +115,22 @@ pnpm relay boards import --file candidates.jsonl
 # Inspect upstream source size before downloading anything.
 pnpm relay sourcing greenhouse --slug stripe --dry-run
 
-# Explicitly approve the source download and import one board candidate.
+# Approve processing; download bytes only when the retained revision is missing.
 pnpm relay sourcing greenhouse --slug stripe --yes
+
+# Other supported sourcing providers (Workday remains paused)
+pnpm relay sourcing ashby --slug 0g --dry-run
+pnpm relay sourcing lever --slug stripe --dry-run
+pnpm relay sourcing smartrecruiters --slug 01Systems --dry-run
+pnpm relay sourcing workable --slug 0x --dry-run
+pnpm relay sourcing recruitee --slug 11bitstudios --dry-run
+pnpm relay sourcing teamtailor --slug 123pousse --dry-run
+pnpm relay sourcing pinpoint --slug 10kai --dry-run
 pnpm relay sync verified --json
 pnpm relay jobs search "staff software engineer" --country-code US
 ```
 
-The CLI uses the same application services as the API. The Sourcing Engine currently pilots the upstream Greenhouse catalog; metadata checks are lightweight, source bytes are downloaded only with `--yes`, and the retained CSV is streamed through `csv-parse` into the existing board-discovery import path. `--dry-run` reports the upstream file size without downloading it. `--json` emits machine-readable output for automation. See [Source registry](docs/source-registry.md) and [Local development](docs/local-development.md) for the complete command reference.
+The CLI uses the same application services as the API. The Sourcing Engine supports Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, Teamtailor, and Pinpoint; Workday remains paused. Metadata checks are lightweight, source bytes are downloaded only with `--yes` and only when the retained revision is missing, and retained CSV revisions are streamed through `csv-parse` into the existing board-discovery import path. `--dry-run` reports the upstream file size without downloading it. `--json` emits machine-readable output for automation. See [Source registry](docs/source-registry.md) and [Local development](docs/local-development.md) for the complete command reference.
 
 ## Engineering and verification
 

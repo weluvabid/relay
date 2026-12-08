@@ -9,6 +9,7 @@ import {
 import { SyncRunStatusSchema } from '@relay/ingestion';
 
 import type { CliInvocation } from './arguments.ts';
+import { isSourcingProvider } from './sourcing.ts';
 import {
   CliError,
   parseJsonStatus,
@@ -24,15 +25,24 @@ import {
 export function validateInvocation(invocation: CliInvocation): void {
   const { command, subcommand } = invocation;
 
-  if (command === 'sourcing' && subcommand === 'greenhouse') {
+  if (command === 'sourcing') {
     requiredPositionals(invocation, 0);
+
+    if (!isSourcingProvider(subcommand)) {
+      throw new CliError(
+        `Unsupported sourcing provider: ${subcommand ?? '(missing)'}. ` +
+          'Workday sourcing is currently paused.',
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
 
     if (
       invocation.slug === undefined ||
       !/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(invocation.slug)
     ) {
       throw new CliError(
-        'sourcing greenhouse requires a valid --slug <board-slug>',
+        `sourcing ${subcommand} requires a valid --slug <board-slug>`,
         'INVALID_ARGUMENTS',
         2,
       );

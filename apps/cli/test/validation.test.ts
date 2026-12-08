@@ -108,19 +108,33 @@ await test('source catalog export requires a file and accepts provider filters',
   assert.doesNotThrow(() => validateInvocation(invocation));
 });
 
-await test('Greenhouse sourcing requires a valid slug and explicit download approval', () => {
-  assert.doesNotThrow(() =>
-    validateInvocation(parseInvocation(['sourcing', 'greenhouse', '--slug', 'stripe'])),
-  );
-  assert.doesNotThrow(() =>
-    validateInvocation(parseInvocation(['sourcing', 'greenhouse', '--slug', 'stripe', '--yes'])),
-  );
+await test('Sourcing Engine accepts supported providers and requires approval', () => {
+  for (const provider of [
+    'ashby',
+    'greenhouse',
+    'lever',
+    'smartrecruiters',
+    'workable',
+    'recruitee',
+    'teamtailor',
+    'pinpoint',
+  ]) {
+    assert.doesNotThrow(() =>
+      validateInvocation(parseInvocation(['sourcing', provider, '--slug', 'board-123'])),
+    );
+    assert.doesNotThrow(() =>
+      validateInvocation(parseInvocation(['sourcing', provider, '--slug', 'board-123', '--yes'])),
+    );
+  }
 
   for (const args of [
     ['sourcing', 'greenhouse'],
     ['sourcing', 'greenhouse', '--slug', '../stripe'],
     ['sourcing', 'greenhouse', '--slug', 'stripe', '--yes', '--dry-run'],
     ['sourcing', 'greenhouse', '--slug', 'stripe', 'unexpected'],
+    ['sourcing', 'workday', '--slug', 'stripe'],
+    ['sourcing', 'unknown', '--slug', 'stripe'],
+    ['sourcing'],
   ]) {
     assert.throws(
       () => validateInvocation(parseInvocation(args)),
