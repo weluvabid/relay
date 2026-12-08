@@ -30,6 +30,8 @@ import {
 
 import { Prisma } from '../generated/prisma/client.ts';
 import type { PrismaClient } from '../generated/prisma/client.ts';
+import { retrySerializableTransaction } from './transaction-retry.ts';
+import type { TransactionDiagnosticEvent } from './transaction-retry.ts';
 
 const boardInclude = {
   sourceUrls: {
@@ -41,11 +43,18 @@ type BoardWithSources = Prisma.BoardGetPayload<{ include: typeof boardInclude }>
 type PrismaVerificationStatus =
   'verified' | 'not_found' | 'authentication_required' | 'unsupported' | 'unavailable';
 
+export interface PostgresBoardRegistryOptions {
+  readonly processRole?: string;
+  readonly onTransactionDiagnostic?: (event: TransactionDiagnosticEvent) => void;
+}
+
 export class PostgresBoardRegistry implements BoardRegistry {
   private readonly prisma: PrismaClient;
+  private readonly options: PostgresBoardRegistryOptions;
 
-  constructor(prisma: PrismaClient) {
+  constructor(prisma: PrismaClient, options: PostgresBoardRegistryOptions = {}) {
     this.prisma = prisma;
+    this.options = options;
   }
 
   async upsertCandidate(candidate: DiscoveryCandidate): Promise<BoardRecord> {
@@ -297,114 +306,148 @@ export class PostgresBoardRegistry implements BoardRegistry {
   ): Promise<BoardRecord> {
     const parsedVerification = BoardVerificationSchema.parse(verification);
 
-    return this.prisma.$transaction(
-      async (tx) => {
-        const where = { provider_boardId: { provider, boardId } };
-        const row = await tx.board.findUnique({ where, include: boardInclude });
+    // The verification transition, attempt, source updates, job deactivation and outbox
+    // event form one invariant; keep them atomic under Serializable isolation.
+    return retrySerializableTransaction(
+      () =>
+        this.prisma.$transaction(
+          async (tx) => {
+            const where = { provider_boardId: { provider, boardId } };
+            const row = await tx.board.findUnique({ where, include: boardInclude });
 
-        if (row === null) {
-          throw new Error(`Cannot verify unknown board ${provider}:${boardId}`);
-        }
+            if (row === null) {
+              throw new Error(`Cannot verify unknown board ${provider}:${boardId}`);
+            }
 
-        const existing = toBoardRecord(row);
-        const verificationStatus = toPrismaVerificationStatus(parsedVerification.status);
+            const existing = toBoardRecord(row);
+            const verificationStatus = toPrismaVerificationStatus(parsedVerification.status);
 
-        if (verificationStatus === null) {
-          throw new Error('Verification status is required for an attempt record');
-        }
+            if (verificationStatus === null) {
+              throw new Error('Verification status is required for an attempt record');
+            }
 
-        await tx.boardVerificationAttempt.create({
-          data: {
-            id: randomUUID(),
-            provider,
-            boardId,
-            status: verificationStatus,
-            checkedAt: new Date(parsedVerification.checkedAt),
-            jobCount: parsedVerification.jobCount ?? null,
-            failureMessage:
-              parsedVerification.status === 'verified'
-                ? null
-                : verificationFailureMessage(parsedVerification.status),
+            await tx.boardVerificationAttempt.create({
+              data: {
+                id: randomUUID(),
+                provider,
+                boardId,
+                status: verificationStatus,
+                checkedAt: new Date(parsedVerification.checkedAt),
+                jobCount: parsedVerification.jobCount ?? null,
+                failureMessage:
+                  parsedVerification.status === 'verified'
+                    ? null
+                    : verificationFailureMessage(parsedVerification.status),
+              },
+            });
+
+            const next = applyBoardVerification(existing, parsedVerification, policy);
+
+            if (next === existing) {
+              return existing;
+            }
+
+            if (parsedVerification.status === 'verified') {
+              const sourceKey = `${provider}:${boardId}`;
+              const checkedAt = new Date(parsedVerification.checkedAt);
+
+              // Avoid rewriting already-verified source rows on every verification.
+              await tx.atsSource.updateMany({
+                where: { sourceKey, status: { notIn: ['rejected', 'verified'] } },
+                data: { status: 'verified', updatedAt: checkedAt },
+              });
+              await tx.atsSource.updateMany({
+                where: {
+                  sourceKey,
+                  status: { not: 'rejected' },
+                  OR: [{ lastVerifiedAt: null }, { lastVerifiedAt: { lt: checkedAt } }],
+                },
+                data: { lastVerifiedAt: checkedAt },
+              });
+            }
+
+            await tx.board.update({
+              where,
+              data: {
+                status: next.status,
+                updatedAt: new Date(next.updatedAt),
+                lastCheckedAt: new Date(parsedVerification.checkedAt),
+                lastVerificationStatus: toPrismaVerificationStatus(next.lastVerificationStatus),
+                lastFailureMessage: next.lastFailureMessage ?? null,
+                verificationFailures: next.verificationFailures,
+                consecutiveNotFound: next.consecutiveNotFound,
+                ...(next.lastVerifiedAt === undefined
+                  ? {}
+                  : { lastVerifiedAt: new Date(next.lastVerifiedAt) }),
+                ...(parsedVerification.status !== 'verified' ||
+                parsedVerification.jobCount === undefined
+                  ? {}
+                  : { jobCount: parsedVerification.jobCount }),
+              },
+            });
+
+            if (existing.status === 'verified' && next.status !== 'verified') {
+              await tx.job.updateMany({
+                where: { provider, boardId, isActive: true },
+                data: { isActive: false },
+              });
+            }
+
+            const record = next;
+            const eventType =
+              existing.status !== 'verified' && record.status === 'verified'
+                ? 'board.verified'
+                : existing.status !== 'inactive' && record.status === 'inactive'
+                  ? 'board.deactivated'
+                  : undefined;
+
+            if (eventType !== undefined) {
+              const eventId = randomUUID();
+              const aggregateId = `${provider}:${boardId}`;
+              const metadata = {
+                id: eventId,
+                occurredAt: parsedVerification.checkedAt,
+                aggregateId,
+              };
+              const event =
+                eventType === 'board.verified'
+                  ? createBoardVerifiedEvent(metadata, record)
+                  : createBoardDeactivatedEvent(metadata, record);
+              const outbox = createOutboxWrite({
+                event,
+                dedupeKey: `board:${aggregateId}:${event.type}:${parsedVerification.checkedAt}`,
+                createdAt: parsedVerification.checkedAt,
+              });
+
+              await tx.outboxEvent.create({
+                data: {
+                  id: eventId,
+                  eventType: outbox.event.type,
+                  version: outbox.event.version,
+                  aggregateType: outbox.event.aggregate.type,
+                  aggregateId,
+                  dedupeKey: outbox.dedupeKey,
+                  payload: outbox.event as unknown as Prisma.InputJsonValue,
+                  occurredAt: new Date(outbox.createdAt),
+                },
+              });
+            }
+
+            return record;
           },
-        });
-
-        if (parsedVerification.status === 'verified') {
-          const sourceKey = `${provider}:${boardId}`;
-          const checkedAt = new Date(parsedVerification.checkedAt);
-
-          await tx.atsSource.updateMany({
-            where: { sourceKey, status: { not: 'rejected' } },
-            data: { status: 'verified', updatedAt: checkedAt },
-          });
-          await tx.atsSource.updateMany({
-            where: {
-              sourceKey,
-              OR: [{ lastVerifiedAt: null }, { lastVerifiedAt: { lt: checkedAt } }],
-            },
-            data: { lastVerifiedAt: checkedAt },
-          });
-        }
-
-        const next = applyBoardVerification(existing, parsedVerification, policy);
-
-        if (next === existing) {
-          return existing;
-        }
-
-        await tx.board.update({ where, data: boardRecordUpdate(next) });
-
-        if (existing.status === 'verified' && next.status !== 'verified') {
-          await tx.job.updateMany({
-            where: { provider, boardId, isActive: true },
-            data: { isActive: false },
-          });
-        }
-
-        const updated = await tx.board.findUnique({ where, include: boardInclude });
-
-        if (updated === null) {
-          throw new Error(`Board disappeared during verification: ${provider}:${boardId}`);
-        }
-
-        const record = toBoardRecord(updated);
-        const eventType =
-          existing.status !== 'verified' && record.status === 'verified'
-            ? 'board.verified'
-            : existing.status !== 'inactive' && record.status === 'inactive'
-              ? 'board.deactivated'
-              : undefined;
-
-        if (eventType !== undefined) {
-          const eventId = randomUUID();
-          const aggregateId = `${provider}:${boardId}`;
-          const metadata = { id: eventId, occurredAt: parsedVerification.checkedAt, aggregateId };
-          const event =
-            eventType === 'board.verified'
-              ? createBoardVerifiedEvent(metadata, record)
-              : createBoardDeactivatedEvent(metadata, record);
-          const outbox = createOutboxWrite({
-            event,
-            dedupeKey: `board:${aggregateId}:${event.type}:${parsedVerification.checkedAt}`,
-            createdAt: parsedVerification.checkedAt,
-          });
-
-          await tx.outboxEvent.create({
-            data: {
-              id: eventId,
-              eventType: outbox.event.type,
-              version: outbox.event.version,
-              aggregateType: outbox.event.aggregate.type,
-              aggregateId,
-              dedupeKey: outbox.dedupeKey,
-              payload: outbox.event as unknown as Prisma.InputJsonValue,
-              occurredAt: new Date(outbox.createdAt),
-            },
-          });
-        }
-
-        return record;
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        ),
+      {
+        context: {
+          name: 'board.record_verification',
+          processRole: this.options.processRole ?? 'application',
+          provider,
+          boardId,
+        },
+        ...(this.options.onTransactionDiagnostic === undefined
+          ? {}
+          : { onDiagnostic: this.options.onTransactionDiagnostic }),
       },
-      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
   }
 
@@ -418,42 +461,63 @@ export class PostgresBoardRegistry implements BoardRegistry {
       throw new RangeError('Successful sync metadata is invalid');
     }
 
-    return this.prisma.$transaction(
-      async (tx) => {
-        const where = { provider_boardId: { provider, boardId } };
-        const row = await tx.board.findUnique({ where, include: boardInclude });
+    // The stale-run guard and its metadata write must share one serializable snapshot.
+    return retrySerializableTransaction(
+      () =>
+        this.prisma.$transaction(
+          async (tx) => {
+            const where = { provider_boardId: { provider, boardId } };
+            const row = await tx.board.findUnique({ where, include: boardInclude });
 
-        if (row === null) {
-          throw new Error(`Cannot record sync for unknown board ${provider}:${boardId}`);
-        }
+            if (row === null) {
+              throw new Error(`Cannot record sync for unknown board ${provider}:${boardId}`);
+            }
 
-        const existing = toBoardRecord(row);
+            const existing = toBoardRecord(row);
 
-        if (
-          existing.lastSuccessfulSyncAt !== undefined &&
-          Date.parse(syncedAt) < Date.parse(existing.lastSuccessfulSyncAt)
-        ) {
-          return existing;
-        }
+            if (
+              existing.lastSuccessfulSyncAt !== undefined &&
+              Date.parse(syncedAt) < Date.parse(existing.lastSuccessfulSyncAt)
+            ) {
+              return existing;
+            }
 
-        const next = BoardRecordSchema.parse({
-          ...existing,
-          lastSuccessfulSyncAt: syncedAt,
-          jobCount,
-          updatedAt:
-            Date.parse(syncedAt) >= Date.parse(existing.updatedAt) ? syncedAt : existing.updatedAt,
-        });
+            const next = BoardRecordSchema.parse({
+              ...existing,
+              lastSuccessfulSyncAt: syncedAt,
+              jobCount,
+              updatedAt:
+                Date.parse(syncedAt) >= Date.parse(existing.updatedAt)
+                  ? syncedAt
+                  : existing.updatedAt,
+            });
 
-        await tx.board.update({ where, data: boardRecordUpdate(next) });
-        const updated = await tx.board.findUnique({ where, include: boardInclude });
+            // Sync owns only these metadata columns; do not rewrite verification or
+            // discovery state from a potentially stale snapshot.
+            await tx.board.update({
+              where,
+              data: {
+                lastSuccessfulSyncAt: new Date(syncedAt),
+                jobCount,
+                updatedAt: new Date(next.updatedAt),
+              },
+            });
 
-        if (updated === null) {
-          throw new Error(`Board disappeared while recording sync: ${provider}:${boardId}`);
-        }
-
-        return toBoardRecord(updated);
+            return next;
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        ),
+      {
+        context: {
+          name: 'board.record_successful_sync',
+          processRole: this.options.processRole ?? 'application',
+          provider,
+          boardId,
+        },
+        ...(this.options.onTransactionDiagnostic === undefined
+          ? {}
+          : { onDiagnostic: this.options.onTransactionDiagnostic }),
       },
-      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
   }
 }
@@ -517,27 +581,6 @@ function verificationFailureMessage(status: BoardVerification['status']): string
     case 'verified':
       return 'Verification succeeded';
   }
-}
-
-function boardRecordUpdate(record: BoardRecord): Prisma.BoardUpdateInput {
-  return {
-    providerBoardId: record.providerBoardId,
-    careerSiteUrl: record.careerSiteUrl ?? null,
-    companyName: record.companyName ?? null,
-    companyWebsite: record.companyWebsite ?? null,
-    source: record.source,
-    status: record.status,
-    updatedAt: new Date(record.updatedAt),
-    lastCheckedAt: record.lastCheckedAt === undefined ? null : new Date(record.lastCheckedAt),
-    lastVerifiedAt: record.lastVerifiedAt === undefined ? null : new Date(record.lastVerifiedAt),
-    lastSuccessfulSyncAt:
-      record.lastSuccessfulSyncAt === undefined ? null : new Date(record.lastSuccessfulSyncAt),
-    lastVerificationStatus: toPrismaVerificationStatus(record.lastVerificationStatus),
-    lastFailureMessage: record.lastFailureMessage ?? null,
-    verificationFailures: record.verificationFailures,
-    consecutiveNotFound: record.consecutiveNotFound,
-    jobCount: record.jobCount ?? null,
-  };
 }
 
 function toBoardRecord(row: BoardWithSources): BoardRecord {

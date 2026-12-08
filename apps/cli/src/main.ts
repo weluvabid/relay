@@ -11,8 +11,13 @@ import {
   DiscoveryCandidateSchema,
   normalizeDiscoveryCandidate,
 } from '@relay/discovery';
-import { EmploymentTypeSchema, normalizeSearchQuery, WorkplaceTypeSchema } from '@relay/domain';
-import type { DiscoveryCandidate } from '@relay/discovery';
+import {
+  ATS_PROVIDERS,
+  EmploymentTypeSchema,
+  normalizeSearchQuery,
+  WorkplaceTypeSchema,
+} from '@relay/domain';
+import type { BoardRecord, DiscoveryCandidate } from '@relay/discovery';
 import { SyncRunStatusSchema } from '@relay/ingestion';
 import type { JobSearchPage } from '@relay/ingestion';
 import {
@@ -25,6 +30,7 @@ import {
 import type { WebhookSecretCipherOptions } from '@relay/persistence';
 
 import { AtsDirectoryImportError, parseAtsDirectoryCsv } from './ats-directory.ts';
+import { mapSettledWithConcurrency } from './concurrency.ts';
 import { parseInvocation } from './arguments.ts';
 import { writeResult } from './output.ts';
 import type { CliInvocation } from './arguments.ts';
@@ -70,6 +76,8 @@ Boards:
   boards list [--provider <provider>] [--status <status>] [--limit <n>] [--offset <n>]
   boards get <provider> <board-id>
   boards verify <provider> <board-id>
+  boards verify-candidates --provider <provider> [--limit <1-1000>] [--concurrency <1-8>] [--dry-run]
+  boards verify-candidates --all [--concurrency <1-8>] [--dry-run]
   boards verifications <provider> <board-id> [--limit <n>] [--offset <n>]
 
 Jobs and sync:
@@ -97,6 +105,9 @@ Options:
       --published-after  Inclusive publication timestamp lower bound
       --published-before Inclusive publication timestamp upper bound
       --cursor           Opaque search continuation cursor
+      --all               Verify every remaining imported candidate (explicit opt-in)
+      --dry-run           Show candidate counts without making provider requests
+      --concurrency       Concurrent verifications per provider (default 2, maximum 8)
   -h, --help             Show this help
 
 Exit codes:
@@ -130,7 +141,16 @@ function createApplication(
 ): RelayApplication {
   return new RelayApplication({
     adapters: createDefaultAdapters(),
-    boardRegistry: new PostgresBoardRegistry(prisma),
+    boardRegistry: new PostgresBoardRegistry(prisma, {
+      processRole: 'cli',
+      onTransactionDiagnostic: (event) => {
+        if (event.phase === 'recovered') {
+          logger.info(event, 'Database transaction recovered after retry');
+        } else {
+          logger.warn(event, 'Database transaction conflict');
+        }
+      },
+    }),
     ingestionStore: new PostgresIngestionStore(prisma),
     webhookStore: new PostgresWebhookStore(prisma, webhookSecretEncryptionKey, secretCipherOptions),
   });
@@ -245,7 +265,8 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
     abortController.abort(new Error('Interrupted by SIGTERM'));
   };
   const supportsCancellation =
-    (invocation.command === 'boards' && invocation.subcommand === 'verify') ||
+    (invocation.command === 'boards' &&
+      (invocation.subcommand === 'verify' || invocation.subcommand === 'verify-candidates')) ||
     (invocation.command === 'sync' &&
       (invocation.subcommand === 'board' || invocation.subcommand === 'verified'));
 
@@ -477,6 +498,176 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
         signal: abortController.signal,
         requestId: randomUUID(),
       });
+    }
+
+    if (command === 'boards' && subcommand === 'verify-candidates') {
+      const requestedProvider = parseOptionalProvider(invocation.provider);
+      const providers = requestedProvider === undefined ? ATS_PROVIDERS : [requestedProvider];
+      const concurrency = Number(invocation.concurrency ?? 2);
+      const limit = invocation.all ? Number.POSITIVE_INFINITY : Number(invocation.limit ?? 1000);
+      const providerResults: Array<Record<string, unknown>> = [];
+      const scope =
+        invocation.all && requestedProvider === undefined
+          ? 'all-imported-candidates'
+          : invocation.all
+            ? 'all-provider-imported-candidates'
+            : 'provider-imported-candidates';
+
+      for (const provider of providers) {
+        const candidates: BoardRecord[] = [];
+        let offset = 0;
+
+        // Snapshot the full candidate page set before mutating board status. This avoids
+        // offset pagination skipping rows as successful verifications leave the queue.
+        while (true) {
+          const page = await application.boards.listBoards({
+            provider,
+            status: 'candidate',
+            limit: 500,
+            offset,
+          });
+
+          candidates.push(...page.filter((board) => board.source === 'import'));
+
+          if (page.length < 500) break;
+
+          offset += page.length;
+        }
+
+        const unchecked = candidates.filter((board) => board.lastCheckedAt === undefined);
+        const selected = unchecked.slice(0, limit);
+
+        if (invocation.dryRun) {
+          providerResults.push({
+            provider,
+            candidates: candidates.length,
+            alreadyChecked: candidates.length - unchecked.length,
+            selected: selected.length,
+          });
+          continue;
+        }
+
+        if (selected.length === 0) {
+          providerResults.push({
+            provider,
+            candidates: candidates.length,
+            alreadyChecked: candidates.length - unchecked.length,
+            selected: 0,
+            verified: 0,
+            notFound: 0,
+            unavailable: 0,
+            authenticationRequired: 0,
+            unsupported: 0,
+            inactive: 0,
+            failed: 0,
+          });
+          continue;
+        }
+
+        const counts = {
+          provider,
+          candidates: candidates.length,
+          alreadyChecked: candidates.length - unchecked.length,
+          selected: selected.length,
+          verified: 0,
+          notFound: 0,
+          unavailable: 0,
+          authenticationRequired: 0,
+          unsupported: 0,
+          inactive: 0,
+          failed: 0,
+        };
+        const failures: Array<{ boardId: string; message: string }> = [];
+
+        // Keep each result window bounded and emit progress to stderr so long runs
+        // remain observable without contaminating --json output on stdout.
+        for (let start = 0; start < selected.length; start += 50) {
+          const batch = selected.slice(start, start + 50);
+          const outcomes = await mapSettledWithConcurrency(
+            batch,
+            concurrency,
+            (board, _index, signal) =>
+              application.boards.verifyBoard(provider, board.boardId, {
+                signal,
+                requestId: randomUUID(),
+              }),
+            abortController.signal,
+          );
+
+          for (let index = 0; index < outcomes.length; index += 1) {
+            const outcome = outcomes[index];
+
+            if (outcome === undefined) continue;
+
+            if (outcome.status === 'rejected') {
+              counts.failed += 1;
+
+              if (failures.length < 20) {
+                const board = batch[index];
+
+                failures.push({
+                  boardId: board?.boardId ?? 'unknown',
+                  message:
+                    outcome.reason instanceof Error ? outcome.reason.message : 'Unknown error',
+                });
+              }
+
+              continue;
+            }
+
+            const record = outcome.value;
+
+            if (record.status === 'inactive') counts.inactive += 1;
+
+            switch (record.lastVerificationStatus) {
+              case 'verified':
+                counts.verified += 1;
+                break;
+              case 'not-found':
+                counts.notFound += 1;
+                break;
+              case 'unavailable':
+                counts.unavailable += 1;
+                break;
+              case 'authentication-required':
+                counts.authenticationRequired += 1;
+                break;
+              case 'unsupported':
+                counts.unsupported += 1;
+                break;
+            }
+          }
+
+          process.stderr.write(
+            `${provider}: processed ${Math.min(start + batch.length, selected.length)}/${selected.length}\n`,
+          );
+        }
+
+        providerResults.push({ ...counts, ...(failures.length === 0 ? {} : { failures }) });
+      }
+
+      if (invocation.dryRun) {
+        return {
+          dryRun: true,
+          scope,
+          providers: providerResults,
+          selected: providerResults.reduce(
+            (total, result) => total + Number(result.selected ?? 0),
+            0,
+          ),
+        };
+      }
+
+      return {
+        dryRun: false,
+        scope,
+        concurrencyPerProvider: concurrency,
+        providers: providerResults,
+        selected: providerResults.reduce(
+          (total, result) => total + Number(result.selected ?? 0),
+          0,
+        ),
+      };
     }
 
     if (command === 'jobs' && subcommand === 'list') {

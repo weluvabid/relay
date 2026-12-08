@@ -106,3 +106,60 @@ await test('ATS directory import requires a CSV file and no positional arguments
     (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
   );
 });
+
+await test('bulk board verification requires an explicit provider or --all', () => {
+  assert.throws(
+    () => validateInvocation(parseInvocation(['boards', 'verify-candidates'])),
+    (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+  );
+
+  assert.doesNotThrow(() =>
+    validateInvocation(
+      parseInvocation([
+        'boards',
+        'verify-candidates',
+        '--provider',
+        'greenhouse',
+        '--limit',
+        '100',
+        '--concurrency',
+        '2',
+        '--dry-run',
+      ]),
+    ),
+  );
+
+  assert.doesNotThrow(() =>
+    validateInvocation(parseInvocation(['boards', 'verify-candidates', '--all', '--dry-run'])),
+  );
+
+  assert.doesNotThrow(() =>
+    validateInvocation(
+      parseInvocation([
+        'boards',
+        'verify-candidates',
+        '--provider',
+        'ashby',
+        '--limit',
+        '1000',
+        '--concurrency',
+        '8',
+      ]),
+    ),
+  );
+});
+
+await test('bulk board verification rejects unsafe limits and concurrency', () => {
+  for (const args of [
+    ['boards', 'verify-candidates', '--provider', 'greenhouse', '--limit', '0'],
+    ['boards', 'verify-candidates', '--provider', 'greenhouse', '--limit', '1001'],
+    ['boards', 'verify-candidates', '--provider', 'greenhouse', '--concurrency', '0'],
+    ['boards', 'verify-candidates', '--provider', 'greenhouse', '--concurrency', '9'],
+    ['boards', 'verify-candidates', '--provider', 'greenhouse', '--all', '--limit', '10'],
+  ]) {
+    assert.throws(
+      () => validateInvocation(parseInvocation(args)),
+      (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+    );
+  }
+});

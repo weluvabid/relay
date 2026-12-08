@@ -1321,3 +1321,97 @@ await test(
     }
   },
 );
+
+await test(
+  'PostgreSQL board verification and sync metadata remain consistent at concurrency eight',
+  { timeout: 120_000 },
+  async () => {
+    if (databaseUrl === undefined || databaseUrl.trim() === '') {
+      throw new Error('RELAY_TEST_DATABASE_URL is required.');
+    }
+
+    const prisma = createPrismaClient(databaseUrl, { maxConnections: 8 });
+    const diagnostics: unknown[] = [];
+    const provider: ATSProvider = 'lever';
+    const boardIds = Array.from(
+      { length: 8 },
+      (_, index) => `relay-concurrency-${randomUUID()}-${index}`,
+    );
+    const sourceKeys = boardIds.map((boardId) => `${provider}:${boardId}`);
+    const registry = new PostgresBoardRegistry(prisma, {
+      processRole: 'integration-test',
+      onTransactionDiagnostic: (event) => diagnostics.push(event),
+    });
+    const baseTime = Date.now();
+    const timestamps = boardIds.map((_, index) => new Date(baseTime + index).toISOString());
+
+    try {
+      await Promise.all(
+        boardIds.map((boardId, index) =>
+          registry.upsertCandidate({
+            provider,
+            boardId,
+            sourceUrl: `https://${boardId}.example/careers`,
+            source: 'manual',
+            discoveredAt: timestamps[index] as string,
+          }),
+        ),
+      );
+
+      await Promise.all(
+        boardIds.map(async (boardId, index) => {
+          const timestamp = timestamps[index] as string;
+
+          await Promise.all([
+            registry.recordVerification(provider, boardId, {
+              provider,
+              boardId,
+              status: 'verified',
+              checkedAt: timestamp,
+            }),
+            registry.recordSuccessfulSync(provider, boardId, timestamp, 10 + index),
+          ]);
+        }),
+      );
+
+      const boards = await prisma.board.findMany({
+        where: { provider, boardId: { in: boardIds } },
+      });
+
+      assert.equal(boards.length, boardIds.length);
+
+      for (let index = 0; index < boardIds.length; index += 1) {
+        const boardId = boardIds[index] as string;
+        const sourceKey = sourceKeys[index] as string;
+        const board = boards.find((candidate) => candidate.boardId === boardId);
+
+        assert.ok(board);
+        assert.equal(board.status, 'verified');
+        assert.equal(board.lastCheckedAt?.toISOString(), timestamps[index]);
+        assert.equal(board.lastSuccessfulSyncAt?.toISOString(), timestamps[index]);
+        assert.equal(board.jobCount, 10 + index);
+        assert.equal(
+          await prisma.boardVerificationAttempt.count({ where: { provider, boardId } }),
+          1,
+        );
+        assert.equal(await prisma.outboxEvent.count({ where: { aggregateId: sourceKey } }), 1);
+      }
+
+      assert.equal(
+        diagnostics.filter(
+          (event) =>
+            typeof event === 'object' &&
+            event !== null &&
+            'phase' in event &&
+            event.phase === 'exhausted',
+        ).length,
+        0,
+      );
+    } finally {
+      await prisma.outboxEvent.deleteMany({ where: { aggregateId: { in: sourceKeys } } });
+      await prisma.atsSource.deleteMany({ where: { sourceKey: { in: sourceKeys } } });
+      await prisma.board.deleteMany({ where: { provider, boardId: { in: boardIds } } });
+      await prisma.$disconnect();
+    }
+  },
+);

@@ -13,6 +13,9 @@ export interface CliInvocation {
   readonly positionals: readonly string[];
   readonly json: boolean;
   readonly help: boolean;
+  readonly all: boolean;
+  readonly dryRun: boolean;
+  readonly concurrency: string | undefined;
   readonly file: string | undefined;
   readonly provider: string | undefined;
   readonly status: string | undefined;
@@ -33,6 +36,9 @@ export function parseInvocation(args: readonly string[]): CliInvocation {
     options: {
       json: { type: 'boolean', short: 'j' },
       help: { type: 'boolean', short: 'h' },
+      all: { type: 'boolean' },
+      'dry-run': { type: 'boolean' },
+      concurrency: { type: 'string' },
       file: { type: 'string', short: 'f' },
       provider: { type: 'string' },
       status: { type: 'string' },
@@ -58,6 +64,9 @@ export function parseInvocation(args: readonly string[]): CliInvocation {
     positionals,
     json: parsed.values.json ?? false,
     help: parsed.values.help ?? false,
+    all: parsed.values.all ?? false,
+    dryRun: parsed.values['dry-run'] ?? false,
+    concurrency: parsed.values.concurrency,
     file: parsed.values.file,
     provider: parsed.values.provider,
     status: parsed.values.status,

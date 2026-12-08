@@ -62,6 +62,42 @@ export function validateInvocation(invocation: CliInvocation): void {
     return;
   }
 
+  if (command === 'boards' && subcommand === 'verify-candidates') {
+    requiredPositionals(invocation, 0);
+
+    if (invocation.provider === undefined && !invocation.all) {
+      throw new CliError(
+        'boards verify-candidates requires --provider <provider> or explicit --all',
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+
+    parseOptionalProvider(invocation.provider);
+
+    if (invocation.all && invocation.limit !== undefined) {
+      throw new CliError('--all cannot be combined with --limit', 'INVALID_ARGUMENTS', 2);
+    }
+
+    if (invocation.limit !== undefined) {
+      const limit = parseIntegerOptionForCli(invocation.limit, 'limit', 1000, 1000);
+
+      if (limit < 1) {
+        throw new CliError('--limit must be between 1 and 1000', 'INVALID_ARGUMENTS', 2);
+      }
+    }
+
+    if (invocation.concurrency !== undefined) {
+      const concurrency = parseIntegerOptionForCli(invocation.concurrency, 'concurrency', 2, 8);
+
+      if (concurrency < 1) {
+        throw new CliError('--concurrency must be between 1 and 8', 'INVALID_ARGUMENTS', 2);
+      }
+    }
+
+    return;
+  }
+
   if (command === 'sources' && subcommand === 'export') {
     requiredPositionals(invocation, 0);
 

@@ -56,7 +56,16 @@ async function main(): Promise<void> {
   try {
     await prisma.$connect();
 
-    const boardRegistry = new PostgresBoardRegistry(prisma);
+    const boardRegistry = new PostgresBoardRegistry(prisma, {
+      processRole: 'api',
+      onTransactionDiagnostic: (event) => {
+        if (event.phase === 'recovered') {
+          logger.info(event, 'Database transaction recovered after retry');
+        } else {
+          logger.warn(event, 'Database transaction conflict');
+        }
+      },
+    });
     const ingestionStore = new PostgresIngestionStore(prisma, {
       searchCursorSecret: environment.RELAY_SEARCH_CURSOR_SECRET,
     });
