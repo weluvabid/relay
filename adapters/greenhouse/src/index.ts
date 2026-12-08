@@ -160,41 +160,85 @@ export class GreenhouseAdapter implements ATSAdapter {
       GreenhouseResponseSchema,
       context,
     );
-    const nextUrl = this.extractNextLink(response.headers.get('link'), parsedBoard);
+    const nextUrlFromHeader = this.extractNextLink(response.headers.get('link'), parsedBoard);
 
     const total = response.data.meta?.total;
 
-    if (total !== undefined && total !== null) {
-      const pageNumber = parsePositivePageParameter(url.searchParams.get('page'), 1, 'page');
-      const pageSize = parsePositivePageParameter(
-        url.searchParams.get('per_page'),
-        100,
-        'per_page',
-      );
-      const startOffset = (pageNumber - 1) * pageSize;
-      const returnedThrough = startOffset + response.data.jobs.length;
+    const pageNumber = parsePositivePageParameter(url.searchParams.get('page'), 1, 'page');
+    const pageSize = parsePositivePageParameter(url.searchParams.get('per_page'), 100, 'per_page');
+    const startOffset = (pageNumber - 1) * pageSize;
+    const returnedThrough = startOffset + response.data.jobs.length;
+    const nextPageNumber =
+      nextUrlFromHeader === undefined
+        ? undefined
+        : parsePositivePageParameter(nextUrlFromHeader.searchParams.get('page'), 1, 'page');
+    const nextPageSize =
+      nextUrlFromHeader === undefined
+        ? undefined
+        : parsePositivePageParameter(
+            nextUrlFromHeader.searchParams.get('per_page'),
+            100,
+            'per_page',
+          );
 
-      if (
-        !Number.isSafeInteger(startOffset) ||
-        !Number.isSafeInteger(returnedThrough) ||
-        returnedThrough > total ||
-        (response.data.jobs.length === 0 && startOffset < total) ||
-        (nextUrl === undefined && returnedThrough < total) ||
-        (nextUrl !== undefined && returnedThrough >= total)
-      ) {
-        throw new AdapterError(
-          this.provider,
-          'fetch-jobs',
-          'INVALID_RESPONSE',
-          'Greenhouse returned an inconsistent pagination page',
-        );
-      }
+    if (
+      !Number.isSafeInteger(startOffset) ||
+      !Number.isSafeInteger(returnedThrough) ||
+      (nextUrlFromHeader !== undefined &&
+        (nextPageNumber !== pageNumber + 1 || nextPageSize !== pageSize)) ||
+      (total !== undefined &&
+        total !== null &&
+        (returnedThrough > total ||
+          (response.data.jobs.length === 0 && startOffset < total) ||
+          (nextUrlFromHeader === undefined && returnedThrough < total) ||
+          (nextUrlFromHeader !== undefined && returnedThrough >= total)))
+    ) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Greenhouse returned an inconsistent pagination page',
+      );
     }
+
+    // Greenhouse defaults to 100 records per page. If the provider omits both
+    // total metadata and a Link header on a full page, probe the next page
+    // rather than treating an ambiguous full page as a complete snapshot.
+    const nextUrl =
+      nextUrlFromHeader ??
+      ((total === undefined || total === null) && response.data.jobs.length === pageSize
+        ? this.createNextPageUrl(url, parsedBoard, pageNumber, pageSize)
+        : undefined);
 
     return createAdapterPage(this.provider, parsedBoard, cursor, {
       jobs: response.data.jobs.map((job) => this.normalizeJob(parsedBoard, job)),
       ...(nextUrl === undefined ? {} : { nextCursor: nextUrl.toString() }),
     });
+  }
+
+  private createNextPageUrl(
+    currentUrl: URL,
+    board: BoardConfig,
+    currentPage: number,
+    pageSize: number,
+  ): URL {
+    const nextPage = currentPage + 1;
+
+    if (!Number.isSafeInteger(nextPage)) {
+      throw new AdapterError(
+        this.provider,
+        'fetch-jobs',
+        'INVALID_RESPONSE',
+        'Greenhouse pagination page exceeds the supported range',
+      );
+    }
+
+    const nextUrl = new URL(currentUrl);
+
+    nextUrl.searchParams.set('page', String(nextPage));
+    nextUrl.searchParams.set('per_page', String(pageSize));
+
+    return this.validateCursor(board, nextUrl.toString());
   }
 
   private createInitialUrl(board: BoardConfig): URL {
@@ -203,6 +247,7 @@ export class GreenhouseAdapter implements ATSAdapter {
     );
 
     url.searchParams.set('content', 'true');
+    url.searchParams.set('per_page', '100');
 
     return url;
   }

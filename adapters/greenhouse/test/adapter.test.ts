@@ -46,7 +46,10 @@ await test('Greenhouse requests job descriptions and maps offices and department
     context,
   );
 
-  assert.equal(requestedUrl, 'https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true');
+  assert.equal(
+    requestedUrl,
+    'https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true&per_page=100',
+  );
   assert.equal(result.jobs.length, 1);
   assert.equal(result.jobs[0]?.source.externalId, '123');
   assert.equal(result.jobs[0]?.department, 'Engineering');
@@ -181,6 +184,84 @@ await test('Greenhouse follows the provider Link header and preserves pagination
   assert.deepEqual(
     requests.map((request) => new URL(request).searchParams.get('page')),
     [null, '2'],
+  );
+});
+
+await test('Greenhouse probes the next page when a full page has no Link header or total', async () => {
+  const requestedPages: string[] = [];
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+        const page = Number(url.searchParams.get('page') ?? '1');
+
+        requestedPages.push(String(page));
+
+        const jobs =
+          page === 1
+            ? Array.from({ length: 100 }, (_, index) => ({
+                id: index + 1,
+                title: `Engineer ${index + 1}`,
+                absolute_url: `https://boards.greenhouse.io/acme/jobs/${index + 1}`,
+              }))
+            : [
+                {
+                  id: 101,
+                  title: 'Engineer 101',
+                  absolute_url: 'https://boards.greenhouse.io/acme/jobs/101',
+                },
+              ];
+
+        return new Response(JSON.stringify({ jobs }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    }),
+  });
+  const board = { provider: 'greenhouse' as const, boardId: 'acme' };
+
+  const firstPage = await adapter.fetchJobs(board, undefined, context);
+
+  assert.equal(firstPage.jobs.length, 100);
+  assert.equal(
+    firstPage.nextCursor,
+    'https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true&per_page=100&page=2',
+  );
+
+  const secondPage = await adapter.fetchJobs(board, firstPage.nextCursor, context);
+
+  assert.equal(secondPage.jobs.length, 1);
+  assert.equal(secondPage.jobs[0]?.source.externalId, '101');
+  assert.equal(secondPage.nextCursor, undefined);
+  assert.deepEqual(requestedPages, ['1', '2']);
+});
+
+await test('Greenhouse rejects next links that skip pages or change page size', async () => {
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: Array.from({ length: 100 }, (_, index) => ({
+              id: index + 1,
+              title: `Engineer ${index + 1}`,
+              absolute_url: `https://boards.greenhouse.io/acme/jobs/${index + 1}`,
+            })),
+          }),
+          {
+            headers: {
+              'content-type': 'application/json',
+              link: '</v1/boards/acme/jobs?page=3&per_page=100>; rel="next"',
+            },
+          },
+        ),
+    }),
+  });
+
+  await assert.rejects(
+    adapter.fetchJobs({ provider: 'greenhouse', boardId: 'acme' }, undefined, context),
+    (error: unknown) =>
+      error instanceof Error && error.message.includes('inconsistent pagination page'),
   );
 });
 
