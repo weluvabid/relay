@@ -48,6 +48,20 @@ export function validateInvocation(invocation: CliInvocation): void {
     return;
   }
 
+  if (command === 'boards' && subcommand === 'import-directory') {
+    requiredPositionals(invocation, 0);
+
+    if (invocation.file === undefined || !invocation.file.toLowerCase().endsWith('.csv')) {
+      throw new CliError(
+        'boards import-directory requires --file <path.csv>',
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+
+    return;
+  }
+
   if (command === 'sources' && subcommand === 'export') {
     requiredPositionals(invocation, 0);
 

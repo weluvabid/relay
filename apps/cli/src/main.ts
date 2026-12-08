@@ -1,6 +1,7 @@
+import { readFile, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import pino from 'pino';
 import * as z from 'zod';
-import { randomUUID } from 'node:crypto';
 
 import { createDefaultAdapters } from '@relay/adapter-catalog';
 import { createRelayLogger } from '@relay/observability';
@@ -23,6 +24,7 @@ import {
 } from '@relay/persistence';
 import type { WebhookSecretCipherOptions } from '@relay/persistence';
 
+import { AtsDirectoryImportError, parseAtsDirectoryCsv } from './ats-directory.ts';
 import { parseInvocation } from './arguments.ts';
 import { writeResult } from './output.ts';
 import type { CliInvocation } from './arguments.ts';
@@ -64,6 +66,7 @@ Boards:
   boards discover <url>
   boards discover-many <url> [url ...]
   boards import --file <candidates.json|candidates.jsonl>
+  boards import-directory --file <ats-company-directory.csv>
   boards list [--provider <provider>] [--status <status>] [--limit <n>] [--offset <n>]
   boards get <provider> <board-id>
   boards verify <provider> <board-id>
@@ -135,6 +138,59 @@ function createApplication(
 
 async function execute(invocation: CliInvocation): Promise<unknown> {
   let importCandidates: readonly DiscoveryCandidate[] | undefined;
+  let importDirectoryCandidates: readonly DiscoveryCandidate[] | undefined;
+
+  if (invocation.command === 'boards' && invocation.subcommand === 'import-directory') {
+    const file = invocation.file;
+
+    if (file === undefined) {
+      throw new CliError('boards import-directory requires --file <path>', 'INVALID_ARGUMENTS', 2);
+    }
+
+    let source: string;
+
+    try {
+      const fileStats = await stat(file);
+
+      if (!fileStats.isFile()) {
+        throw new CliError(
+          'ATS directory import path must be a regular file',
+          'INVALID_ARGUMENTS',
+          2,
+        );
+      }
+
+      if (fileStats.size > 10_000_000) {
+        throw new CliError(
+          'ATS directory CSV exceeds the 10 MB import limit',
+          'INVALID_ARGUMENTS',
+          2,
+        );
+      }
+
+      source = await readFile(file, 'utf8');
+    } catch (error) {
+      if (error instanceof CliError) {
+        throw error;
+      }
+
+      throw new CliError(
+        `Unable to read ${file}: ${error instanceof Error ? error.message : 'unknown error'}`,
+        'FILE_READ_FAILED',
+        1,
+      );
+    }
+
+    try {
+      importDirectoryCandidates = parseAtsDirectoryCsv(source);
+    } catch (error) {
+      if (error instanceof AtsDirectoryImportError) {
+        throw new CliError(error.message, 'INVALID_CSV', 2);
+      }
+
+      throw error;
+    }
+  }
 
   if (invocation.command === 'boards' && invocation.subcommand === 'import') {
     const file = invocation.file;
@@ -241,6 +297,28 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       }
 
       return application.boards.discoverMany(invocation.positionals);
+    }
+
+    if (command === 'boards' && subcommand === 'import-directory') {
+      const candidates = importDirectoryCandidates ?? [];
+      let imported = 0;
+      let batches = 0;
+
+      for (let offset = 0; offset < candidates.length; offset += 500) {
+        const batch = candidates.slice(offset, offset + 500);
+
+        await application.boards.importCandidates(batch);
+        imported += batch.length;
+        batches += 1;
+      }
+
+      return {
+        dataset: 'lastroundai-ats-company-directory-2026-08',
+        importedCandidates: imported,
+        batches,
+        format: 'csv',
+        replaySafe: true,
+      };
     }
 
     if (command === 'boards' && subcommand === 'import') {

@@ -88,3 +88,21 @@ await test('source catalog export requires a file and accepts provider filters',
 
   assert.doesNotThrow(() => validateInvocation(invocation));
 });
+
+await test('ATS directory import requires a CSV file and no positional arguments', () => {
+  const invocation = parseInvocation([
+    'boards',
+    'import-directory',
+    '--file',
+    'ats-company-directory.csv',
+  ]);
+
+  assert.doesNotThrow(() => validateInvocation(invocation));
+  assert.throws(
+    () =>
+      validateInvocation(
+        parseInvocation(['boards', 'import-directory', '--file', 'candidates.json']),
+      ),
+    (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+  );
+});
