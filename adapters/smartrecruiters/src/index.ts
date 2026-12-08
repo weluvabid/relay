@@ -23,7 +23,7 @@ import {
   normalizeWorkplaceType,
   optionalString,
   requestJson,
-  verifyUsingFirstPage,
+  verifyUsingCount,
 } from '@relay/adapter-utils';
 import type { AdapterDependencies } from '@relay/adapter-utils';
 
@@ -118,14 +118,34 @@ export class SmartRecruitersAdapter implements ATSAdapter {
   ): Promise<BoardVerification> {
     const parsedBoard = BoardInputSchema.parse(board);
 
-    return verifyUsingFirstPage(this.provider, parsedBoard, async () => {
-      const page = await this.fetchJobs(
-        { ...parsedBoard, provider: this.provider },
-        undefined,
+    return verifyUsingCount(this.provider, parsedBoard, async () => {
+      const response = await requestJson<z.infer<typeof SmartRecruitersResponseSchema>>(
+        this.provider,
+        'verify-board',
+        this.httpClient,
+        { url: this.createListUrl(parsedBoard, 0) },
+        SmartRecruitersResponseSchema,
         context,
       );
 
-      return page.jobs;
+      if (
+        (response.offset !== undefined && response.offset !== null && response.offset !== 0) ||
+        response.content.length > 100 ||
+        (response.limit !== undefined &&
+          response.limit !== null &&
+          response.content.length > response.limit) ||
+        response.totalFound < response.content.length ||
+        (response.content.length === 0 && response.totalFound > 0)
+      ) {
+        throw new AdapterError(
+          this.provider,
+          'verify-board',
+          'INVALID_RESPONSE',
+          'SmartRecruiters returned an inconsistent first-page total',
+        );
+      }
+
+      return response.totalFound;
     });
   }
 
@@ -146,12 +166,7 @@ export class SmartRecruitersAdapter implements ATSAdapter {
     }
 
     const offset = parseOffset(cursor);
-    const url = new URL(
-      `https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(parsedBoard.boardId)}/postings`,
-    );
-
-    url.searchParams.set('limit', '100');
-    url.searchParams.set('offset', String(offset));
+    const url = this.createListUrl(parsedBoard, offset);
 
     const response = await requestJson<z.infer<typeof SmartRecruitersResponseSchema>>(
       this.provider,
@@ -209,6 +224,17 @@ export class SmartRecruitersAdapter implements ATSAdapter {
         ? { nextCursor: String(nextOffset) }
         : {}),
     });
+  }
+
+  private createListUrl(board: Pick<BoardConfig, 'boardId'>, offset: number): URL {
+    const url = new URL(
+      `https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(board.boardId)}/postings`,
+    );
+
+    url.searchParams.set('limit', '100');
+    url.searchParams.set('offset', String(offset));
+
+    return url;
   }
 
   private async fetchPostingDetail(

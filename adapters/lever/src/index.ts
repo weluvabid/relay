@@ -23,7 +23,7 @@ import {
   normalizeWorkplaceType,
   optionalString,
   requestJson,
-  verifyUsingFirstPage,
+  verifyUsingCount,
 } from '@relay/adapter-utils';
 import type { AdapterDependencies } from '@relay/adapter-utils';
 
@@ -92,14 +92,16 @@ export class LeverAdapter implements ATSAdapter {
   ): Promise<BoardVerification> {
     const parsedBoard = BoardInputSchema.parse(board);
 
-    return verifyUsingFirstPage(this.provider, parsedBoard, async () => {
+    return verifyUsingCount(this.provider, parsedBoard, async () => {
       const page = await this.fetchJobs(
         { ...parsedBoard, provider: this.provider },
         undefined,
         context,
       );
 
-      return page.jobs;
+      // A full page may be either exactly 100 jobs or the first page of a
+      // larger board. Lever exposes no authoritative total in this response.
+      return page.jobs.length < 100 ? page.jobs.length : undefined;
     });
   }
 

@@ -67,6 +67,29 @@ await test('Lever maps public postings, location metadata, and salary ranges', a
   assert.equal(result.jobs[0]?.applicationUrl, 'https://jobs.eu.lever.co/acme/posting-1/apply');
 });
 
+await test('Lever verification omits an ambiguous count for a full first page', async () => {
+  const adapter = new LeverAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify(
+            Array.from({ length: 100 }, (_, index) => ({
+              id: `posting-${index}`,
+              text: `Engineer ${index}`,
+              hostedUrl: `https://jobs.lever.co/acme/posting-${index}`,
+            })),
+          ),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.verifyBoard({ boardId: 'acme' }, context);
+
+  assert.equal(result.status, 'verified');
+  assert.equal(result.jobCount, undefined);
+});
+
 await test('Lever offset pagination advances by the number of returned postings', async () => {
   let requestedUrl = '';
 

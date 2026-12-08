@@ -109,6 +109,42 @@ await test('SmartRecruiters enriches public postings with details', async () => 
   );
 });
 
+await test('SmartRecruiters verification reports totalFound without fetching posting details', async () => {
+  const requestedUrls: string[] = [];
+  const adapter = new SmartRecruitersAdapter({
+    httpClient: new HttpClient({
+      fetch: async (input) => {
+        const url = new URL(String(input));
+
+        requestedUrls.push(url.toString());
+
+        return new Response(
+          JSON.stringify({
+            limit: 100,
+            offset: 0,
+            totalFound: 5_084,
+            content: Array.from({ length: 100 }, (_, index) => ({
+              id: `posting-${index}`,
+              name: `Engineer ${index}`,
+            })),
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      },
+    }),
+  });
+
+  const result = await adapter.verifyBoard({ boardId: 'BoschGroup' }, context);
+
+  assert.equal(result.status, 'verified');
+  assert.equal(result.jobCount, 5_084);
+  assert.equal(requestedUrls.length, 1);
+  assert.equal(
+    requestedUrls[0],
+    'https://api.smartrecruiters.com/v1/companies/BoschGroup/postings?limit=100&offset=0',
+  );
+});
+
 await test('SmartRecruiters advances offset pagination', async () => {
   let listUrl = '';
 

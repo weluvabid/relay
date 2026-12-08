@@ -13,7 +13,7 @@ export async function verifyUsingFirstPage(
 export async function verifyUsingCount(
   provider: ATSProvider,
   board: BoardInput,
-  fetchCount: () => Promise<number>,
+  fetchCount: () => Promise<number | undefined>,
 ) {
   try {
     const jobCount = await fetchCount();
