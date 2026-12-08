@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Readable } from 'node:stream';
 
-import { parseSourcingCsvStream, sourceSourcingSlug, SOURCING_PROVIDERS } from '../src/sourcing.ts';
+import {
+  buildSourceCdnUrl,
+  parseSourcingCsvStream,
+  purgeSourceCdnUrl,
+  sourceSourcingSlug,
+  SOURCING_PROVIDERS,
+} from '../src/sourcing.ts';
 import type { ProviderSource, SourcingProvider } from '../src/sourcing.ts';
 
 const PROVENANCE = {
-  blobSha: 'a'.repeat(40),
-  commitSha: 'b'.repeat(40),
-  commitAuthorDate: '2026-12-01T10:00:00Z',
-  commitDate: '2026-12-01T10:05:00Z',
+  sourceFingerprint: 'a'.repeat(64),
+  sourceRef: 'main',
   checkedAt: '2026-12-08T10:00:00Z',
   downloadedAt: '2026-12-08T10:01:00Z',
 };
@@ -81,8 +85,8 @@ await test('Sourcing Engine maps canonical CSV rows through existing URL discove
       rejectedRows: 0,
       duplicateRows: 0,
     });
-    assert.equal(result.candidate?.provenance?.sourceBlobSha, PROVENANCE.blobSha);
-    assert.equal(result.candidate?.provenance?.sourceCommitDate, PROVENANCE.commitDate);
+    assert.equal(result.candidate?.provenance?.sourceFingerprint, PROVENANCE.sourceFingerprint);
+    assert.equal('sourceLastModified' in (result.candidate?.provenance ?? {}), false);
     assert.equal(result.candidate?.provenance?.sourceDownloadedAt, PROVENANCE.downloadedAt);
   }
 });
@@ -303,60 +307,95 @@ await test('Sourcing Engine distinguishes invalid Ashby board IDs from unsupport
   );
 });
 
-await test('Sourcing Engine authenticates GitHub metadata requests with GITHUB_TOKEN', async () => {
+await test('Sourcing Engine builds branch-based jsDelivr URLs', () => {
+  assert.equal(
+    buildSourceCdnUrl('main', 'ats-companies/greenhouse.csv'),
+    'https://cdn.jsdelivr.net/gh/kalil0321/ats-scrapers@main/ats-companies/greenhouse.csv',
+  );
+  assert.throws(
+    () => buildSourceCdnUrl('../main', 'ats-companies/greenhouse.csv'),
+    /Invalid source ref/u,
+  );
+  assert.throws(
+    () => buildSourceCdnUrl('main', 'ats-companies/../README.md'),
+    /Invalid source path/u,
+  );
+});
+
+await test('Sourcing Engine treats jsDelivr branch purge as best-effort', async () => {
   const originalFetch = globalThis.fetch;
-  const previousGitHubToken = process.env.GITHUB_TOKEN;
-  const previousGhToken = process.env.GH_TOKEN;
-  const authorizations: (string | null)[] = [];
+  const requests: string[] = [];
 
-  process.env.GITHUB_TOKEN = 'relay-test-github-token';
-  delete process.env.GH_TOKEN;
+  globalThis.fetch = async (input) => {
+    requests.push(String(input));
 
-  globalThis.fetch = async (input, init) => {
-    const url = String(input);
-
-    authorizations.push(new Headers(init?.headers).get('authorization'));
-
-    if (url.includes('/commits?')) {
-      return new Response(
-        JSON.stringify([
-          {
-            sha: 'b'.repeat(40),
-            commit: {
-              author: { date: '2026-12-01T10:00:00Z' },
-              committer: { date: '2026-12-01T10:05:00Z' },
-            },
-          },
-        ]),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    }
-
-    return new Response(
-      JSON.stringify([
-        {
-          path: 'ats-companies/recruitee.csv',
-          type: 'file',
-          sha: 'a'.repeat(40),
-          size: 1024,
-        },
-      ]),
-      { status: 200, headers: { 'content-type': 'application/json' } },
-    );
+    return new Response('branch aliases may not be purgeable', { status: 400 });
   };
 
   try {
-    await sourceSourcingSlug({
+    await purgeSourceCdnUrl(
+      'https://cdn.jsdelivr.net/gh/kalil0321/ats-scrapers@main/ats-companies/greenhouse.csv',
+      new AbortController().signal,
+    );
+    assert.deepEqual(requests, [
+      'https://purge.jsdelivr.net/gh/kalil0321/ats-scrapers@main/ats-companies/greenhouse.csv',
+    ]);
+
+    globalThis.fetch = async () => {
+      throw new Error('purge endpoint unavailable');
+    };
+    await assert.doesNotReject(() =>
+      purgeSourceCdnUrl(
+        'https://cdn.jsdelivr.net/gh/kalil0321/ats-scrapers@main/ats-companies/greenhouse.csv',
+        new AbortController().signal,
+      ),
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+await test('Sourcing Engine uses jsDelivr branch metadata without GitHub API or dry-run side effects', async () => {
+  const originalFetch = globalThis.fetch;
+  const previousGitHubToken = process.env.GITHUB_TOKEN;
+  const previousGhToken = process.env.GH_TOKEN;
+  const requests: { readonly url: string; readonly method: string }[] = [];
+
+  process.env.GITHUB_TOKEN = 'must-not-be-used';
+  process.env.GH_TOKEN = 'must-not-be-used-either';
+
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+
+    requests.push({ url, method });
+
+    return new Response(null, {
+      status: 200,
+      headers: {
+        etag: '"seed-catalog-v1"',
+        'content-length': '1024',
+      },
+    });
+  };
+
+  try {
+    const result = await sourceSourcingSlug({
       provider: 'recruitee',
       slug: 'example',
       approveDownload: false,
       dryRun: true,
     });
 
-    assert.deepEqual(authorizations, [
-      'Bearer relay-test-github-token',
-      'Bearer relay-test-github-token',
+    assert.equal(result.summary.downloadRequired, true);
+    assert.match(String(result.summary.upstreamSourceFingerprint), /^[a-f0-9]{64}$/u);
+    assert.deepEqual(requests, [
+      {
+        url: 'https://cdn.jsdelivr.net/gh/kalil0321/ats-scrapers@main/ats-companies/recruitee.csv',
+        method: 'HEAD',
+      },
     ]);
+    assert.ok(requests.every((request) => !request.url.startsWith('https://api.github.com/')));
   } finally {
     globalThis.fetch = originalFetch;
 
@@ -374,71 +413,44 @@ await test('Sourcing Engine authenticates GitHub metadata requests with GITHUB_T
   }
 });
 
-await test('Sourcing Engine supports GH_TOKEN when GITHUB_TOKEN is not configured', async () => {
+await test('Sourcing Engine ignores Last-Modified and forces SHA-256 fallback downloads without ETag', async () => {
   const originalFetch = globalThis.fetch;
-  const previousGitHubToken = process.env.GITHUB_TOKEN;
-  const previousGhToken = process.env.GH_TOKEN;
-  const authorizations: (string | null)[] = [];
+  const fingerprints: string[] = [];
 
-  delete process.env.GITHUB_TOKEN;
-  process.env.GH_TOKEN = 'relay-gh-token';
+  globalThis.fetch = async (_input, init) => {
+    assert.equal(init?.method, 'HEAD');
 
-  globalThis.fetch = async (input, init) => {
-    const url = String(input);
-
-    authorizations.push(new Headers(init?.headers).get('authorization'));
-
-    if (url.includes('/commits?')) {
-      return new Response(
-        JSON.stringify([
-          {
-            sha: 'b'.repeat(40),
-            commit: {
-              author: { date: '2026-12-01T10:00:00Z' },
-              committer: { date: '2026-12-01T10:05:00Z' },
-            },
-          },
-        ]),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    }
-
-    return new Response(
-      JSON.stringify([
-        {
-          path: 'ats-companies/recruitee.csv',
-          type: 'file',
-          sha: 'a'.repeat(40),
-          size: 1024,
-        },
-      ]),
-      { status: 200, headers: { 'content-type': 'application/json' } },
-    );
+    return new Response(null, {
+      status: 200,
+      headers: {
+        'last-modified': 'Tue, 01 Dec 2026 10:05:00 GMT',
+        'content-length': '1024',
+      },
+    });
   };
 
   try {
-    await sourceSourcingSlug({
-      provider: 'recruitee',
-      slug: 'example',
-      approveDownload: false,
-      dryRun: true,
-    });
+    for (let index = 0; index < 2; index += 1) {
+      if (index > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      }
 
-    assert.deepEqual(authorizations, ['Bearer relay-gh-token', 'Bearer relay-gh-token']);
+      const result = await sourceSourcingSlug({
+        provider: 'recruitee',
+        slug: 'example',
+        approveDownload: false,
+        dryRun: true,
+      });
+
+      assert.equal(result.summary.downloadRequired, true);
+      assert.equal(result.summary.estimatedDownloadBytes, 1024);
+      fingerprints.push(String(result.summary.upstreamSourceFingerprint));
+      assert.equal('upstreamLastModified' in result.summary, false);
+    }
+
+    assert.notEqual(fingerprints[0], fingerprints[1]);
   } finally {
     globalThis.fetch = originalFetch;
-
-    if (previousGitHubToken === undefined) {
-      delete process.env.GITHUB_TOKEN;
-    } else {
-      process.env.GITHUB_TOKEN = previousGitHubToken;
-    }
-
-    if (previousGhToken === undefined) {
-      delete process.env.GH_TOKEN;
-    } else {
-      process.env.GH_TOKEN = previousGhToken;
-    }
   }
 });
 

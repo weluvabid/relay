@@ -18,7 +18,7 @@ const MANIFEST_RELATIVE_PATH = '.relay/catalog/manifest.json';
 const MANIFEST_PATH = join(process.cwd(), MANIFEST_RELATIVE_PATH);
 const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
 const EXPECTED_HEADERS = ['name', 'slug', 'url'];
-const PARSER_VERSION = 'csv-parse@7.0.3+relay-sourcing-v4';
+const PARSER_VERSION = 'csv-parse@7.0.3+relay-sourcing-v6';
 const MAX_REJECTION_EXAMPLES_PER_REASON = 5;
 const MAX_DIAGNOSTIC_VALUE_LENGTH = 160;
 
@@ -48,20 +48,12 @@ export interface ProviderSource {
   readonly sourceRef: string;
 }
 
-interface GitHubFileMetadata {
-  readonly path: string;
-  readonly type: string;
-  readonly sha: string;
-  readonly size: number;
-}
-
 interface UpstreamMetadata {
-  readonly blobSha: string;
+  readonly sourceRef: string;
+  readonly sourceFingerprint: string;
   readonly downloadUrl: string;
   readonly size: number;
-  readonly commitSha: string;
-  readonly commitAuthorDate: string;
-  readonly commitDate: string;
+  readonly etag?: string;
 }
 
 interface SourceMetadata {
@@ -69,10 +61,10 @@ interface SourceMetadata {
   readonly repository: string;
   readonly sourcePath: string;
   readonly sourceRef: string;
-  readonly blobSha: string;
-  readonly commitSha: string;
-  readonly commitAuthorDate: string;
-  readonly commitDate: string;
+  readonly sourceFingerprint: string;
+  /** Legacy field read when migrating manifests created by earlier sourcing versions. */
+  readonly blobSha?: string;
+  readonly etag?: string;
   readonly sourceSizeBytes: number;
   readonly checkedAt: string;
   readonly downloadedAt?: string;
@@ -175,15 +167,19 @@ export async function sourceSourcingSlug(options: {
 }): Promise<SourcingResult> {
   const source = getProviderSource(options.provider);
   const signal = options.signal ?? new AbortController().signal;
-  const upstream = await fetchSourceMetadata(source, signal);
+  const upstream = await fetchSourceMetadata(
+    source,
+    signal,
+    !options.dryRun && options.approveDownload,
+  );
   const checkedAt = new Date().toISOString();
   const previousManifest = await readManifest();
   const previous = previousManifest.sources[options.provider];
-  const revisionKey = `${options.provider}:${upstream.blobSha}`;
+  const revisionKey = `${options.provider}:${upstream.sourceFingerprint}`;
   const matchingPrevious =
     previousManifest.revisions[revisionKey] ??
-    (previous?.blobSha === upstream.blobSha ? previous : undefined);
-  const artifactRelativePath = `.relay/catalog/revisions/${upstream.blobSha}/${options.provider}.csv`;
+    (previous?.sourceFingerprint === upstream.sourceFingerprint ? previous : undefined);
+  const artifactRelativePath = `.relay/catalog/revisions/${upstream.sourceFingerprint}/${options.provider}.csv`;
   const artifactPath = join(process.cwd(), artifactRelativePath);
   const localArtifactAvailable = await fileExists(artifactPath);
   const downloadRequired = !localArtifactAvailable;
@@ -195,10 +191,8 @@ export async function sourceSourcingSlug(options: {
     repository: REPOSITORY,
     sourcePath: source.sourcePath,
     sourceRef: source.sourceRef,
-    upstreamBlobSha: upstream.blobSha,
-    upstreamCommitSha: upstream.commitSha,
-    upstreamCommitAuthorDate: upstream.commitAuthorDate,
-    upstreamCommitDate: upstream.commitDate,
+    upstreamSourceFingerprint: upstream.sourceFingerprint,
+    upstreamEtag: upstream.etag,
     checkedAt,
     sourceSizeBytes: upstream.size,
     downloadRequired,
@@ -268,7 +262,6 @@ export async function sourceSourcingSlug(options: {
       options.slug,
       {
         ...upstream,
-        sourceSizeBytes: upstream.size,
         checkedAt,
         ...(downloadedAt === undefined ? {} : { downloadedAt }),
         ...(matchingPrevious?.sha256 === undefined
@@ -300,7 +293,7 @@ export async function sourceSourcingSlug(options: {
     downloadedAt = result.downloadedAt;
     sha256 = result.sha256;
     downloadedBytes = result.downloadedBytes;
-    await mkdir(join(CATALOG_ROOT, 'revisions', upstream.blobSha), { recursive: true });
+    await mkdir(join(CATALOG_ROOT, 'revisions', upstream.sourceFingerprint), { recursive: true });
     await rename(result.temporaryPath, artifactPath);
   }
 
@@ -349,10 +342,8 @@ export async function parseSourcingCsvStream(
   source: ProviderSource,
   slug: string,
   provenance: {
-    readonly blobSha: string;
-    readonly commitSha: string;
-    readonly commitAuthorDate: string;
-    readonly commitDate: string;
+    readonly sourceFingerprint: string;
+    readonly sourceRef: string;
     readonly checkedAt: string;
     readonly downloadedAt?: string;
   },
@@ -480,10 +471,7 @@ export async function parseSourcingCsvStream(
           sourcePath: source.sourcePath,
           sourceRef: source.sourceRef,
           sourceProvider: source.provider,
-          sourceBlobSha: provenance.blobSha,
-          sourceCommitSha: provenance.commitSha,
-          sourceCommitAuthorDate: provenance.commitAuthorDate,
-          sourceCommitDate: provenance.commitDate,
+          sourceFingerprint: provenance.sourceFingerprint,
           sourceCheckedAt: provenance.checkedAt,
           ...(provenance.downloadedAt === undefined
             ? {}
@@ -768,11 +756,9 @@ function createMetadataRecord(options: {
     repository: REPOSITORY,
     sourcePath: source.sourcePath,
     sourceRef: source.sourceRef,
-    blobSha: upstream.blobSha,
-    commitSha: upstream.commitSha,
-    commitAuthorDate: upstream.commitAuthorDate,
-    commitDate: upstream.commitDate,
-    sourceSizeBytes: upstream.size,
+    sourceFingerprint: upstream.sourceFingerprint,
+    ...(upstream.etag === undefined ? {} : { etag: upstream.etag }),
+    sourceSizeBytes: options.downloadedBytes ?? previous?.sourceSizeBytes ?? upstream.size,
     checkedAt,
     ...(downloadedAt === undefined ? {} : { downloadedAt }),
     ...(parsedAt === undefined ? {} : { parsedAt }),
@@ -798,92 +784,78 @@ function createMetadataRecord(options: {
   };
 }
 
+/** Build the branch URL used for the seed catalog. */
+export function buildSourceCdnUrl(sourceRef: string, sourcePath: string): string {
+  if (!/^[a-zA-Z0-9._/-]+$/u.test(sourceRef) || sourceRef.includes('..')) {
+    throw new Error('Invalid source ref for source CDN URL');
+  }
+
+  if (!sourcePath.startsWith(`${SOURCE_DIRECTORY}/`) || sourcePath.includes('..')) {
+    throw new Error('Invalid source path for source CDN URL');
+  }
+
+  return `https://cdn.jsdelivr.net/gh/${REPOSITORY}@${sourceRef}/${sourcePath}`;
+}
+
+/** Purging is best-effort: branch aliases may not be purgeable by jsDelivr. */
+export async function purgeSourceCdnUrl(url: string, signal: AbortSignal): Promise<void> {
+  const purgeUrl = url.replace('https://cdn.jsdelivr.net/gh/', 'https://purge.jsdelivr.net/gh/');
+
+  try {
+    await fetch(purgeUrl, {
+      headers: { 'user-agent': 'relay-sourcing-engine' },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+    });
+  } catch {
+    // The branch CDN's normal cache expiry is the fallback.
+  }
+}
+
 async function fetchSourceMetadata(
   source: ProviderSource,
   signal: AbortSignal,
+  purgeBeforeCheck: boolean,
 ): Promise<UpstreamMetadata> {
-  const headers = {
-    accept: 'application/vnd.github+json',
-    'user-agent': 'relay-sourcing-engine',
-    'x-github-api-version': '2022-11-28',
-    ...githubAuthorizationHeaders(),
-  };
-  const commitUrl = new URL(`https://api.github.com/repos/${REPOSITORY}/commits`);
+  const downloadUrl = buildSourceCdnUrl(source.sourceRef, source.sourcePath);
 
-  commitUrl.searchParams.set('path', source.sourcePath);
-  commitUrl.searchParams.set('sha', source.sourceRef);
-  commitUrl.searchParams.set('per_page', '1');
-  const commitResponse = await fetch(commitUrl, {
-    headers,
+  if (purgeBeforeCheck) {
+    await purgeSourceCdnUrl(downloadUrl, signal);
+  }
+
+  const response = await fetch(downloadUrl, {
+    method: 'HEAD',
+    headers: { 'user-agent': 'relay-sourcing-engine' },
     signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
   });
 
-  if (!commitResponse.ok) {
-    throw new Error(await githubError(commitResponse, 'GitHub commit metadata request failed'));
+  if (!response.ok) {
+    throw new Error(`jsDelivr source metadata request failed (HTTP ${response.status})`);
   }
 
-  const commits = (await commitResponse.json()) as {
-    readonly sha?: string;
-    readonly commit?: {
-      readonly author?: { readonly date?: string };
-      readonly committer?: { readonly date?: string };
-    };
-  }[];
-  const latestCommit = commits[0];
-  const commitAuthorDate = latestCommit?.commit?.author?.date;
-  const commitDate = latestCommit?.commit?.committer?.date;
+  const etag = response.headers.get('etag') ?? undefined;
+  const contentLength = response.headers.get('content-length');
+  const size = contentLength === null ? 0 : Number(contentLength);
 
-  if (
-    latestCommit?.sha === undefined ||
-    !/^[a-f0-9]{40}$/u.test(latestCommit.sha) ||
-    commitAuthorDate === undefined ||
-    !Number.isFinite(Date.parse(commitAuthorDate)) ||
-    commitDate === undefined ||
-    !Number.isFinite(Date.parse(commitDate))
-  ) {
-    throw new Error(`GitHub did not return valid commit metadata for ${source.sourcePath}`);
+  if (!Number.isSafeInteger(size) || size < 0 || size > MAX_SOURCE_BYTES) {
+    throw new Error(
+      `jsDelivr returned an invalid or oversized source length for ${source.sourcePath}`,
+    );
   }
 
-  const directoryUrl = new URL(
-    `https://api.github.com/repos/${REPOSITORY}/contents/${SOURCE_DIRECTORY}`,
-  );
-
-  directoryUrl.searchParams.set('ref', latestCommit.sha);
-  const directoryResponse = await fetch(directoryUrl, {
-    headers,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-  });
-
-  if (!directoryResponse.ok) {
-    throw new Error(await githubError(directoryResponse, 'GitHub source metadata request failed'));
-  }
-
-  const directory = (await directoryResponse.json()) as GitHubFileMetadata[];
-
-  if (!Array.isArray(directory)) {
-    throw new Error(`GitHub returned an invalid directory listing for ${source.sourcePath}`);
-  }
-
-  const file = directory.find((entry) => entry.type === 'file' && entry.path === source.sourcePath);
-
-  if (
-    file === undefined ||
-    !/^[a-f0-9]{40}$/u.test(file.sha) ||
-    !Number.isSafeInteger(file.size) ||
-    file.size < 1
-  ) {
-    throw new Error(`GitHub did not return valid metadata for ${source.sourcePath}`);
-  }
+  // ETag is the only CDN metadata validator we trust. Without one, force a fresh
+  // download so the downloaded bytes can be compared using SHA-256.
+  const fingerprintInput =
+    etag === undefined
+      ? `${source.sourceRef}:${source.sourcePath}:${size}:${new Date().toISOString()}`
+      : `${source.sourceRef}:${source.sourcePath}:${etag}:${size}`;
+  const sourceFingerprint = createHash('sha256').update(fingerprintInput).digest('hex');
 
   return {
-    blobSha: file.sha,
-    size: file.size,
-    downloadUrl: new URL(
-      `https://raw.githubusercontent.com/${REPOSITORY}/${latestCommit.sha}/${source.sourcePath}`,
-    ).toString(),
-    commitSha: latestCommit.sha,
-    commitAuthorDate,
-    commitDate,
+    sourceRef: source.sourceRef,
+    sourceFingerprint,
+    downloadUrl,
+    size,
+    ...(etag === undefined ? {} : { etag }),
   };
 }
 
@@ -907,13 +879,12 @@ async function downloadAndParse(
   const response = await fetch(upstream.downloadUrl, {
     headers: {
       'user-agent': 'relay-sourcing-engine',
-      ...githubAuthorizationHeaders(),
     },
     signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
   });
 
   if (!response.ok || response.body === null) {
-    throw new Error(await githubError(response, `${source.provider} source download failed`));
+    throw new Error(`${source.provider} source download failed (HTTP ${response.status})`);
   }
 
   const stagingDirectory = join(CATALOG_ROOT, 'staging');
@@ -922,7 +893,6 @@ async function downloadAndParse(
   const temporaryPath = join(stagingDirectory, `${source.provider}-${randomUUID()}.csv.part`);
   const file = await open(temporaryPath, 'wx');
   const hash = createHash('sha256');
-  const gitBlobHash = createHash('sha1').update(`blob ${upstream.size}\0`);
   let actualBytes = 0;
   let lastProgressBytes = 0;
   const downloadedAt = new Date().toISOString();
@@ -954,14 +924,11 @@ async function downloadAndParse(
 
       actualBytes += buffer.byteLength;
 
-      if (actualBytes > upstream.size || actualBytes > MAX_SOURCE_BYTES) {
-        throw new Error(
-          `${source.provider} source exceeded its advertised or configured size limit`,
-        );
+      if (actualBytes > MAX_SOURCE_BYTES) {
+        throw new Error(`${source.provider} source exceeded the configured size limit`);
       }
 
       hash.update(buffer);
-      gitBlobHash.update(buffer);
       await file.writeFile(buffer);
 
       if (actualBytes - lastProgressBytes >= 1_000_000) {
@@ -989,22 +956,7 @@ async function downloadAndParse(
     rejectionDiagnostics = parsed.rejectionDiagnostics;
     normalizationDiagnostics = parsed.normalizationDiagnostics;
 
-    if (actualBytes !== upstream.size) {
-      throw new Error(
-        `${source.provider} source size mismatch: expected ${upstream.size}, ` +
-          `received ${actualBytes}`,
-      );
-    }
-
     await file.sync();
-    const actualGitBlobSha = gitBlobHash.digest('hex');
-
-    if (actualGitBlobSha !== upstream.blobSha) {
-      throw new Error(
-        `${source.provider} source Git blob checksum mismatch: ` +
-          `expected ${upstream.blobSha}, received ${actualGitBlobSha}`,
-      );
-    }
   } catch (error) {
     parseError = error;
   } finally {
@@ -1033,11 +985,8 @@ async function parseSourcingFile(
   source: ProviderSource,
   slug: string,
   provenance: {
-    readonly blobSha: string;
-    readonly commitSha: string;
-    readonly commitAuthorDate: string;
-    readonly commitDate: string;
-    readonly sourceSizeBytes: number;
+    readonly sourceFingerprint: string;
+    readonly sourceRef: string;
     readonly checkedAt: string;
     readonly downloadedAt?: string;
     readonly expectedSha256?: string;
@@ -1052,21 +1001,17 @@ async function parseSourcingFile(
 }> {
   const fileStats = await stat(path);
 
-  if (fileStats.size !== provenance.sourceSizeBytes || fileStats.size > MAX_SOURCE_BYTES) {
-    throw new Error(`Retained ${source.provider} source size does not match its Git metadata`);
+  if (fileStats.size > MAX_SOURCE_BYTES) {
+    throw new Error(`Retained ${source.provider} source exceeds the configured size limit`);
   }
 
   const sha256 = createHash('sha256');
-  const gitBlobHash = createHash('sha1').update(`blob ${provenance.sourceSizeBytes}\0`);
-  let bytesRead = 0;
 
   async function* hashAndForward(): AsyncGenerator<Buffer> {
     for await (const chunk of createReadStream(path)) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
 
-      bytesRead += buffer.byteLength;
       sha256.update(buffer);
-      gitBlobHash.update(buffer);
       yield buffer;
     }
   }
@@ -1079,11 +1024,6 @@ async function parseSourcingFile(
     reportProgress,
   );
   const actualSha256 = sha256.digest('hex');
-  const actualBlobSha = gitBlobHash.digest('hex');
-
-  if (bytesRead !== provenance.sourceSizeBytes || actualBlobSha !== provenance.blobSha) {
-    throw new Error(`Retained ${source.provider} source failed Git blob integrity verification`);
-  }
 
   if (provenance.expectedSha256 !== undefined && actualSha256 !== provenance.expectedSha256) {
     throw new Error(`Retained ${source.provider} source failed SHA-256 integrity verification`);
@@ -1109,11 +1049,31 @@ async function readManifest(): Promise<CatalogManifest> {
       throw new Error('Unsupported or invalid sourcing manifest schema');
     }
 
+    const migrateRecords = (
+      records: Readonly<Record<string, unknown>>,
+    ): Readonly<Record<string, SourceMetadata>> =>
+      Object.fromEntries(
+        Object.entries(records).map(([key, raw]) => {
+          if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+            throw new Error(`Invalid sourcing manifest record: ${key}`);
+          }
+
+          const record = raw as Partial<SourceMetadata>;
+          const sourceFingerprint = record.sourceFingerprint ?? record.blobSha;
+
+          if (typeof sourceFingerprint !== 'string' || sourceFingerprint.length === 0) {
+            throw new Error(`Sourcing manifest record has no source fingerprint: ${key}`);
+          }
+
+          return [key, { ...record, sourceFingerprint } as SourceMetadata];
+        }),
+      );
+
     return {
       schemaVersion: 1,
-      sources: value.sources,
-      revisions: value.revisions ?? {},
-    } as CatalogManifest;
+      sources: migrateRecords(value.sources),
+      revisions: migrateRecords(value.revisions ?? {}),
+    };
   } catch (error) {
     if (isNodeError(error, 'ENOENT')) {
       return { schemaVersion: 1, sources: {}, revisions: {} };
@@ -1148,35 +1108,6 @@ async function fileExists(path: string): Promise<boolean> {
 
     throw error;
   }
-}
-
-async function githubError(response: Response, fallback: string): Promise<string> {
-  const body = await response.text().catch(() => '');
-  const detail = body.length > 0 ? `: ${body.slice(0, 500)}` : '';
-
-  if (
-    (response.status === 403 || response.status === 429) &&
-    (response.headers.has('x-ratelimit-remaining') || response.status === 429)
-  ) {
-    const reset = response.headers.get('x-ratelimit-reset');
-    const retryAfter = response.headers.get('retry-after');
-    const guidance =
-      retryAfter !== null
-        ? `; retry after ${retryAfter} seconds`
-        : reset !== null && Number.isFinite(Number(reset))
-          ? `; reset at ${new Date(Number(reset) * 1000).toISOString()}`
-          : '';
-
-    return `${fallback} (GitHub API rate limit reached${guidance})${detail}`;
-  }
-
-  return `${fallback} (HTTP ${response.status})${detail}`;
-}
-
-function githubAuthorizationHeaders(): Record<string, string> {
-  const token = process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim();
-
-  return token === undefined || token.length === 0 ? {} : { authorization: `Bearer ${token}` };
 }
 
 function isNodeError(error: unknown, code: string): error is NodeJS.ErrnoException {
