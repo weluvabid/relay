@@ -1,58 +1,95 @@
-# Adapter compatibility and provider constraints
+# Adapter compatibility
 
-This document records the behavior Relay currently relies on at each ATS boundary. The adapter tests use deterministic response fixtures; they verify parsing, normalization, pagination and error handling without depending on live provider availability.
+Relay contains nine provider adapters. Each adapter owns the provider's request format, pagination model, source-field interpretation, and conversion into the canonical `JobDraft` contract.
 
 ## Provider matrix
 
-| Provider        | Endpoint                                                   | Access                 | Pagination                 | Compatibility notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| --------------- | ---------------------------------------------------------- | ---------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Ashby           | Public Job Postings API                                    | Public                 | Complete board response    | `includeCompensation=true` adds compensation. `isRemote` is true for both Remote and Hybrid; only `workplaceType` distinguishes them. Never classify `isRemote=true` alone as fully remote.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Greenhouse      | Job Board API `/v1/boards/{token}/jobs`                    | Public                 | Complete board response    | `content=true` includes job content. Offices and departments may be absent or null.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Lever           | Public Postings API `/v0/postings/{site}`                  | Public                 | Offset (`skip`, `limit`)   | EU boards use `api.eu.lever.co`; global boards use `api.lever.co`. This is distinct from Lever's authenticated `/v1` Data API.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Pinpoint        | Careers JSON `/postings.json`                              | Public                 | Complete board response    | Public JSON feed; compensation is included only when visible. The documented `workplace_type` is preferred over boolean flags.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Recruitee       | Careers Site API `/api/offers/`                            | Mixed during migration | Complete board response    | `X-Careers-Sites-Token` is optional during the current transition, but Recruitee documents that it becomes mandatory on **10 February 2027**. Configure `RECRUITEE_CAREERS_SITE_TOKEN` before that date; the API and CLI now pass it to the adapter.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| SmartRecruiters | Posting API `/v1/companies/{company}/postings`             | Public                 | Offset (`offset`, `limit`) | Listing results are enriched with detail requests, bounded to four concurrent requests.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Teamtailor      | Public API `/v1/jobs`                                      | Credentialed           | Cursor via `links.next`    | Requires `TEAMTAILOR_API_TOKEN`. Configure `TEAMTAILOR_REGION=eu                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | na  | au` for the account's data-residency region (one region per Relay process). The next link is constrained to the configured API host and jobs endpoint. |
-| Workable        | Observed public widget `/api/v1/widget/accounts/{account}` | Public                 | Observed single response   | Relay uses the public widget endpoint with `details=true`; captured responses contain the published jobs array and the adapter does not impose a client-side page limit. Workable documents that its widget displays published positions, but does not document this exact `/api/v1/widget/accounts` endpoint or guarantee its pagination/completeness semantics. Treat the endpoint as an observed, externally maintained contract—not a vendor-guaranteed API. The documented public careers endpoint is a separate URL (`www.workable.com/api/accounts/{subdomain}?details=true`). The widget response is also distinct from the authenticated `/spi/v3/jobs` API.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Workday         | Public career-site CXS `/wday/cxs/{tenant}/{site}/jobs`    | Public                 | Offset, fixed page size 20 | This is the career site's browser-facing endpoint, not a documented public ATS API. Relay fetches the list page, then fetches each posting's detail record with a concurrency limit of two to obtain the HTML description, exact start date, employment type and full locations. The tenant identifier in the CXS request path is case-sensitive, so Relay preserves its original casing from the career-site URL; the site identifier comparison is case-insensitive. The detail record's `remoteType` is preferred over the list's free-text location. The first-page total is carried in the opaque cursor because later pages commonly report `total: 0`. Publicly observed responses cap a query at 2,000 results. When a board exceeds that boundary, Relay uses response facets to partition the query and tracks pending partitions in a versioned opaque cursor. Persisted job identity is unique by provider, board and external identifier, so repeated postings encountered across partitions converge on the same stored job. Partition depth and total pending-query count are bounded; Relay fails explicitly when the response does not provide enough reliable facet information to establish completeness. |
+- **Ashby —** Public Job Postings API; complete board response. `includeCompensation=true` includes available compensation. `isRemote` covers both Remote and Hybrid; `workplaceType` distinguishes them.
+- **Greenhouse —** Job Board API `/v1/boards/{token}/jobs`; complete board response. `content=true` includes job content. Offices and departments can be absent or null.
+- **Lever —** Public Postings API `/v0/postings/{site}`; offset pagination with `skip` and `limit`. EU boards use `api.eu.lever.co`; global boards use `api.lever.co`.
+- **Pinpoint —** Careers JSON `/postings.json`; complete public JSON feed. Visible compensation is normalized. `workplace_type` is the primary workplace signal.
+- **Recruitee —** Careers Site API `/api/offers/`; complete board response. `RECRUITEE_CAREERS_SITE_TOKEN` is accepted by the adapter and should be configured ahead of the documented 10 February 2027 authentication change.
+- **SmartRecruiters —** Posting API `/v1/companies/{company}/postings`; offset pagination. Listing records are enriched with detail requests at concurrency four.
+- **Teamtailor —** Public API `/v1/jobs`; cursor pagination through `links.next`. `TEAMTAILOR_REGION` selects `eu`, `na`, or `au`; one region is configured per Relay process.
+- **Workable —** Public widget `/api/v1/widget/accounts/{account}`; the observed widget response contains the published jobs array with `details=true`.
+- **Workday —** Career-site CXS `/wday/cxs/{tenant}/{site}/jobs`; offset pages of 20 followed by bounded posting-detail requests. Relay IDs are tenant- and site-scoped. Further Workday work is currently on hold.
 
-## Authentication transitions
+## Shared adapter contract
+
+Every adapter declares its provider identity and capabilities, verifies a board, fetches job pages, and returns canonical `JobDraft` records.
+
+The shared readiness suite checks all nine providers for:
+
+- Exact provider coverage and capability declarations.
+- Valid board verification behavior.
+- A successful fetch and canonical job normalization.
+- Provider and board identity consistency.
+- Cursor progression consistent with the adapter's declared pagination capability.
+
+Provider-specific fixture tests cover response parsing, optional fields, normalization, pagination, and upstream error mapping.
+
+Run the suite:
+
+```sh
+pnpm test:adapters
+```
+
+## Provider-specific implementation notes
+
+### Ashby
+
+Ashby's `isRemote` signal includes both Remote and Hybrid roles. Relay uses the explicit workplace type when available, preserving the distinction in canonical locations.
+
+### Lever
+
+The adapter chooses the global or EU API host from the career-site URL. The host selection remains part of the board's source configuration.
+
+### SmartRecruiters
+
+The postings endpoint supplies listing records. Relay fetches detail records with a concurrency limit of four, balancing field completeness with bounded upstream load.
+
+### Teamtailor
+
+Set `TEAMTAILOR_API_TOKEN` and `TEAMTAILOR_REGION`. The adapter constrains pagination links to the configured API host and jobs endpoint.
 
 ### Recruitee
 
-Recruitee's Careers Site API documentation states that requests without `X-Careers-Sites-Token` will return `401 Unauthorized` from 10 February 2027. Relay already accepts `careersSiteToken` in `RecruiteeAdapterOptions` and maps `401`/`403` to `authentication-required` during board verification. Supply the token in the adapter configuration before the enforcement date.
+The adapter accepts `RECRUITEE_CAREERS_SITE_TOKEN` and maps authentication responses into the shared verification result. Configure the token as part of the provider credential set ahead of the documented February 2027 change.
 
-References:
+### Workable
 
-- [Recruitee Careers Site API offers endpoint](https://docs.recruitee.com/reference/offers)
-- [Recruitee Careers Site API authentication](https://docs.recruitee.com/reference/authentication-1)
+The adapter uses the public widget response shape observed from careers pages. Its fixture suite captures the response structure used by normalization.
 
-## Other provider documentation
+### Workday
 
-- [Greenhouse Job Board API endpoints and public GET authentication rules](https://docs.greenhouse.io/job-board.html)
-- [Lever public Postings API vs authenticated Data API](https://hire.lever.co/developer/support)
-- [Lever API pagination and endpoint reference](https://hire.lever.co/developer/documentation)
-- [Ashby Job Postings API field semantics](https://developers.ashbyhq.com/docs/public-job-posting-api)
-- [Pinpoint postings JSON endpoint and field reference](https://developers.pinpointhq.com/docs/jobs-json-endpoint)
-- [SmartRecruiters Posting API endpoints](https://developers.smartrecruiters.com/docs/endpoints)
-- [Teamtailor API authentication, regions and pagination](https://docs.teamtailor.com/)
-- [Workable public careers-page endpoints](https://help.workable.com/hc/en-us/articles/115012771647-Using-the-Workable-API-to-create-a-careers-page)
+The CXS endpoint is the career site's browser-facing jobs interface. Relay preserves tenant casing for upstream requests, keeps the provider site identifier separately, and rewrites returned jobs to the tenant-scoped Relay board ID. Posting details are fetched with bounded concurrency. The adapter includes bounded facet partitioning and a versioned cursor for boards whose observed result count reaches the endpoint's 2,000-result query boundary. Workday implementation work remains on hold in the current delivery plan.
 
-## Known completeness boundary
+## Live adapter checks
 
-### Workday: 2,000-result query cap
+The live smoke runner is opt-in and supports all nine adapters:
 
-The public CXS endpoint accepts a maximum page size of 20. Recent independent measurements report that the `total` count can be capped at 2,000 for a single query, even when the career site has more open jobs. The response contains facets that Relay uses to partition queries when the reported result count reaches the observed cap. A capped total is treated as insufficient evidence on its own: Relay derives an expected total only when at least three independent flat facet sums agree. Nested facets do not contribute to this total inference, and the adapter rejects the board when the evidence is absent or contradictory.
+```sh
+RELAY_LIVE=1 pnpm test:adapters:live
+```
 
-Relay chooses a usable facet, partitions the query into bounded subqueries, and stores pending facet combinations and offsets in a versioned opaque cursor. Pagination resumes from the next pending subquery rather than restarting completed partitions. Partition depth, facet-tree depth, and pending-query count are bounded. Each individual query still stops before the 2,000-result offset boundary.
+Configure `RELAY_LIVE_<PROVIDER>_BOARD_ID` for each board. Workday uses both `RELAY_LIVE_WORKDAY_CAREER_SITE_URL` and `RELAY_LIVE_WORKDAY_BOARD_ID`. Teamtailor uses its token and region. Recruitee uses its Careers Site token when the board requires it.
 
-The adapter validates page size against the expected remaining result window and returns one page from the next pending query at a time. It does not silently claim completeness when facet counts cannot establish a safe partition plan. The public endpoint's cap and facet semantics are observed behaviour, not a vendor-guaranteed API contract; keep the inference and cursor rules covered by fixture tests. Some public career sites have also returned Cloudflare challenge responses to automated clients; Relay does not attempt to bypass those challenges and surfaces the upstream error.
+`RELAY_LIVE_MAX_PAGES` defaults to two and is bounded to 100. The runner reports page counts, observed jobs, duplicate external IDs, pagination completion, and classified provider outcomes.
 
-Reference: [Workday CXS endpoint measurements and pagination behavior](https://dev.to/adderleydata/the-workday-job-board-api-measured-20-a-page-a-2000-cap-and-an-offset-that-loops-24hb)
+## Normalization audit
 
-## Verification strategy
+The field-level normalization audit captures and replays seven configured providers: Ashby, Greenhouse, Lever, Pinpoint, Recruitee, SmartRecruiters, and Workable. It compares recognized source fields with the real adapter's canonical output.
 
-- `pnpm test:adapters` runs provider-specific regression tests and the shared adapter readiness matrix.
-- The readiness matrix asserts exact coverage of `ATS_PROVIDERS`, capability declarations, canonical `JobDraft` normalization and board verification.
-- Fixture tests exercise nullable optional provider fields. Unknown booleans must remain unknown; do not coerce `null` to `false`.
-- Live provider smoke checks are not part of the deterministic CI suite. Provider outages, rate limits, Cloudflare challenges and customer credentials must not make fixture tests flaky; a live check requires an explicitly configured board and credentials.
+See [Normalization audit](normalization-audit.md) for capture, replay, and report interpretation.
+
+## Provider references
+
+- [Ashby Job Postings API](https://developers.ashbyhq.com/docs/public-job-posting-api)
+- [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html)
+- [Lever Postings API](https://hire.lever.co/developer/documentation)
+- [Pinpoint jobs JSON endpoint](https://developers.pinpointhq.com/docs/jobs-json-endpoint)
+- [Recruitee Careers Site API](https://docs.recruitee.com/reference/offers) and [authentication](https://docs.recruitee.com/reference/authentication-1)
+- [SmartRecruiters Posting API](https://developers.smartrecruiters.com/docs/endpoints)
+- [Teamtailor API](https://docs.teamtailor.com/)
+- [Workable careers-page API guidance](https://help.workable.com/hc/en-us/articles/115012771647-Using-the-Workable-API-to-create-a-careers-page)
+- [Workday CXS pagination measurements](https://dev.to/adderleydata/the-workday-job-board-api-measured-20-a-page-a-2000-cap-and-an-offset-that-loops-24hb)

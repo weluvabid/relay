@@ -1,12 +1,18 @@
 # Provider normalization audit
 
-The normalization audit captures one live page from each configured provider, preserves the raw JSON responses, runs those responses through the real Relay adapter, and compares source fields with the resulting canonical `JobDraft` values.
+The normalization audit compares provider source fields with the canonical `JobDraft` produced by Relay's real adapter implementation.
 
-It covers Ashby, Greenhouse, Lever, Pinpoint, Recruitee, SmartRecruiters, and Workable. Teamtailor is excluded because it is credential-gated in the current validation workflow. Workday is excluded because it is on hold.
+The live capture set in the frozen baseline contains seven providers: Ashby, Greenhouse, Lever, Pinpoint, Recruitee, SmartRecruiters, and Workable. Teamtailor uses customer credentials and a region configuration; Workday remains on hold for further work.
 
-## Run a live capture and comparison
+## Frozen audit result
 
-Configure the existing board ID variables in `.env`:
+The frozen seven-provider comparison covered **1,780 jobs** and **19,070 field checks**, with **zero normalization mismatches**. The reports recorded 1,306 missing-source-data findings and 12 provider-redacted Workable fields as separate source conditions.
+
+This distinction makes the result actionable: adapter correctness is measured against values present in the captured payload, while upstream omissions and redactions remain visible as data-quality evidence.
+
+## Capture live provider responses
+
+Configure board IDs in `.env`:
 
 ```dotenv
 RELAY_LIVE_ASHBY_BOARD_ID=
@@ -18,62 +24,68 @@ RELAY_LIVE_SMARTRECRUITERS_BOARD_ID=
 RELAY_LIVE_WORKABLE_BOARD_ID=
 ```
 
-Recruitee may additionally use `RECRUITEE_CAREERS_SITE_TOKEN` when the board requires it.
+Recruitee may also require `RECRUITEE_CAREERS_SITE_TOKEN`.
 
 Run all configured providers:
 
-```bash
+```sh
 pnpm relay:audit-normalization
 ```
 
 Run one provider:
 
-```bash
+```sh
 pnpm relay:audit-normalization --provider greenhouse
 ```
 
-The command writes the following files under `artifacts/normalization-audit/`:
+The command writes reports under `artifacts/normalization-audit/`:
 
-- `<provider>.raw.json` — exact JSON response bodies, request URLs, status codes, and relevant response headers. Authorization headers are never captured.
-- `<provider>.report.json` — per-job, per-field comparison findings.
-- `summary.json` — aggregate provider status and counts.
+- `<provider>.raw.json`: captured JSON response bodies, request URLs, status codes, and relevant response headers.
+- `<provider>.report.json`: per-job, per-field comparison results.
+- `summary.json`: aggregate provider status and comparison counts.
 
-The raw captures are git-ignored because they are generated upstream payloads.
+Captures are git-ignored. Authorization headers are excluded from capture, and each response is bounded to 32 MiB.
 
-## Replay without network access
+## Deterministic replay
 
-After a live capture, replay it through the current adapter implementation:
+Replay a capture through the current adapter implementation:
 
-```bash
+```sh
 pnpm relay:audit-normalization --replay-dir artifacts/normalization-audit
 ```
 
-Replay uses the saved responses in request order. It does not call provider endpoints. This makes normalization changes reproducible against the same provider data.
+Replay processes saved responses in request order and uses the real adapter normalization path. It provides a repeatable input set for comparing normalization changes over time.
 
 ## Finding statuses
 
-- `MISMATCH` — the raw response contains a recognized source value, but the canonical job differs or drops it.
-- `MISSING_SOURCE_DATA` — the captured source record does not contain the mapped field; the audit does not invent a value.
-- `SOURCE_RECORD_NOT_FOUND` — the normalized external ID could not be matched to a raw source record.
-- Provider `NOT_CONFIGURED` — no board ID or replay capture was supplied.
+- `MISMATCH`: a recognized source value differs from the canonical adapter output.
+- `MISSING_SOURCE_DATA`: the captured source record omits the mapped field.
+- `SOURCE_RECORD_NOT_FOUND`: the normalized external ID has no matching raw source record.
+- `SOURCE_REDACTED`: the provider marks the field as hidden.
+- `NOT_CONFIGURED`: the provider has no configured board ID or replay capture.
 
-The audit deliberately does not infer employment type or geography from vague free text. Any such extraction must be separately specified and regression-tested before it becomes canonical data. Location-name comparisons ignore surrounding whitespace and case differences because the adapter trims the provider's display value before storing it; substantive name differences remain mismatches. Date comparisons compare instants rather than serialized representations, including Unix-millisecond numbers against canonical ISO-8601 strings.
+`checkedFields` counts comparisons attempted, including successful comparisons. `sourceDataGaps` aggregates missing upstream fields separately from normalization mismatches.
 
-## Tests
+The audit fails on normalization mismatches, unmatched source records, and execution errors. Missing source fields and provider-redacted values remain explicit report findings.
 
-```bash
+## Comparison rules
+
+The audit uses field-specific comparisons:
+
+- Text and identifiers use exact or presence comparisons.
+- URLs are normalized before comparison.
+- Dates compare instants, including Unix-millisecond source values and canonical ISO-8601 timestamps.
+- Employment and workplace values use the same canonical mapping as the adapters.
+- Country values resolve through the ISO country dataset.
+- Compensation compares currency, range, and pay interval.
+- Location display values account for adapter trimming and case normalization.
+
+Canonical values come from recognized provider fields. Unknown source values remain represented as unknown or unspecified according to the domain contract.
+
+## Test the audit implementation
+
+```sh
 pnpm test:normalization-audit
 ```
 
-## Interpreting findings
-
-- `MISMATCH` means the provider supplied a value and the adapter's canonical output differs.
-- `MISSING_SOURCE_DATA` means the captured provider response did not supply the field. It is not evidence that the adapter dropped a value.
-- `SOURCE_REDACTED` means the provider marked a field as hidden; the audit does not expect the adapter to expose it.
-- `checkedFields` counts all comparisons attempted, including comparisons that passed. It is not the number of findings.
-
-Greenhouse's public board response supplies a job-level `location.name`, but not structured country, city, region, or employment metadata. Its `offices` entries are hierarchical office associations and may include free-text office locations; the adapter preserves the job-level display value and uses office values only when that value is absent, rather than treating every associated office as a separate candidate location. Workable location records may omit a display name; the adapter preserves structured geography and respects the provider's `hidden` flag by omitting hidden city and region values.
-
-### Interpreting missing source data
-
-`MISSING_SOURCE_DATA` findings identify optional values absent from the upstream payload. They remain visible in each provider report and in the aggregate `sourceDataGaps` count, but they do not fail the normalization audit. The audit exits unsuccessfully for actual normalization mismatches, source records that cannot be matched, or execution errors. This keeps upstream omissions distinct from data that Relay received but failed to preserve.
+This runs deterministic tests for the audit parser, comparison rules, capture handling, and report generation.

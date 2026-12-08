@@ -1,67 +1,107 @@
-# Local development and operations
+# Local development
 
 ## Requirements
 
-- Node.js `26.14.0` (see `.node-version`)
+- Node.js `26.14.0` from `.node-version`
 - pnpm `12.27.0`
-- Docker Engine and either the standalone `docker-compose` command or the `docker compose` plugin
+- Docker Engine and Docker Compose
 
-Install dependencies and configure local environment:
+Install dependencies and create a local environment file:
 
 ```sh
 pnpm install
 cp .env.example .env
-# Generate and set WEBHOOK_SECRET_ENCRYPTION_KEY in .env:
-openssl rand -base64 32
-pnpm check
 ```
 
-The API, worker, and CLI use the same active webhook encryption key (`WEBHOOK_SECRET_ENCRYPTION_KEY`) and key ID (`WEBHOOK_SECRET_ENCRYPTION_KEY_ID`). Webhook secrets are stored in authenticated, versioned AES-256-GCM envelopes. To rotate keys, generate a new 32-byte key and new key ID, set them as the active key on the API, worker, and CLI, and place the old key in `WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS` as `old-id=old-base64-key`. The worker re-encrypts stored secrets in bounded batches during maintenance. Always change the key ID when changing key material. Keep previous keys configured until the worker logs `Webhook secret key rotation completed`; then remove the previous key. Legacy v1 envelopes without key IDs are decrypted by trying the configured key ring and are rewritten as v2. Host-run API defaults to loopback and does not require an API token. The local Compose stack also disables API bearer authentication and publishes the API only on `127.0.0.1`; it is intended for local development, not network-facing deployment. For any non-loopback deployment, keep `API_AUTH_MODE=auto` and configure `API_AUTH_TOKEN` with at least 32 random characters (for example, `openssl rand -hex 32`). Send it as `Authorization: Bearer $API_AUTH_TOKEN` for REST, GraphQL and API metrics requests.
+Generate the two application secrets used by the local stack:
 
-`pnpm check` runs unit tests, the adapter readiness suite, and PostgreSQL integration tests. The integration runner starts only the Compose PostgreSQL service, creates `relay_test` if it does not exist, applies migrations to that database, and runs the integration test. It does not use the development database or start the API/worker.
+```sh
+openssl rand -base64 32
+openssl rand -hex 32
+```
 
-## Local PostgreSQL
+Set the first value as `WEBHOOK_SECRET_ENCRYPTION_KEY` and the second as `RELAY_SEARCH_CURSOR_SECRET` in `.env`. The webhook key must decode to 32 bytes; the search cursor secret must contain at least 32 characters.
 
-Start only PostgreSQL when running the API, worker and CLI directly on the host:
+## Run PostgreSQL and host processes
+
+Start PostgreSQL:
 
 ```sh
 pnpm db:up
 ```
 
-The database is published on `localhost:5433`, with the development credentials in `.env.example`. Apply migrations and generate the Prisma client:
+The database is published on `localhost:5433` with the development credentials from `.env.example`.
+
+Generate the Prisma client and apply migrations:
 
 ```sh
-pnpm db:migrate:deploy
 pnpm db:generate
+pnpm db:migrate:deploy
 ```
 
-Run the processes in separate terminals:
+Run the API and worker in separate terminals:
 
 ```sh
 pnpm dev:api
 pnpm dev:worker
 ```
 
-Stop the Compose stack with `pnpm db:down`. This stops containers but retains the named database volume. To remove the local database and its data intentionally, run `pnpm stack:destroy`.
+Run CLI commands from another terminal:
 
-## Full Docker Compose stack
+```sh
+pnpm relay --help
+```
 
-Copy `.env.example` to `.env`, then run:
+Stop PostgreSQL with `pnpm db:down`. The named `relay_postgres_data` volume retains database state between starts.
+
+## Run the full Compose stack
+
+Copy `.env.example` to `.env`, set the application secrets, then run:
 
 ```sh
 pnpm stack:up
 ```
 
-Compose starts PostgreSQL, runs the migrations as a one-shot service, then starts the API and worker. The API readiness check is available at `http://localhost:3000/health/ready`; API liveness is `http://localhost:3000/health/live`. API routes and `/metrics` do not require a bearer token in this local stack. The published API port is bound to host loopback (`127.0.0.1`) and is not exposed to your LAN. The worker metrics endpoint is bound to the Compose network at `worker:9464/metrics` and is not published to the host.
+Compose starts PostgreSQL, applies migrations through the one-shot migration service, and starts the API and worker.
+
+- API readiness: `http://localhost:3000/health/ready`
+- API liveness: `http://localhost:3000/health/live`
+- Worker metrics: `worker:9464/metrics` on the internal Compose network
+
+The API host port is bound to `127.0.0.1`. The local Compose profile disables API bearer authentication and is intended for local development. For network-facing deployments, use `API_AUTH_MODE=auto`, configure `API_AUTH_TOKEN` with at least 32 random characters, and terminate TLS at a trusted ingress.
 
 ```sh
 pnpm stack:logs
 pnpm stack:down
 ```
 
-The `relay_postgres_data` named volume is retained by `stack:down`. Use `pnpm stack:destroy` only when you explicitly want to destroy local database state.
+`pnpm stack:down` retains the named database volume. `pnpm stack:destroy` removes the Compose volumes and their database state.
 
-The Compose database credentials are development-only. PostgreSQL still requires its configured database password; disabling API bearer authentication does not disable database authentication. Production deployments should use `API_AUTH_MODE=auto`, keep the API bearer token in a managed secret store, and terminate TLS at a trusted ingress. Worker metrics are not host-published. Webhook destinations must use HTTPS and are resolved and pinned to a validated public IP for each delivery; redirects and private/reserved destinations are rejected. Webhook signing secrets are stored using AES-256-GCM with the externally supplied encryption key. Existing plaintext webhook secrets are upgraded when their next delivery is claimed. Back up this key securely; losing it makes encrypted webhook signing secrets unrecoverable.
+## Environment and secrets
+
+The main environment variables are documented in `.env.example`.
+
+- `DATABASE_URL`: application database connection.
+- `DIRECT_URL`: direct PostgreSQL connection for Prisma migrations.
+- `WEBHOOK_SECRET_ENCRYPTION_KEY`: base64-encoded 32-byte AES-256-GCM key.
+- `WEBHOOK_SECRET_ENCRYPTION_KEY_ID`: active encryption key identifier.
+- `WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS`: previous key ring during rotation.
+- `RELAY_SEARCH_CURSOR_SECRET`: HMAC key for signed search cursors.
+- `API_AUTH_MODE` / `API_AUTH_TOKEN`: API bearer authentication configuration.
+- `TEAMTAILOR_API_TOKEN` / `TEAMTAILOR_REGION`: Teamtailor credentials and data region.
+- `RECRUITEE_CAREERS_SITE_TOKEN`: Recruitee Careers Site API credential.
+
+### Webhook encryption key rotation
+
+Webhook secrets are stored in versioned AES-256-GCM envelopes. To rotate the active key:
+
+1. Generate a new 32-byte key and assign a new key ID.
+2. Configure the new active key on API, worker, and CLI processes.
+3. Add the previous key as `old-id=old-base64-key` in `WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS`.
+4. Allow the worker's bounded maintenance process to re-encrypt stored subscriptions.
+5. Remove the previous key after the worker logs `Webhook secret key rotation completed`.
+
+Keep the active and previous keys in a managed secret store for deployed environments.
 
 ## Test workflows
 
@@ -70,85 +110,92 @@ pnpm test
 pnpm test:adapters
 pnpm test:integration
 pnpm test:all
+pnpm check
+pnpm security:audit
 ```
 
-- `test` runs deterministic unit tests only; adapter-specific tests are kept in the dedicated adapter suite.
-- `test:adapters` runs each provider's adapter tests plus the shared readiness contract for all nine adapters.
-- `test:integration` starts the Compose PostgreSQL service, creates `relay_test` if necessary, applies migrations, and runs all `*.integration.test.ts` files sequentially. The database is retained between runs.
-- `test:all` runs unit tests, all adapter tests (including the shared readiness matrix), and PostgreSQL integration tests.
+`pnpm check` is the CI quality gate. It runs coverage, TypeScript, lint, formatting, and architecture checks. The coverage stage prepares the isolated PostgreSQL test database, then executes every `*.test.ts` file under `packages`, `apps`, and `adapters` in one Node.js test-coverage session.
 
-The integration runner uses `RELAY_TEST_DATABASE_URL` when explicitly supplied. For local Compose PostgreSQL, it defaults to the `relay_test` database on the configured `POSTGRES_PORT`. It refuses to target the same host, port and database as `DATABASE_URL` or `DIRECT_URL`. For a remote PostgreSQL server, provision a dedicated test database first and set `RELAY_TEST_DATABASE_URL`; remote database creation is intentionally not attempted.
+The focused commands are useful when debugging:
 
-The adapter readiness suite uses deterministic provider-shaped fixtures. It verifies each adapter's declared capabilities, fetches and normalizes one job into the canonical `JobDraft` contract, and verifies the board. These fixtures exercise the current adapter contracts; they are not captured live provider responses. The suite does not make live requests or claim current upstream compatibility. A live provider smoke runner is not included yet; live checks require a separately configured board and credential matrix.
+- `pnpm test`: unit tests under packages and apps.
+- `pnpm test:adapters`: provider adapter tests and shared nine-provider readiness suite.
+- `pnpm test:integration`: PostgreSQL integration tests.
+- `pnpm test:all`: unit, adapter, and integration suites.
+- `pnpm test:adapters:live`: opt-in live provider smoke checks.
+- `pnpm test:normalization-audit`: deterministic tests for normalization audit logic.
+- `pnpm test:load`: 1,000-job ingestion and webhook outbox/delivery workload.
 
-## CLI
+### PostgreSQL integration database
 
-The CLI calls the same `RelayApplication` services used by the API. It does not implement a second copy of discovery, verification or ingestion logic. It connects directly to PostgreSQL using `DATABASE_URL` and disconnects when the command completes.
+The integration runner starts only the Compose PostgreSQL service, waits for readiness, creates `relay_test` when needed, generates Prisma Client, and applies migrations to the test database.
 
-Run it through the root script:
+By default, the runner uses `relay_test` on the configured `POSTGRES_PORT`. Set `RELAY_TEST_DATABASE_URL` to use a separately provisioned PostgreSQL test database. The runner compares host, port, and database identity against `DATABASE_URL` and `DIRECT_URL` before running tests.
+
+The integration database is retained between runs, allowing migrations and test setup to be reused.
+
+## CLI workflows
+
+The CLI calls the same `RelayApplication` services as the API and connects directly to PostgreSQL.
 
 ```sh
-pnpm relay --help
-```
-
-Examples:
-
-```sh
-# Discover and persist a supported ATS career board URL.
+# Discover and persist a career board.
 pnpm relay boards discover https://jobs.ashbyhq.com/acme
 
-# Discover multiple URLs in one invocation.
+# Discover several boards.
 pnpm relay boards discover-many \
   https://jobs.ashbyhq.com/acme \
   https://boards.greenhouse.io/example
 
-# Import discovery candidates from a JSON array or replay-safe JSONL stream.
+# Import candidates from JSON or JSONL.
 pnpm relay boards import --file ./candidates.json
 pnpm relay boards import --file ./candidates.jsonl
 
-# Browse the normalized ATS source catalog (separate from operational board state).
+# Browse sources and export a reproducible registry snapshot.
 pnpm relay sources list --provider greenhouse --limit 100
 pnpm relay sources export --file ./registry.jsonl
 
-# Link verified ATS sources to companies using operator-supplied domain evidence.
+# Link verified sources to a canonical company.
 pnpm relay companies import-enrichment --file ./company-enrichment.jsonl
 
-# Browse boards and inspect a board.
-pnpm relay boards list --provider greenhouse --status verified --limit 50
-pnpm relay boards get greenhouse example
+# Verify boards, browse jobs, and synchronize.
 pnpm relay boards verify greenhouse example
-
-# List jobs and trigger ingestion.
 pnpm relay jobs list --provider greenhouse --board-id example
 pnpm relay sync board greenhouse example
 pnpm relay sync verified
 
+# Search across normalized jobs.
+pnpm relay jobs search "staff software engineer" --country-code US
+
 # Inspect sync history.
 pnpm relay sync-runs list --provider greenhouse --status failed
-pnpm relay sync-runs get <run-id>
 ```
 
-Add `--json` (or `-j`) to emit machine-readable output on stdout. Errors are written to stderr. Exit codes are stable: `0` success, `1` operational failure, `2` invalid command or input, `3` missing resource, and `130` interrupted operation. `--limit` defaults to 50 and is capped at 500; `--offset` defaults to 0.
+Add `--json` or `-j` for machine-readable output. Errors go to stderr. Exit codes are `0` for success, `1` for operational failure, `2` for invalid command/input, `3` for missing resource, and `130` for interruption.
 
-The CLI reads `.env` using Node's `--env-file-if-exists` flag. It requires `WEBHOOK_SECRET_ENCRYPTION_KEY` because it shares webhook persistence with the API and worker. When running the CLI on the host, use the host database URL (`localhost:5433`). Inside Compose, services use the internal `postgres:5432` address.
+The CLI reads `.env` through Node's `--env-file-if-exists` support. Host-run processes use the host database address (`localhost:5433`); Compose services use `postgres:5432`.
 
-### Provider credentials
+## Provider credentials
 
-The API and CLI use the same provider environment configuration:
+- Teamtailor uses `TEAMTAILOR_API_TOKEN` and `TEAMTAILOR_REGION` (`eu`, `na`, or `au`).
+- Recruitee accepts `RECRUITEE_CAREERS_SITE_TOKEN`; configure it ahead of the documented 10 February 2027 authentication change.
 
-- `TEAMTAILOR_API_TOKEN` is the customer-issued Public Read token. Set `TEAMTAILOR_REGION` to `eu`, `na` or `au` for that Teamtailor account. A Relay process currently uses one Teamtailor region.
-- `RECRUITEE_CAREERS_SITE_TOKEN` is the customer-issued Careers Site API token. Recruitee's documented enforcement date is 10 February 2027; configure the token before then.
-
-Keep these values in `.env` or your deployment secret manager. Do not commit populated credentials.
+Keep credentials in `.env` or a deployment secret manager.
 
 ## Prisma Postgres
 
-For a remote Prisma Postgres environment, replace `DATABASE_URL` with the pooled application URL and `DIRECT_URL` with the direct connection URL. Prisma migrations must use the direct URL; do not point migrations at a transaction pooler. The Compose stack deliberately overrides both variables to use its local PostgreSQL service.
+For Prisma Postgres, use the pooled application URL for `DATABASE_URL` and the direct connection URL for `DIRECT_URL`. Migrations run through the direct connection. The local Compose stack supplies its own PostgreSQL URLs.
 
-## Reliability maintenance
+## Worker maintenance and shutdown
 
-The worker runs bounded maintenance every minute by default. It resumes a sync run after five minutes without progress from its persisted `nextCursor` when that board is synced again, prunes completed and abandoned running sync runs after 30 days, prunes delivered/dead webhook deliveries after 30 days, and prunes dispatched/dead-lettered outbox events after 30 days. Pending, retrying, leased, or otherwise non-terminal webhook work is never removed by retention. Retention windows and the maintenance interval can be changed with `SYNC_RUN_RETENTION_DAYS`, `WEBHOOK_DELIVERY_RETENTION_DAYS`, `OUTBOX_EVENT_RETENTION_DAYS`, and `WORKER_MAINTENANCE_INTERVAL_MS`.
+The worker runs bounded maintenance every minute by default:
 
-API shutdown is bounded by `API_SHUTDOWN_TIMEOUT_MS` (30 seconds by default). Compose allows 40 seconds for the API container to stop so the process deadline can fire before Docker's stop deadline.
+- Reclaims stale sync runs from their persisted page checkpoint.
+- Prunes terminal sync runs after 30 days.
+- Prunes delivered/dead webhook deliveries after 30 days.
+- Prunes dispatched/dead-lettered outbox events after 30 days.
+- Rotates stored webhook secrets in bounded batches.
 
-PostgreSQL reliability/load checks run through the isolated integration database. Run `pnpm test:load` to include the 1,000-job ingestion and webhook outbox/delivery workload in addition to the normal integration suite.
+Pending, retrying, and leased webhook deliveries remain part of the active delivery lifecycle. Configure retention with `SYNC_RUN_RETENTION_DAYS`, `WEBHOOK_DELIVERY_RETENTION_DAYS`, and `OUTBOX_EVENT_RETENTION_DAYS`; configure the maintenance cadence with `WORKER_MAINTENANCE_INTERVAL_MS`.
+
+API shutdown is bounded by `API_SHUTDOWN_TIMEOUT_MS` (30 seconds by default). The Compose API container allows 40 seconds for graceful process shutdown.

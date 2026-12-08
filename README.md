@@ -1,73 +1,149 @@
 # Relay
 
-A unified ATS integration and job intelligence engine.
+**A unified job data platform across ATS providers.**
 
-Relay discovers public career boards, ingests job postings from ATS providers, normalizes them into a canonical model, and exposes the resulting data through REST, GraphQL, webhooks and an operational CLI.
+Relay discovers career boards, ingests job postings, normalizes provider-specific data into one canonical model, reconciles board snapshots, and makes the resulting jobs searchable through REST, GraphQL, webhooks, and a CLI.
 
-## Initial providers
+## Why Relay exists
 
-Ashby, Greenhouse, Lever, Workday, SmartRecruiters, Workable, Recruitee, Teamtailor and Pinpoint.
+Job data is distributed across applicant tracking systems, each with its own identifiers, endpoints, pagination model, authentication rules, and field semantics. Every downstream consumer ends up rebuilding the same integration layer: fetching postings, interpreting inconsistent fields, handling retries, deduplicating records, and keeping search indexes current.
 
-## Repository layout
+Relay centralizes that work.
+
+The project is built around one goal: **make job data predictable across sources**. Provider-specific complexity stays at the adapter boundary. The rest of the system works with canonical jobs, stable identities, explicit provenance, and consistent application contracts.
+
+## Frozen baseline
+
+This documentation describes the Relay baseline frozen on 8 December 2026. Provider coverage, API and CLI contracts, ingestion guarantees, search behavior, and verification workflows are aligned to this implementation snapshot.
+
+## What Relay delivers
+
+- **Nine ATS adapters:** Ashby, Greenhouse, Lever, Pinpoint, Recruitee, SmartRecruiters, Teamtailor, Workable, and Workday.
+- **Board discovery and verification:** identify career boards, retain source URLs and provenance, and track verification history.
+- **Canonical job normalization:** consistent employment types, workplace types, locations, compensation intervals, timestamps, and external references.
+- **Reliable ingestion:** bounded concurrency, retry policy, ordered cursor checkpoints, idempotent page commits, snapshot reconciliation, and recoverable sync leases.
+- **Unified search:** PostgreSQL full-text search and trigram matching, structured filters, relevance ranking, and signed keyset cursors.
+- **Multiple interfaces:** REST, GraphQL, CLI, and event-driven webhooks.
+- **Operational visibility:** worker metrics, Prometheus alert rules, sync history, and bounded retention.
+
+Workday's adapter and tests remain in the repository; further Workday work is currently on hold.
+
+## Architecture at a glance
+
+Relay is a modular monolith with explicit package boundaries and PostgreSQL as its persistence backbone.
 
 ```text
-apps/api/             REST and GraphQL API
-apps/cli/             Operational command-line interface
-apps/worker/          Outbox and webhook delivery worker
-packages/domain/      Canonical domain model
-packages/application/ API-neutral application services
-packages/persistence/ PostgreSQL and Prisma persistence
-packages/             Shared application and infrastructure packages
-adapters/             Provider integrations
-observability/        Prometheus alert rules
+ATS providers
+    │
+    ▼
+Provider adapters ──► Canonical JobDraft
+                           │
+                           ▼
+                    Ingestion service
+                           │
+                 bounded, checkpointed sync
+                           │
+                           ▼
+                       PostgreSQL
+                    jobs · boards · sources
+                    sync runs · outbox
+                           │
+             ┌─────────────┼──────────────┐
+             ▼             ▼              ▼
+          REST API      GraphQL API      CLI
+             │             │              │
+             └─────────────┼──────────────┘
+                           ▼
+                    Search and queries
+
+PostgreSQL outbox ──► Worker ──► Signed webhooks
 ```
 
-## Development
+The API, GraphQL resolvers, and CLI share the same application services. The worker owns outbox dispatch, webhook delivery, and reliability maintenance. PostgreSQL transactions keep job writes, sync checkpoints, observations, and publishable events consistent.
 
-Requirements: Node.js `26.14.0`, pnpm `12.27.0`, and Docker Compose (either `docker-compose` or `docker compose`).
+See [Architecture](docs/architecture.md) for the system boundaries and the decisions behind them.
+
+## Provider integrations
+
+- **Ashby:** public Job Postings API.
+- **Greenhouse:** public Job Board API.
+- **Lever:** public Postings API.
+- **Pinpoint:** public careers JSON.
+- **Recruitee:** Careers Site API; token transition scheduled for February 2027.
+- **SmartRecruiters:** public Posting API with bounded detail enrichment.
+- **Teamtailor:** public API with customer-issued token.
+- **Workable:** public careers widget endpoint.
+- **Workday:** career-site CXS adapter included; further work is on hold.
+
+Provider endpoint behavior, pagination, authentication, and normalization details are documented in [Adapter compatibility](docs/adapter-compatibility.md).
+
+## Quick start
+
+Requirements: Node.js `26.14.0`, pnpm `12.27.0`, and Docker Compose.
 
 ```sh
 pnpm install
 cp .env.example .env
+
+# Generate the webhook encryption key and search cursor secret.
+openssl rand -base64 32
+openssl rand -hex 32
+
 pnpm check
-pnpm db:migrate:deploy
-pnpm dev:api
-pnpm dev:worker
-```
-
-## Full local stack
-
-```sh
 pnpm stack:up
 ```
 
-This starts PostgreSQL, applies migrations, and starts the API and worker. API readiness: `http://localhost:3000/health/ready`. Worker metrics are available on the internal Compose network at `worker:9464/metrics` and are not published to the host.
+Set the generated values as `WEBHOOK_SECRET_ENCRYPTION_KEY` and `RELAY_SEARCH_CURSOR_SECRET` in `.env`. The full Compose stack starts PostgreSQL, applies migrations, then starts the API and worker.
+
+- API readiness: `http://localhost:3000/health/ready`
+- API liveness: `http://localhost:3000/health/live`
+- Worker metrics: `worker:9464/metrics` on the Compose network
+
+For host-run development, database setup, environment configuration, and CLI workflows, see [Local development](docs/local-development.md).
 
 ## CLI
 
 ```sh
 pnpm relay --help
+
 pnpm relay boards discover https://jobs.ashbyhq.com/acme
 pnpm relay boards list --provider greenhouse --status verified
-pnpm relay sources list --provider workday --limit 100
+pnpm relay sources list --provider greenhouse --limit 100
 pnpm relay sources export --file registry.jsonl
 pnpm relay boards import --file candidates.jsonl
 pnpm relay sync verified --json
+pnpm relay jobs search "staff software engineer" --country-code US
 ```
 
-The CLI delegates to the shared application layer. Use `--json` for machine-readable output and stable process exit codes for automation. See [Local development and operations](docs/local-development.md) for the full command reference, database setup, Compose lifecycle and environment configuration.
-See [Adapter compatibility and provider constraints](docs/adapter-compatibility.md) for endpoint contracts, authentication transitions and known completeness boundaries.
-See [Source registry](docs/source-registry.md) for canonical company/source identities, provenance, verification history and replay-safe bulk imports.
+The CLI uses the same application services as the API. `--json` emits machine-readable output for automation. See [Source registry](docs/source-registry.md) and [Local development](docs/local-development.md) for the complete command reference.
 
-## Quality checks
+## Engineering and verification
+
+The frozen baseline is supported by layered automated verification:
+
+- Unit and application tests across packages and apps.
+- Provider-specific adapter tests and a shared readiness contract for all nine adapters.
+- PostgreSQL integration tests for persistence, transactions, concurrency, recovery, and delivery.
+- A seven-provider live normalization audit: 1,780 jobs and 19,070 field comparisons, with zero normalization mismatches; upstream gaps and redacted fields are reported separately.
+- TypeScript checks across 26 projects.
+- ESLint, Prettier, and TypeScript-AST architecture checks.
+- CI runs `pnpm check` and `pnpm security:audit`.
+
+Run the full quality gate:
 
 ```sh
-pnpm test                 # Unit tests
-pnpm test:adapters        # All provider tests plus the shared readiness contract
-pnpm test:integration     # Provision isolated relay_test DB, migrate, run PostgreSQL tests
-pnpm test:all             # Unit, all adapter tests/readiness and PostgreSQL integration tests
-pnpm check                # test:all, typecheck, lint and format checks
+pnpm check
 pnpm security:audit
 ```
 
-`pnpm test:integration` starts only the Compose PostgreSQL service, creates the isolated `relay_test` database if needed, applies migrations to it, and runs the persistence integration tests. It never uses the development database as the test target and leaves the test database in place for subsequent runs.
+The exact test stages and CI workflow are described in [Contributing](CONTRIBUTING.md) and [Local development](docs/local-development.md).
+
+## Documentation
+
+- [Architecture](docs/architecture.md) — package boundaries, data model, ingestion consistency, security, and design rationale.
+- [Search](docs/search.md) — PostgreSQL ranking, filters, and signed cursor pagination.
+- [Adapter compatibility](docs/adapter-compatibility.md) — provider endpoints, auth, pagination, and source-specific behavior.
+- [Source registry](docs/source-registry.md) — company/source identity, provenance, verification, and imports.
+- [Normalization audit](docs/normalization-audit.md) — live capture, deterministic replay, and field-level comparison.
+- [Local development](docs/local-development.md) — environment, database, Compose, CLI, and test workflows.
+- [Observability](observability/README.md) — worker metrics and Prometheus alert rules.

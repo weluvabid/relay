@@ -1,18 +1,19 @@
 # Relay observability
 
-The worker exposes Prometheus metrics at `/metrics` when `WORKER_METRICS_ENABLED=true`.
+The worker exposes Prometheus metrics at `/metrics` when `WORKER_METRICS_ENABLED=true`. In the Compose stack, the endpoint is available at `worker:9464/metrics` on the internal network.
 
-The worker alert rules are in `prometheus/relay-worker.rules.yml`. Configure the Prometheus scrape job with the `relay-worker` service label and load this rule file through `rule_files`.
+The alert rules are maintained in [`prometheus/relay-worker.rules.yml`](prometheus/relay-worker.rules.yml). Load the file through Prometheus `rule_files` and configure the scrape target with the `relay-worker` service label.
 
-Worker lifecycle behavior:
+## Worker lifecycle signals
 
-- PostgreSQL startup retries known transient connectivity and pool errors up to eight attempts, with exponential backoff and jitter (250 ms base, 10 s cap). Authentication and configuration failures fail immediately.
-- `WORKER_SHUTDOWN_TIMEOUT_MS` defaults to 30 seconds. On SIGINT/SIGTERM the worker stops polling, aborts in-flight HTTP requests, waits for delivery retry persistence and cleanup, then exits. If the deadline expires, it terminates so PostgreSQL lease expiry can recover unfinished deliveries.
+- `RelayWorkerIterationStalled` detects an iteration that remains in progress beyond 120 seconds. The rule evaluates only while an iteration is active, so normal idle time between polls is excluded.
+- `RelayWorkerNoSuccessfulIteration` fires when a scrapeable worker's last successful iteration is more than five minutes old. Process start time provides the initial startup grace period.
+- `RelayWorkerConsecutiveFailures` detects five or more consecutive failed dispatch iterations.
 
-Alert semantics:
+The 120-second stalled-iteration threshold is aligned with the current dispatch workload: a batch of 50 deliveries, concurrency eight, and a 10-second request timeout.
 
-- `RelayWorkerIterationStalled` fires only while an iteration is in progress; an idle worker between polls does not trigger it.
-- `RelayWorkerNoSuccessfulIteration` requires a non-zero successful-iteration timestamp and a scrapeable target. A newly started worker is not considered stalled before its first successful iteration; the process start timestamp provides the five-minute startup grace period.
-- `RelayWorkerConsecutiveFailures` detects repeated iteration failures without depending on queue traffic.
+## Runtime behavior
 
-The 120-second stalled-iteration threshold is intentionally above the current maximum expected dispatch batch duration (50 deliveries, concurrency 8, 10-second request timeout), allowing normal sequential batches to complete without noisy alerts.
+PostgreSQL startup retries known transient connectivity and pool errors for up to eight attempts, using exponential backoff with jitter (250 ms base, 10-second cap). Authentication and configuration errors fail immediately.
+
+On SIGINT or SIGTERM, the worker stops polling, aborts in-flight HTTP requests, waits for delivery retry persistence and cleanup, and exits within `WORKER_SHUTDOWN_TIMEOUT_MS` (30 seconds by default). Lease expiry makes unfinished delivery work recoverable after process termination.
