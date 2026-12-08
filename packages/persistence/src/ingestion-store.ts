@@ -250,6 +250,17 @@ export class PostgresIngestionStore implements IngestionStore {
           throw new Error(`Sync run ${runId} lease was lost`);
         }
 
+        // Hold a shared board-row lock through the page transaction. Verification
+        // transitions update this row before deactivating jobs; without this lock,
+        // a page could pass the verified check and insert/reactivate jobs after the
+        // verification transaction has already deactivated the board's jobs.
+        await tx.$queryRaw<{ provider: string }[]>(Prisma.sql`
+          SELECT provider
+          FROM boards
+          WHERE provider = ${run.provider}::ats_provider
+            AND board_id = ${run.boardId}
+          FOR SHARE
+        `);
         const board = await tx.board.findUnique({
           where: { provider_boardId: { provider: run.provider, boardId: run.boardId } },
           select: { status: true },
@@ -515,6 +526,20 @@ export class PostgresIngestionStore implements IngestionStore {
 
       if (input.leaseGeneration !== current.leaseGeneration) {
         throw new Error(`Sync run ${runId} lease was lost`);
+      }
+
+      if (input.status === 'succeeded') {
+        // Serialize snapshot activation/deactivation with board verification.
+        // The lock remains held until reconciliation and the terminal outbox event
+        // commit, so verification cannot interleave between the status check and
+        // the bulk is_active update.
+        await tx.$queryRaw<{ provider: string }[]>(Prisma.sql`
+          SELECT provider
+          FROM boards
+          WHERE provider = ${current.provider}::ats_provider
+            AND board_id = ${current.boardId}
+          FOR SHARE
+        `);
       }
 
       const failure: SyncFailure | undefined = input.failure;

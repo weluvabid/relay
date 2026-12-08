@@ -209,6 +209,183 @@ await test(
 );
 
 await test(
+  'PostgreSQL snapshot reconciliation cannot reactivate jobs across a concurrent board quarantine',
+  { timeout: 30_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const store = new PostgresIngestionStore(prisma);
+    const boardId = `verification-race-${randomUUID()}`;
+    const runIds: string[] = [];
+    const externalId = 'observed-job';
+    const timestamp = new Date().toISOString();
+    let releaseBlocker: () => void = () => undefined;
+    let signalLock: () => void = () => undefined;
+    let releasePageBlocker: () => void = () => undefined;
+    let pageBlocker: Promise<void> | undefined;
+    const blockerGate = new Promise<void>((resolve) => {
+      releaseBlocker = resolve;
+    });
+    const lockAcquired = new Promise<void>((resolve) => {
+      signalLock = resolve;
+    });
+    let blocker: Promise<void> | undefined;
+
+    try {
+      await prisma.board.create({
+        data: {
+          provider,
+          boardId,
+          providerBoardId: boardId,
+          source: 'manual',
+          status: 'verified',
+          createdAt: new Date(timestamp),
+          updatedAt: new Date(timestamp),
+        },
+      });
+
+      const run = await store.createRun({
+        provider,
+        boardId,
+        startedAt: timestamp,
+      });
+
+      runIds.push(run.id);
+      await store.commitPage(run.id, {
+        leaseGeneration: run.leaseGeneration,
+        jobs: [
+          {
+            source: {
+              provider,
+              boardId,
+              externalId,
+              canonicalUrl: `https://${boardId}.example/jobs/${externalId}`,
+            },
+            title: 'Observed job',
+            employmentType: 'UNKNOWN',
+            locations: [],
+            applicationUrl: `https://${boardId}.example/jobs/${externalId}`,
+          },
+        ],
+        committedAt: timestamp,
+      });
+
+      // Hold the board row while applying the same state transition performed
+      // by verification: quarantine the board and deactivate its jobs.
+      blocker = prisma.$transaction(async (tx) => {
+        await tx.board.update({
+          where: { provider_boardId: { provider, boardId } },
+          data: { status: 'quarantined' },
+        });
+        await tx.job.updateMany({
+          where: { provider, boardId },
+          data: { isActive: false },
+        });
+        signalLock();
+        await blockerGate;
+      });
+      await lockAcquired;
+
+      const completion = store.finishRun(run.id, {
+        leaseGeneration: run.leaseGeneration,
+        status: 'succeeded',
+        completedAt: new Date(Date.now() + 1).toISOString(),
+      });
+
+      // Give the completion transaction time to reach its board-row lock.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      releaseBlocker();
+      await blocker;
+      await completion;
+
+      const persistedJob = await prisma.job.findUnique({
+        where: {
+          provider_boardId_externalId: { provider, boardId, externalId },
+        },
+        select: { isActive: true },
+      });
+
+      assert.equal(persistedJob?.isActive, false);
+
+      // A page that passed its run-ownership check must also wait for a board
+      // verification transition before checking eligibility and writing jobs.
+      await prisma.board.update({
+        where: { provider_boardId: { provider, boardId } },
+        data: { status: 'verified' },
+      });
+      const pageRun = await store.createRun({
+        provider,
+        boardId,
+        startedAt: new Date(Date.now() + 2).toISOString(),
+      });
+
+      runIds.push(pageRun.id);
+
+      let signalPageLock: () => void = () => undefined;
+      const pageBlockerGate = new Promise<void>((resolve) => {
+        releasePageBlocker = resolve;
+      });
+      const pageLockAcquired = new Promise<void>((resolve) => {
+        signalPageLock = resolve;
+      });
+
+      pageBlocker = prisma.$transaction(async (tx) => {
+        await tx.board.update({
+          where: { provider_boardId: { provider, boardId } },
+          data: { status: 'quarantined' },
+        });
+        signalPageLock();
+        await pageBlockerGate;
+      });
+      await pageLockAcquired;
+
+      const latePage = store.commitPage(pageRun.id, {
+        leaseGeneration: pageRun.leaseGeneration,
+        jobs: [
+          {
+            source: {
+              provider,
+              boardId,
+              externalId: 'late-observation',
+              canonicalUrl: `https://${boardId}.example/jobs/late-observation`,
+            },
+            title: 'Late observation',
+            employmentType: 'UNKNOWN',
+            locations: [],
+            applicationUrl: `https://${boardId}.example/jobs/late-observation`,
+          },
+        ],
+        committedAt: new Date(Date.now() + 3).toISOString(),
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      releasePageBlocker();
+      await pageBlocker;
+      await assert.rejects(latePage, /unverified board/u);
+      assert.equal(
+        await prisma.job.count({
+          where: { provider, boardId, externalId: 'late-observation' },
+        }),
+        0,
+      );
+    } finally {
+      releaseBlocker();
+      releasePageBlocker();
+      await blocker?.catch(() => undefined);
+      await pageBlocker?.catch(() => undefined);
+      await prisma.outboxEvent.deleteMany({
+        where: {
+          OR: [{ aggregateId: { contains: boardId } }, { aggregateId: { in: runIds } }],
+        },
+      });
+      await prisma.syncRun.deleteMany({ where: { provider, boardId } });
+      await prisma.job.deleteMany({ where: { provider, boardId } });
+      await prisma.board.deleteMany({ where: { provider, boardId } });
+      await prisma.$disconnect();
+    }
+  },
+);
+
+await test(
   'PostgreSQL webhook retention deletes terminal history but preserves pending deliveries',
   { timeout: 30_000 },
   async () => {
