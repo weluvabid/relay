@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
 
 import { parse } from 'csv-parse';
-import { parseCareerBoardUrl } from '@relay/discovery';
+import { parseCareerBoardUrl, ProviderBoardIdSchema } from '@relay/discovery';
 import type { DiscoveryCandidate } from '@relay/discovery';
 import type { ATSProvider } from '@relay/domain';
 
@@ -18,7 +18,9 @@ const MANIFEST_RELATIVE_PATH = '.relay/catalog/manifest.json';
 const MANIFEST_PATH = join(process.cwd(), MANIFEST_RELATIVE_PATH);
 const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
 const EXPECTED_HEADERS = ['name', 'slug', 'url'];
-const PARSER_VERSION = 'csv-parse@7.0.3';
+const PARSER_VERSION = 'csv-parse@7.0.3+relay-sourcing-v3';
+const MAX_REJECTION_EXAMPLES_PER_REASON = 5;
+const MAX_DIAGNOSTIC_VALUE_LENGTH = 160;
 
 /** Providers with a published tenant CSV and a supported Relay URL parser. Workday stays paused. */
 export const SOURCING_PROVIDERS = [
@@ -83,6 +85,8 @@ interface SourceMetadata {
   readonly duplicateRows?: number;
   readonly parserVersion?: string;
   readonly artifactPath?: string;
+  readonly rejectionDiagnostics?: RejectionDiagnostics;
+  readonly normalizationDiagnostics?: NormalizationDiagnostics;
 }
 
 interface CatalogManifest {
@@ -99,6 +103,63 @@ export interface ParseCounts {
 }
 
 export type ParseProgress = Pick<ParseCounts, 'parsedRows' | 'acceptedRows' | 'rejectedRows'>;
+
+export type RejectionReason =
+  | 'missing_required_fields'
+  | 'unsupported_url'
+  | 'invalid_board_id'
+  | 'provider_mismatch'
+  | 'board_id_mismatch';
+
+export interface RejectionDiagnostic {
+  readonly recordNumber: number;
+  readonly reason: RejectionReason;
+  readonly message: string;
+  readonly fields: readonly string[];
+  readonly values: Readonly<Record<string, string>>;
+}
+
+export interface RejectionDiagnostics {
+  readonly total: number;
+  readonly byReason: Readonly<Partial<Record<RejectionReason, number>>>;
+  readonly examplesByReason: Readonly<
+    Partial<Record<RejectionReason, readonly RejectionDiagnostic[]>>
+  >;
+  readonly omittedExamples: number;
+}
+
+export type NormalizationReason = 'slug_url' | 'case_insensitive_board_id';
+
+export interface NormalizationDiagnostic {
+  readonly recordNumber: number;
+  readonly reason: NormalizationReason;
+  readonly message: string;
+  readonly fields: readonly string[];
+  readonly values: Readonly<Record<string, string>>;
+}
+
+export interface NormalizationDiagnostics {
+  readonly total: number;
+  readonly byReason: Readonly<Partial<Record<NormalizationReason, number>>>;
+  readonly examplesByReason: Readonly<
+    Partial<Record<NormalizationReason, readonly NormalizationDiagnostic[]>>
+  >;
+  readonly omittedExamples: number;
+}
+
+interface MutableRejectionDiagnostics {
+  total: number;
+  byReason: Partial<Record<RejectionReason, number>>;
+  examplesByReason: Partial<Record<RejectionReason, RejectionDiagnostic[]>>;
+  omittedExamples: number;
+}
+
+interface MutableNormalizationDiagnostics {
+  total: number;
+  byReason: Partial<Record<NormalizationReason, number>>;
+  examplesByReason: Partial<Record<NormalizationReason, NormalizationDiagnostic[]>>;
+  omittedExamples: number;
+}
 
 export interface SourcingResult {
   readonly candidate: DiscoveryCandidate | undefined;
@@ -193,6 +254,8 @@ export async function sourceSourcingSlug(options: {
   process.stderr.write(`Sourcing ${options.provider}/${options.slug}: ${transferDescription}\n`);
 
   let counts: ParseCounts;
+  let rejectionDiagnostics: RejectionDiagnostics;
+  let normalizationDiagnostics: NormalizationDiagnostics;
   let candidate: DiscoveryCandidate | undefined;
   let downloadedAt = matchingPrevious?.downloadedAt;
   let sha256 = matchingPrevious?.sha256;
@@ -216,6 +279,8 @@ export async function sourceSourcingSlug(options: {
     );
 
     counts = parsed.counts;
+    rejectionDiagnostics = parsed.rejectionDiagnostics;
+    normalizationDiagnostics = parsed.normalizationDiagnostics;
     candidate = parsed.candidate;
     sha256 = parsed.sha256;
   } else {
@@ -229,6 +294,8 @@ export async function sourceSourcingSlug(options: {
     );
 
     counts = result.counts;
+    rejectionDiagnostics = result.rejectionDiagnostics;
+    normalizationDiagnostics = result.normalizationDiagnostics;
     candidate = result.candidate;
     downloadedAt = result.downloadedAt;
     sha256 = result.sha256;
@@ -247,6 +314,8 @@ export async function sourceSourcingSlug(options: {
     ...(sha256 === undefined ? {} : { sha256 }),
     ...(downloadedBytes === undefined ? {} : { downloadedBytes }),
     counts,
+    rejectionDiagnostics,
+    normalizationDiagnostics,
     downloaded: downloadRequired,
   });
 
@@ -267,6 +336,8 @@ export async function sourceSourcingSlug(options: {
       sha256: metadata.sha256,
       downloadedBytes: metadata.downloadedBytes,
       counts,
+      rejectionDiagnostics,
+      normalizationDiagnostics,
       artifactPath: artifactRelativePath,
       manifestPath: MANIFEST_RELATIVE_PATH,
     },
@@ -286,7 +357,12 @@ export async function parseSourcingCsvStream(
     readonly downloadedAt?: string;
   },
   onProgress?: (progress: ParseProgress) => void,
-): Promise<{ readonly counts: ParseCounts; readonly candidate: DiscoveryCandidate | undefined }> {
+): Promise<{
+  readonly counts: ParseCounts;
+  readonly candidate: DiscoveryCandidate | undefined;
+  readonly rejectionDiagnostics: RejectionDiagnostics;
+  readonly normalizationDiagnostics: NormalizationDiagnostics;
+}> {
   let parsedRows = 0;
   let acceptedRows = 0;
   let rejectedRows = 0;
@@ -295,6 +371,18 @@ export async function parseSourcingCsvStream(
   let targetMatches = 0;
   let headersSeen = false;
   let lastProgressAt = Date.now();
+  const rejectionState: MutableRejectionDiagnostics = {
+    total: 0,
+    byReason: {},
+    examplesByReason: {},
+    omittedExamples: 0,
+  };
+  const normalizationState: MutableNormalizationDiagnostics = {
+    total: 0,
+    byReason: {},
+    examplesByReason: {},
+    omittedExamples: 0,
+  };
 
   const reportProgress = (force = false): void => {
     const now = Date.now();
@@ -346,11 +434,37 @@ export async function parseSourcingCsvStream(
         url === undefined ||
         url.length === 0
       ) {
+        const missingFields = [
+          ...(name === undefined || name.length === 0 ? ['name'] : []),
+          ...(rowSlug === undefined || rowSlug.length === 0 ? ['slug'] : []),
+          ...(url === undefined || url.length === 0 ? ['url'] : []),
+        ];
+
         rejectedRows += 1;
+        addRejectionDiagnostic(rejectionState, {
+          recordNumber: parsedRows,
+          reason: 'missing_required_fields',
+          message: `Required field(s) missing or empty: ${missingFields.join(', ')}`,
+          fields: missingFields,
+          values: diagnosticValues(row),
+        });
         continue;
       }
 
-      if (rowSlug === slug) {
+      const slugNormalization = normalizeCatalogSlug(rowSlug, source.provider);
+      const normalizedSlug = slugNormalization.value;
+
+      if (slugNormalization.wasUrl) {
+        addNormalizationDiagnostic(normalizationState, {
+          recordNumber: parsedRows,
+          reason: 'slug_url',
+          message: `Derived the ${source.provider} board ID "${normalizedSlug}" from the URL in the CSV slug field`,
+          fields: ['slug'],
+          values: diagnosticValues(row),
+        });
+      }
+
+      if (slugMatches(source.provider, normalizedSlug, slug)) {
         targetMatches += 1;
       }
 
@@ -374,18 +488,72 @@ export async function parseSourcingCsvStream(
         },
       });
 
-      if (
-        parsedCandidate === undefined ||
-        parsedCandidate.provider !== source.provider ||
-        parsedCandidate.boardId !== rowSlug
-      ) {
+      if (parsedCandidate === undefined) {
         rejectedRows += 1;
+        const invalidBoardId = getInvalidAshbyBoardId(url, source.provider);
+
+        if (invalidBoardId !== undefined) {
+          addRejectionDiagnostic(rejectionState, {
+            recordNumber: parsedRows,
+            reason: 'invalid_board_id',
+            message:
+              `Ashby board ID "${invalidBoardId}" contains unsupported characters; ` +
+              'provider board IDs must contain only letters, digits, dots, underscores, or hyphens',
+            fields: ['slug', 'url'],
+            values: diagnosticValues(row),
+          });
+        } else {
+          addRejectionDiagnostic(rejectionState, {
+            recordNumber: parsedRows,
+            reason: 'unsupported_url',
+            message: `URL is not recognized as a supported ${source.provider} career board`,
+            fields: ['url'],
+            values: diagnosticValues(row),
+          });
+        }
+
         continue;
+      }
+
+      if (parsedCandidate.provider !== source.provider) {
+        rejectedRows += 1;
+        addRejectionDiagnostic(rejectionState, {
+          recordNumber: parsedRows,
+          reason: 'provider_mismatch',
+          message: `URL resolves to ${parsedCandidate.provider}, not ${source.provider}`,
+          fields: ['url'],
+          values: diagnosticValues(row),
+        });
+        continue;
+      }
+
+      if (!boardIdsEqual(source.provider, parsedCandidate.boardId, normalizedSlug)) {
+        rejectedRows += 1;
+        addRejectionDiagnostic(rejectionState, {
+          recordNumber: parsedRows,
+          reason: 'board_id_mismatch',
+          message: `URL resolves to board ID "${parsedCandidate.boardId}", but CSV slug resolves to "${normalizedSlug}"`,
+          fields: ['slug', 'url'],
+          values: diagnosticValues(row),
+        });
+        continue;
+      }
+
+      if (parsedCandidate.boardId !== normalizedSlug) {
+        addNormalizationDiagnostic(normalizationState, {
+          recordNumber: parsedRows,
+          reason: 'case_insensitive_board_id',
+          message:
+            `Accepted case-only Ashby board ID difference: CSV slug "${normalizedSlug}", ` +
+            `URL board ID "${parsedCandidate.boardId}"; preserved URL casing`,
+          fields: ['slug', 'url'],
+          values: diagnosticValues(row),
+        });
       }
 
       acceptedRows += 1;
 
-      if (rowSlug === slug) {
+      if (slugMatches(source.provider, normalizedSlug, slug)) {
         candidate = parsedCandidate;
       }
     }
@@ -415,6 +583,130 @@ export async function parseSourcingCsvStream(
   return {
     counts: { parsedRows, acceptedRows, rejectedRows, duplicateRows },
     candidate,
+    rejectionDiagnostics: createRejectionDiagnostics(rejectionState),
+    normalizationDiagnostics: createNormalizationDiagnostics(normalizationState),
+  };
+}
+
+function normalizeCatalogSlug(
+  rawSlug: string,
+  provider: SourcingProvider,
+): { readonly value: string; readonly wasUrl: boolean } {
+  let parsedUrl: DiscoveryCandidate | undefined;
+
+  try {
+    parsedUrl = parseCareerBoardUrl(rawSlug);
+  } catch {
+    parsedUrl = undefined;
+  }
+
+  if (parsedUrl?.provider === provider) {
+    return { value: parsedUrl.boardId, wasUrl: true };
+  }
+
+  return { value: rawSlug, wasUrl: false };
+}
+
+function slugMatches(provider: SourcingProvider, left: string, right: string): boolean {
+  return provider === 'ashby' ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+function boardIdsEqual(provider: SourcingProvider, left: string, right: string): boolean {
+  return slugMatches(provider, left, right);
+}
+
+function getInvalidAshbyBoardId(rawUrl: string, provider: SourcingProvider): string | undefined {
+  if (provider !== 'ashby') {
+    return undefined;
+  }
+
+  try {
+    const url = new URL(rawUrl);
+
+    if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'jobs.ashbyhq.com') {
+      return undefined;
+    }
+
+    const rawSegment = url.pathname.split('/').filter((segment) => segment.length > 0)[0];
+
+    if (rawSegment === undefined) {
+      return undefined;
+    }
+
+    const boardId = decodeURIComponent(rawSegment);
+
+    return ProviderBoardIdSchema.safeParse(boardId).success ? undefined : boardId;
+  } catch {
+    return undefined;
+  }
+}
+
+function addNormalizationDiagnostic(
+  state: MutableNormalizationDiagnostics,
+  diagnostic: NormalizationDiagnostic,
+): void {
+  state.total += 1;
+  state.byReason[diagnostic.reason] = (state.byReason[diagnostic.reason] ?? 0) + 1;
+  const examples = (state.examplesByReason[diagnostic.reason] ??= []);
+
+  if (examples.length < MAX_REJECTION_EXAMPLES_PER_REASON) {
+    examples.push(diagnostic);
+  } else {
+    state.omittedExamples += 1;
+  }
+}
+
+function createNormalizationDiagnostics(
+  state: MutableNormalizationDiagnostics,
+): NormalizationDiagnostics {
+  return {
+    total: state.total,
+    byReason: state.byReason,
+    examplesByReason: state.examplesByReason,
+    omittedExamples: state.omittedExamples,
+  };
+}
+
+function addRejectionDiagnostic(
+  state: MutableRejectionDiagnostics,
+  diagnostic: RejectionDiagnostic,
+): void {
+  state.total += 1;
+  state.byReason[diagnostic.reason] = (state.byReason[diagnostic.reason] ?? 0) + 1;
+  const examples = (state.examplesByReason[diagnostic.reason] ??= []);
+
+  if (examples.length < MAX_REJECTION_EXAMPLES_PER_REASON) {
+    examples.push(diagnostic);
+  } else {
+    state.omittedExamples += 1;
+  }
+}
+
+function diagnosticValues(
+  row: Record<string, string | undefined>,
+): Readonly<Record<string, string>> {
+  const values: Record<string, string> = {};
+
+  for (const field of EXPECTED_HEADERS) {
+    const value = row[field]?.trim();
+
+    if (value !== undefined && value.length > 0) {
+      values[field] =
+        value.length > MAX_DIAGNOSTIC_VALUE_LENGTH
+          ? `${value.slice(0, MAX_DIAGNOSTIC_VALUE_LENGTH)}…`
+          : value;
+    }
+  }
+
+  return values;
+}
+
+function createRejectionDiagnostics(state: MutableRejectionDiagnostics): RejectionDiagnostics {
+  return {
+    total: state.total,
+    byReason: state.byReason,
+    examplesByReason: state.examplesByReason,
+    omittedExamples: state.omittedExamples,
   };
 }
 
@@ -435,6 +727,8 @@ function createMetadataRecord(options: {
   readonly downloadedAt?: string;
   readonly sha256?: string;
   readonly counts?: ParseCounts;
+  readonly rejectionDiagnostics?: RejectionDiagnostics;
+  readonly normalizationDiagnostics?: NormalizationDiagnostics;
   readonly downloaded?: boolean;
   readonly downloadedBytes?: number;
 }): SourceMetadata {
@@ -474,6 +768,16 @@ function createMetadataRecord(options: {
         ? {}
         : { downloadedBytes: previous.downloadedBytes }),
     ...(counts === undefined ? {} : counts),
+    ...(options.rejectionDiagnostics === undefined
+      ? previous?.rejectionDiagnostics === undefined
+        ? {}
+        : { rejectionDiagnostics: previous.rejectionDiagnostics }
+      : { rejectionDiagnostics: options.rejectionDiagnostics }),
+    ...(options.normalizationDiagnostics === undefined
+      ? previous?.normalizationDiagnostics === undefined
+        ? {}
+        : { normalizationDiagnostics: previous.normalizationDiagnostics }
+      : { normalizationDiagnostics: options.normalizationDiagnostics }),
     ...(parserVersion === undefined ? {} : { parserVersion }),
     ...(options.artifactPath === undefined ? {} : { artifactPath: options.artifactPath }),
   };
@@ -578,6 +882,8 @@ async function downloadAndParse(
   readonly temporaryPath: string;
   readonly counts: ParseCounts;
   readonly candidate: DiscoveryCandidate | undefined;
+  readonly rejectionDiagnostics: RejectionDiagnostics;
+  readonly normalizationDiagnostics: NormalizationDiagnostics;
   readonly downloadedAt: string;
   readonly downloadedBytes: number;
   readonly sha256: string;
@@ -608,6 +914,18 @@ async function downloadAndParse(
     duplicateRows: 0,
   };
   let candidate: DiscoveryCandidate | undefined;
+  let rejectionDiagnostics: RejectionDiagnostics = {
+    total: 0,
+    byReason: {},
+    examplesByReason: {},
+    omittedExamples: 0,
+  };
+  let normalizationDiagnostics: NormalizationDiagnostics = {
+    total: 0,
+    byReason: {},
+    examplesByReason: {},
+    omittedExamples: 0,
+  };
 
   async function* persistAndForward(): AsyncGenerator<Buffer> {
     const responseStream = Readable.fromWeb(response.body as ReadableStream<Uint8Array>);
@@ -649,6 +967,8 @@ async function downloadAndParse(
 
     counts = parsed.counts;
     candidate = parsed.candidate;
+    rejectionDiagnostics = parsed.rejectionDiagnostics;
+    normalizationDiagnostics = parsed.normalizationDiagnostics;
 
     if (actualBytes !== upstream.size) {
       throw new Error(
@@ -681,6 +1001,8 @@ async function downloadAndParse(
     temporaryPath,
     counts,
     candidate,
+    rejectionDiagnostics,
+    normalizationDiagnostics,
     downloadedAt,
     downloadedBytes: actualBytes,
     sha256: hash.digest('hex'),
@@ -705,6 +1027,8 @@ async function parseSourcingFile(
 ): Promise<{
   readonly counts: ParseCounts;
   readonly candidate: DiscoveryCandidate | undefined;
+  readonly rejectionDiagnostics: RejectionDiagnostics;
+  readonly normalizationDiagnostics: NormalizationDiagnostics;
   readonly sha256: string;
 }> {
   const fileStats = await stat(path);

@@ -146,6 +146,90 @@ await test('Sourcing Engine rejects a URL from another provider', async () => {
     rejectedRows: 1,
     duplicateRows: 0,
   });
+  assert.deepEqual(result.rejectionDiagnostics, {
+    total: 1,
+    byReason: { unsupported_url: 1 },
+    examplesByReason: {
+      unsupported_url: [
+        {
+          recordNumber: 1,
+          reason: 'unsupported_url',
+          message: 'URL is not recognized as a supported greenhouse career board',
+          fields: ['url'],
+          values: {
+            name: 'Stripe',
+            slug: 'stripe',
+            url: 'https://example.com/careers/stripe',
+          },
+        },
+      ],
+    },
+    omittedExamples: 0,
+  });
+});
+
+await test('Sourcing Engine reports missing fields and provider mismatches', async () => {
+  const missing = await parseSourcingCsvStream(
+    Readable.from(['name,slug,url\nStripe,,https://job-boards.greenhouse.io/stripe\n']),
+    sourceFor('greenhouse'),
+    'stripe',
+    PROVENANCE,
+  );
+
+  assert.equal(missing.rejectionDiagnostics.byReason.missing_required_fields, 1);
+  assert.deepEqual(missing.rejectionDiagnostics.examplesByReason.missing_required_fields?.[0], {
+    recordNumber: 1,
+    reason: 'missing_required_fields',
+    message: 'Required field(s) missing or empty: slug',
+    fields: ['slug'],
+    values: { name: 'Stripe', url: 'https://job-boards.greenhouse.io/stripe' },
+  });
+
+  const mismatch = await parseSourcingCsvStream(
+    Readable.from(['name,slug,url\nStripe,stripe,https://jobs.lever.co/stripe\n']),
+    sourceFor('greenhouse'),
+    'stripe',
+    PROVENANCE,
+  );
+
+  assert.equal(mismatch.rejectionDiagnostics.byReason.provider_mismatch, 1);
+  assert.equal(
+    mismatch.rejectionDiagnostics.examplesByReason.provider_mismatch?.[0]?.message,
+    'URL resolves to lever, not greenhouse',
+  );
+
+  const boardIdMismatch = await parseSourcingCsvStream(
+    Readable.from([
+      'name,slug,url\nStripe,stripe,https://job-boards.greenhouse.io/another-board\n',
+    ]),
+    sourceFor('greenhouse'),
+    'stripe',
+    PROVENANCE,
+  );
+
+  assert.equal(boardIdMismatch.rejectionDiagnostics.byReason.board_id_mismatch, 1);
+  assert.equal(
+    boardIdMismatch.rejectionDiagnostics.examplesByReason.board_id_mismatch?.[0]?.message,
+    'URL resolves to board ID "another-board", but CSV slug resolves to "stripe"',
+  );
+});
+
+await test('Sourcing Engine bounds diagnostic examples while retaining exact reason counts', async () => {
+  const rows = Array.from(
+    { length: 12 },
+    (_, index) => `Company ${index},slug-${index},https://example.com/careers/${index}`,
+  ).join('\n');
+  const result = await parseSourcingCsvStream(
+    Readable.from([`name,slug,url\n${rows}\n`]),
+    sourceFor('greenhouse'),
+    'missing',
+    PROVENANCE,
+  );
+
+  assert.equal(result.rejectionDiagnostics.total, 12);
+  assert.equal(result.rejectionDiagnostics.byReason.unsupported_url, 12);
+  assert.equal(result.rejectionDiagnostics.examplesByReason.unsupported_url?.length, 5);
+  assert.equal(result.rejectionDiagnostics.omittedExamples, 7);
 });
 
 await test('Sourcing Engine rejects source/provider mismatches', async () => {
@@ -155,4 +239,66 @@ await test('Sourcing Engine rejects source/provider mismatches', async () => {
 
   assert.equal(result.candidate, undefined);
   assert.equal(result.counts.rejectedRows, 1);
+  assert.equal(result.rejectionDiagnostics.byReason.provider_mismatch, 1);
+});
+
+await test('Sourcing Engine derives Lever board IDs from URL-valued slug fields', async () => {
+  const source = sourceFor('lever');
+  const csv =
+    'name,slug,url\n' +
+    'Aave Labs,https://jobs.eu.lever.co/aavelabs,https://jobs.eu.lever.co/aavelabs\n';
+  const result = await parseSourcingCsvStream(Readable.from([csv]), source, 'aavelabs', PROVENANCE);
+
+  assert.equal(result.candidate?.provider, 'lever');
+  assert.equal(result.candidate?.boardId, 'aavelabs');
+  assert.deepEqual(result.counts, {
+    parsedRows: 1,
+    acceptedRows: 1,
+    rejectedRows: 0,
+    duplicateRows: 0,
+  });
+  assert.equal(result.normalizationDiagnostics.total, 1);
+  assert.equal(result.normalizationDiagnostics.byReason.slug_url, 1);
+  assert.equal(
+    result.normalizationDiagnostics.examplesByReason.slug_url?.[0]?.message,
+    'Derived the lever board ID "aavelabs" from the URL in the CSV slug field',
+  );
+});
+
+await test('Sourcing Engine accepts case-only Ashby board ID differences and preserves URL casing', async () => {
+  const source = sourceFor('ashby');
+  const csv = 'name,slug,url\nHaast,haast,https://jobs.ashbyhq.com/Haast\n';
+  const result = await parseSourcingCsvStream(Readable.from([csv]), source, 'haast', PROVENANCE);
+
+  assert.equal(result.candidate?.provider, 'ashby');
+  assert.equal(result.candidate?.boardId, 'Haast');
+  assert.equal(result.counts.acceptedRows, 1);
+  assert.equal(result.counts.rejectedRows, 0);
+  assert.equal(result.normalizationDiagnostics.byReason.case_insensitive_board_id, 1);
+  assert.match(
+    result.normalizationDiagnostics.examplesByReason.case_insensitive_board_id?.[0]?.message ?? '',
+    /preserved URL casing/u,
+  );
+});
+
+await test('Sourcing Engine distinguishes invalid Ashby board IDs from unsupported URLs', async () => {
+  const source = sourceFor('ashby');
+  const csv =
+    'name,slug,url\n' +
+    '1st Formations,1st%20formations,https://jobs.ashbyhq.com/1st%20formations\n';
+  const result = await parseSourcingCsvStream(
+    Readable.from([csv]),
+    source,
+    '1st%20formations',
+    PROVENANCE,
+  );
+
+  assert.equal(result.candidate, undefined);
+  assert.equal(result.counts.rejectedRows, 1);
+  assert.equal(result.rejectionDiagnostics.byReason.invalid_board_id, 1);
+  assert.equal(result.rejectionDiagnostics.byReason.unsupported_url, undefined);
+  assert.match(
+    result.rejectionDiagnostics.examplesByReason.invalid_board_id?.[0]?.message ?? '',
+    /Ashby board ID "1st formations" contains unsupported characters/u,
+  );
 });
