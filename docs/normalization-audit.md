@@ -57,7 +57,7 @@ Replay uses the saved responses in request order. It does not call provider endp
 - `SOURCE_RECORD_NOT_FOUND` — the normalized external ID could not be matched to a raw source record.
 - Provider `NOT_CONFIGURED` — no board ID or replay capture was supplied.
 
-The audit deliberately does not infer employment type or geography from vague free text. Any such extraction must be separately specified and regression-tested before it becomes canonical data. Location-name comparisons ignore surrounding whitespace and case differences because the adapter trims the provider's display value before storing it; substantive name differences remain mismatches.
+The audit deliberately does not infer employment type or geography from vague free text. Any such extraction must be separately specified and regression-tested before it becomes canonical data. Location-name comparisons ignore surrounding whitespace and case differences because the adapter trims the provider's display value before storing it; substantive name differences remain mismatches. Date comparisons compare instants rather than serialized representations, including Unix-millisecond numbers against canonical ISO-8601 strings.
 
 ## Tests
 

@@ -269,6 +269,36 @@ await test('Recruitee workplace flags preserve hybrid precedence over false remo
   );
 });
 
+await test('Lever audit compares Unix-millisecond timestamps with canonical ISO dates', () => {
+  const timestamp = 1_788_944_388_738;
+  const report = analyzeProvider(
+    'lever',
+    [
+      {
+        source: { externalId: 'lever-date-1' },
+        title: 'Engineer',
+        employmentType: 'FULL_TIME',
+        publishedAt: '2026-09-09T08:59:48.738Z',
+      },
+    ],
+    [
+      {
+        body: [
+          {
+            id: 'lever-date-1',
+            text: 'Engineer',
+            createdAt: timestamp,
+            categories: { commitment: 'Full-Time' },
+          },
+        ],
+      },
+    ],
+  );
+
+  assert.equal(report.summary.mismatches, 0);
+  assert.equal(report.summary.sourceRecordsNotFound, 0);
+});
+
 await test('all remaining supported adapters compare their mapped source fields', () => {
   const cases = [
     {

@@ -752,10 +752,26 @@ function matches(kind, source, normalized) {
     );
   }
 
-  if (kind === 'date')
+  if (kind === 'date') {
+    const sourceTimestamp =
+      typeof source === 'number' && Number.isFinite(source)
+        ? source
+        : typeof source === 'string'
+          ? Date.parse(source)
+          : Number.NaN;
+    const normalizedTimestamp =
+      typeof normalized === 'number' && Number.isFinite(normalized)
+        ? normalized
+        : typeof normalized === 'string'
+          ? Date.parse(normalized)
+          : Number.NaN;
+
     return (
-      normalized !== undefined && Date.parse(String(source)) === Date.parse(String(normalized))
+      Number.isFinite(sourceTimestamp) &&
+      Number.isFinite(normalizedTimestamp) &&
+      sourceTimestamp === normalizedTimestamp
     );
+  }
 
   if (kind === 'url') return normalized !== undefined && String(source) === String(normalized);
 
