@@ -9,7 +9,7 @@ const DatabasePoolMaxSchema = z.coerce.number().int().min(1).max(100).default(5)
 
 export function createPrismaClient(
   connectionString: string | undefined = process.env.DATABASE_URL,
-  options: { readonly maxConnections?: number } = {},
+  options: { readonly maxConnections?: number; readonly allowExitOnIdle?: boolean } = {},
 ): PrismaClient {
   if (connectionString === undefined || connectionString.trim().length === 0) {
     throw new Error('DATABASE_URL must be configured before creating the Prisma client');
@@ -23,6 +23,7 @@ export function createPrismaClient(
     max: maxConnections,
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 10_000,
+    allowExitOnIdle: options.allowExitOnIdle ?? false,
   });
 
   return new PrismaClient({ adapter });

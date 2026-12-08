@@ -234,7 +234,7 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
     }
   }
 
-  const prisma = createPrismaClient();
+  const prisma = createPrismaClient(undefined, { allowExitOnIdle: true });
   const abortController = new AbortController();
   const onSigint = (): void => {
     interrupted = true;
