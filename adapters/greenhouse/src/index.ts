@@ -99,9 +99,12 @@ export class GreenhouseAdapter implements ATSAdapter {
         context,
       );
 
-      const total = response.data.meta?.total ?? response.data.jobs.length;
+      const total = response.data.meta?.total ?? undefined;
 
-      if (total < response.data.jobs.length || (total > 0 && response.data.jobs.length === 0)) {
+      if (
+        (total !== undefined && total < response.data.jobs.length) ||
+        (total !== undefined && total > 0 && response.data.jobs.length === 0)
+      ) {
         throw new AdapterError(
           this.provider,
           'verify-board',
@@ -110,7 +113,22 @@ export class GreenhouseAdapter implements ATSAdapter {
         );
       }
 
-      return total;
+      // Without provider total metadata, a full page or a page with a next
+      // link may be only a partial result. Do not publish a misleading count.
+      if (total !== undefined) {
+        return total;
+      }
+
+      const hasNextPage =
+        this.extractNextLink(
+          response.headers.get('link'),
+          { ...parsedBoard, provider: this.provider },
+          'verify-board',
+        ) !== undefined;
+
+      return !hasNextPage && response.data.jobs.length < 100
+        ? response.data.jobs.length
+        : undefined;
     });
   }
 
@@ -270,7 +288,11 @@ export class GreenhouseAdapter implements ATSAdapter {
     return url;
   }
 
-  private extractNextLink(header: string | null, board: BoardConfig): URL | undefined {
+  private extractNextLink(
+    header: string | null,
+    board: BoardConfig,
+    operation: 'verify-board' | 'fetch-jobs' = 'fetch-jobs',
+  ): URL | undefined {
     if (header === null) {
       return undefined;
     }
@@ -279,8 +301,14 @@ export class GreenhouseAdapter implements ATSAdapter {
 
     try {
       links = LinkHeader.parse(header);
-    } catch {
-      return undefined;
+    } catch (cause) {
+      throw new AdapterError(
+        this.provider,
+        operation,
+        'INVALID_RESPONSE',
+        'Greenhouse returned a malformed pagination Link header',
+        { cause },
+      );
     }
 
     const nextLink = links.refs.find((link) =>

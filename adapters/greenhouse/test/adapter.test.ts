@@ -308,3 +308,81 @@ await test('Greenhouse tolerates null optional office and department collections
   assert.equal(result.jobs[0]?.locations[0]?.name, 'Pune');
   assert.equal(result.jobs[0]?.department, undefined);
 });
+
+await test('Greenhouse verification omits an uncertain count when the first page is full', async () => {
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: Array.from({ length: 100 }, (_, index) => ({
+              id: index + 1,
+              title: `Engineer ${index + 1}`,
+              absolute_url: `https://boards.greenhouse.io/acme/jobs/${index + 1}`,
+            })),
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.verifyBoard({ boardId: 'acme' }, context);
+
+  assert.equal(result.status, 'verified');
+  assert.equal(result.jobCount, undefined);
+});
+
+await test('Greenhouse verification retains a count for a short first page without total metadata', async () => {
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                id: 1,
+                title: 'Engineer',
+                absolute_url: 'https://boards.greenhouse.io/acme/jobs/1',
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.verifyBoard({ boardId: 'acme' }, context);
+
+  assert.equal(result.status, 'verified');
+  assert.equal(result.jobCount, 1);
+});
+
+await test('Greenhouse verification omits a count when a next-page link is present', async () => {
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                id: 1,
+                title: 'Engineer',
+                absolute_url: 'https://boards.greenhouse.io/acme/jobs/1',
+              },
+            ],
+          }),
+          {
+            headers: {
+              'content-type': 'application/json',
+              link: '</v1/boards/acme/jobs?page=2&per_page=100>; rel="next"',
+            },
+          },
+        ),
+    }),
+  });
+
+  const result = await adapter.verifyBoard({ boardId: 'acme' }, context);
+
+  assert.equal(result.status, 'verified');
+  assert.equal(result.jobCount, undefined);
+});
