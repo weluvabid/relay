@@ -33,8 +33,33 @@ pnpm relay sources export --file ./registry.jsonl
 
 JSONL is read incrementally and persisted in batches of 500. Each batch uses a bounded worker pool of eight concurrent source upserts. Upserts and source-URL inserts are idempotent, so an interrupted JSONL import can be safely replayed from the beginning. The CLI reports the number of committed candidates and batches. Malformed records include their source line number.
 
+### Company-domain enrichment
+
+Verified ATS sources can be linked to a canonical company using an explicit JSONL enrichment file:
+
+```sh
+pnpm relay companies import-enrichment --file ./company-enrichment.jsonl
+```
+
+Each line has this shape:
+
+```json
+{
+  "provider": "ashby",
+  "boardId": "acme",
+  "canonicalDomain": "acme.com",
+  "displayName": "Acme Corporation",
+  "evidenceUrl": "https://www.acme.com/careers",
+  "evidenceType": "official_careers_page"
+}
+```
+
+The importer normalizes the domain, requires the evidence URL to use that domain or one of its subdomains, and accepts only ATS sources already marked `verified` with a verification timestamp. It does not fetch or independently authenticate the evidence URL; the operator is responsible for supplying a source that establishes the company's domain. It never derives a canonical domain from a company name or ATS-hosted URL.
+
+Each source is linked in its own Serializable transaction with bounded conflict retries. Existing links to a different canonical domain are rejected rather than silently reassigned. Multiple verified ATS sources can share one company record. Evidence is retained in company and source provenance, and replaying the same input is idempotent. The importer validates the complete file before writing, processes at concurrency eight, and reports partial failures with line numbers; successful rows remain committed and can safely be replayed after correcting failures.
+
 The API exposes `GET /v1/sources` and GraphQL `sources` with provider and offset-pagination filters. `sources export` writes a deterministic JSONL snapshot with a SHA-256 checksum and schema version in its command result; the file can be committed as a versioned registry artifact. Exports are capped at 100,000 records per invocation; use `--provider` to split larger catalogs. `GET /v1/boards` and GraphQL `boards` remain the operational registry views.
 
 ## Deferred
 
-External company datasets, domain enrichment, automated career-page crawling, and bulk catalog publication are intentionally deferred. The schema and import path do not assume any particular third-party dataset or its licence.
+Automated career-page crawling and bulk catalog publication remain deferred. Company-domain enrichment is an explicit, evidence-backed import and does not assume any particular third-party dataset or its licence.

@@ -103,6 +103,86 @@ export const BoardVerificationAttemptSchema = z
   })
   .readonly();
 
+export const CompanyEnrichmentSchema = z
+  .strictObject({
+    provider: ATSProviderSchema,
+    boardId: CanonicalBoardIdSchema,
+    canonicalDomain: z
+      .string()
+      .trim()
+      .min(1)
+      .max(253)
+      .transform((value, context) => {
+        const domain = value
+          .toLowerCase()
+          .replace(/^https?:\/\//u, '')
+          .replace(/^www\./u, '')
+          .replace(/\.$/u, '');
+        const labels = domain.split('.');
+        const topLevelLabel = labels.at(-1) ?? '';
+
+        if (
+          domain.includes('/') ||
+          domain.includes('?') ||
+          domain.includes('#') ||
+          domain.includes('@') ||
+          domain.includes(':') ||
+          domain.includes('..') ||
+          !domain.includes('.') ||
+          domain.length > 253 ||
+          topLevelLabel.length < 2 ||
+          !/[a-z]/u.test(topLevelLabel) ||
+          !labels.every(
+            (label) =>
+              label.length >= 1 &&
+              label.length <= 63 &&
+              /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u.test(label),
+          )
+        ) {
+          context.addIssue({
+            code: 'custom',
+            message:
+              'canonicalDomain must be a valid hostname without a URL path, port, or credentials',
+          });
+
+          return z.NEVER;
+        }
+
+        return domain;
+      }),
+    displayName: NonBlankStringSchema,
+    evidenceUrl: HttpUrlSchema,
+    evidenceType: z.enum(['official_site', 'official_careers_page']),
+  })
+  .superRefine((value, context) => {
+    const evidenceUrl = new URL(value.evidenceUrl);
+    const evidenceHost = evidenceUrl.hostname
+      .toLowerCase()
+      .replace(/^www\./u, '')
+      .replace(/\.$/u, '');
+
+    if (evidenceUrl.protocol !== 'https:' || evidenceUrl.username || evidenceUrl.password) {
+      context.addIssue({
+        code: 'custom',
+        path: ['evidenceUrl'],
+        message: 'Evidence URL must use HTTPS and must not contain credentials',
+      });
+    }
+
+    if (
+      evidenceHost !== value.canonicalDomain &&
+      !evidenceHost.endsWith(`.${value.canonicalDomain}`)
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['evidenceUrl'],
+        message:
+          'Evidence URL must be hosted on the canonical company domain or one of its subdomains',
+      });
+    }
+  })
+  .readonly();
+
 export const SOURCE_REGISTRY_SCHEMA_VERSION = 1 as const;
 
 export const SourceCatalogStatusSchema = z.enum([
@@ -216,3 +296,4 @@ export type BoardRecord = z.infer<typeof BoardRecordSchema>;
 export type BoardVerificationAttempt = z.infer<typeof BoardVerificationAttemptSchema>;
 export type SourceCatalogStatus = z.infer<typeof SourceCatalogStatusSchema>;
 export type SourceCatalogRecord = z.infer<typeof SourceCatalogRecordSchema>;
+export type CompanyEnrichment = z.infer<typeof CompanyEnrichmentSchema>;

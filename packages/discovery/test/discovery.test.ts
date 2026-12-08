@@ -17,6 +17,7 @@ import {
   InMemoryBoardRegistry,
   createBoardKey,
   parseCareerBoardUrl,
+  CompanyEnrichmentSchema,
 } from '../src/index.ts';
 
 const context: AdapterExecutionContext = {
@@ -244,6 +245,66 @@ await test('verification history retains stale attempts and lists newest first',
   assert.equal(attempts[0]?.status, 'verified');
   assert.equal(attempts[0]?.jobCount, 3);
   assert.equal(attempts[1]?.status, 'unavailable');
+});
+
+await test('company enrichment requires verified sources and is replay-safe', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const board = await registry.upsertCandidate({
+    provider: 'ashby',
+    boardId: 'acme',
+    sourceUrl: 'https://jobs.ashbyhq.com/acme',
+    source: 'import',
+    companyName: 'Acme',
+    discoveredAt: checkedAt,
+  });
+  const enrichment = CompanyEnrichmentSchema.parse({
+    provider: 'ashby',
+    boardId: board.boardId,
+    canonicalDomain: 'WWW.Acme.com.',
+    displayName: 'Acme Corporation',
+    evidenceUrl: 'https://careers.acme.com/about',
+    evidenceType: 'official_careers_page',
+  });
+
+  await assert.rejects(registry.enrichCompany(enrichment), /requires a verified ATS source/u);
+
+  await registry.recordVerification('ashby', board.boardId, {
+    provider: 'ashby',
+    boardId: board.boardId,
+    status: 'verified',
+    checkedAt,
+  });
+
+  assert.equal(await registry.enrichCompany(enrichment), 'applied');
+  assert.equal(await registry.enrichCompany(enrichment), 'already_applied');
+
+  const [source] = await registry.listSources({ provider: 'ashby' });
+
+  assert.equal(source?.company?.canonicalDomain, 'acme.com');
+  assert.equal(source?.company?.displayName, 'Acme Corporation');
+  assert.equal(source?.provenance.companyEnrichment !== undefined, true);
+
+  await assert.rejects(
+    registry.enrichCompany({
+      ...enrichment,
+      canonicalDomain: 'other.com',
+      evidenceUrl: 'https://other.com',
+    }),
+    /already linked to acme.com/u,
+  );
+});
+
+await test('company enrichment rejects evidence outside the canonical company domain', () => {
+  const result = CompanyEnrichmentSchema.safeParse({
+    provider: 'greenhouse',
+    boardId: 'acme',
+    canonicalDomain: 'acme.com',
+    displayName: 'Acme',
+    evidenceUrl: 'https://boards.greenhouse.io/acme',
+    evidenceType: 'official_careers_page',
+  });
+
+  assert.equal(result.success, false);
 });
 
 await test('Workday verification uses the provider site ID and stores canonical identity', async () => {

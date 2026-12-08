@@ -110,6 +110,9 @@ pnpm relay boards import --file ./candidates.jsonl
 pnpm relay sources list --provider greenhouse --limit 100
 pnpm relay sources export --file ./registry.jsonl
 
+# Link verified ATS sources to companies using operator-supplied domain evidence.
+pnpm relay companies import-enrichment --file ./company-enrichment.jsonl
+
 # Browse boards and inspect a board.
 pnpm relay boards list --provider greenhouse --status verified --limit 50
 pnpm relay boards get greenhouse example

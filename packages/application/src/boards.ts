@@ -12,6 +12,7 @@ import type {
   SourceCatalogFilter,
   SourceCatalogRecord,
   BoardVerificationAttempt,
+  CompanyEnrichment,
 } from '@relay/discovery';
 
 export interface BoardApplicationDependencies {
@@ -78,6 +79,10 @@ export class BoardApplicationService {
 
   listSources(filter: SourceCatalogFilter = {}): Promise<readonly SourceCatalogRecord[]> {
     return this.registry.listSources(filter);
+  }
+
+  enrichCompany(enrichment: CompanyEnrichment): Promise<'applied' | 'already_applied'> {
+    return this.registry.enrichCompany(enrichment);
   }
 
   listVerificationAttempts(

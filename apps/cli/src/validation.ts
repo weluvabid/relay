@@ -98,6 +98,23 @@ export function validateInvocation(invocation: CliInvocation): void {
     return;
   }
 
+  if (command === 'companies' && subcommand === 'import-enrichment') {
+    requiredPositionals(invocation, 0);
+
+    if (
+      invocation.file === undefined ||
+      (!invocation.file.endsWith('.jsonl') && !invocation.file.endsWith('.ndjson'))
+    ) {
+      throw new CliError(
+        'companies import-enrichment requires --file <company-enrichment.jsonl>',
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+
+    return;
+  }
+
   if (command === 'sources' && subcommand === 'export') {
     requiredPositionals(invocation, 0);
 

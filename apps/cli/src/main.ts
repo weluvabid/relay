@@ -9,6 +9,7 @@ import { RelayApplication } from '@relay/application';
 import {
   BoardStatusSchema,
   DiscoveryCandidateSchema,
+  CompanyEnrichmentSchema,
   normalizeDiscoveryCandidate,
 } from '@relay/discovery';
 import {
@@ -17,7 +18,7 @@ import {
   normalizeSearchQuery,
   WorkplaceTypeSchema,
 } from '@relay/domain';
-import type { BoardRecord, DiscoveryCandidate } from '@relay/discovery';
+import type { BoardRecord, DiscoveryCandidate, CompanyEnrichment } from '@relay/discovery';
 import { SyncRunStatusSchema } from '@relay/ingestion';
 import type { JobSearchPage } from '@relay/ingestion';
 import {
@@ -67,6 +68,9 @@ Usage:
 Source catalog:
   sources list [--provider <provider>] [--limit <n>] [--offset <n>]
   sources export --file <registry.jsonl> [--provider <provider>]
+
+Companies:
+  companies import-enrichment --file <company-enrichment.jsonl>
 
 Boards:
   boards discover <url>
@@ -410,6 +414,122 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
         limit: parseLimit(invocation),
         offset: parseOffset(invocation),
       });
+    }
+
+    if (command === 'companies' && subcommand === 'import-enrichment') {
+      const file = invocation.file;
+
+      if (file === undefined) {
+        throw new CliError(
+          'companies import-enrichment requires --file <company-enrichment.jsonl>',
+          'INVALID_ARGUMENTS',
+          2,
+        );
+      }
+
+      let fileStats: Awaited<ReturnType<typeof stat>>;
+
+      try {
+        fileStats = await stat(file);
+      } catch (error) {
+        throw new CliError(
+          `Unable to read ${file}: ${error instanceof Error ? error.message : 'unknown error'}`,
+          'FILE_READ_FAILED',
+          1,
+        );
+      }
+
+      if (!fileStats.isFile() || fileStats.size > 25_000_000) {
+        throw new CliError(
+          'Company enrichment input must be a regular file no larger than 25 MB',
+          'INVALID_ARGUMENTS',
+          2,
+        );
+      }
+
+      const entries: { readonly line: number; readonly value: CompanyEnrichment }[] = [];
+      const seenSources = new Set<string>();
+
+      for await (const item of readJsonLinesFile(file)) {
+        const parsed = CompanyEnrichmentSchema.safeParse(item.value);
+
+        if (!parsed.success) {
+          throw new CliError(
+            `Invalid company enrichment at ${file}:${item.line}: ${parsed.error.message}`,
+            'INVALID_JSON',
+            2,
+          );
+        }
+
+        const sourceKey = `${parsed.data.provider}:${parsed.data.boardId}`;
+
+        if (seenSources.has(sourceKey)) {
+          throw new CliError(
+            `Duplicate source ${sourceKey} in ${file}; provide exactly one enrichment record per ATS source`,
+            'DUPLICATE_ENRICHMENT_SOURCE',
+            2,
+          );
+        }
+
+        seenSources.add(sourceKey);
+        entries.push({ line: item.line, value: parsed.data });
+
+        if (entries.length > 50_000) {
+          throw new CliError(
+            'Company enrichment import exceeds the 50,000-record safety limit',
+            'IMPORT_LIMIT_EXCEEDED',
+            2,
+          );
+        }
+      }
+
+      if (entries.length === 0) {
+        throw new CliError('Company enrichment file contains no records', 'EMPTY_IMPORT', 2);
+      }
+
+      const results = await mapSettledWithConcurrency(
+        entries,
+        8,
+        async ({ value }) => application.boards.enrichCompany(value),
+        abortController.signal,
+      );
+      const failures = results.flatMap((result, index) =>
+        result.status === 'rejected'
+          ? [
+              {
+                line: entries[index]?.line,
+                message: result.reason instanceof Error ? result.reason.message : 'Unknown error',
+              },
+            ]
+          : [],
+      );
+
+      if (failures.length > 0) {
+        const preview = failures
+          .slice(0, 10)
+          .map(({ line, message }) => `line ${line}: ${message}`)
+          .join('; ');
+
+        throw new CliError(
+          `Company enrichment partially applied: ${results.length - failures.length} succeeded, ${failures.length} failed. Re-run is safe after correcting the failures. ${preview}`,
+          'ENRICHMENT_PARTIAL_FAILURE',
+          1,
+        );
+      }
+
+      const applied = results.filter(
+        (result) => result.status === 'fulfilled' && result.value === 'applied',
+      ).length;
+      const alreadyApplied = results.length - applied;
+
+      return {
+        imported: results.length,
+        applied,
+        alreadyApplied,
+        failed: 0,
+        concurrency: 8,
+        replaySafe: true,
+      };
     }
 
     if (command === 'sources' && subcommand === 'export') {

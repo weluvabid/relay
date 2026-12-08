@@ -76,6 +76,25 @@ await test('board verification history accepts provider, board ID, and paginatio
   assert.doesNotThrow(() => validateInvocation(invocation));
 });
 
+await test('company enrichment import requires a JSONL file and no positional arguments', () => {
+  assert.doesNotThrow(() =>
+    validateInvocation(
+      parseInvocation(['companies', 'import-enrichment', '--file', 'company-enrichment.jsonl']),
+    ),
+  );
+
+  for (const args of [
+    ['companies', 'import-enrichment'],
+    ['companies', 'import-enrichment', '--file', 'company-enrichment.csv'],
+    ['companies', 'import-enrichment', '--file', 'company-enrichment.jsonl', 'extra'],
+  ]) {
+    assert.throws(
+      () => validateInvocation(parseInvocation(args)),
+      (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+    );
+  }
+});
+
 await test('source catalog export requires a file and accepts provider filters', () => {
   const invocation = parseInvocation([
     'sources',

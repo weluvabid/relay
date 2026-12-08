@@ -8,6 +8,7 @@ import {
   BoardVerificationAttemptSchema,
   normalizeDiscoveryCandidate,
   SourceCatalogRecordSchema,
+  CompanyEnrichmentSchema,
   SOURCE_REGISTRY_SCHEMA_VERSION,
 } from './schemas.ts';
 import type {
@@ -16,6 +17,7 @@ import type {
   BoardStatus,
   DiscoveryCandidate,
   SourceCatalogRecord,
+  CompanyEnrichment,
 } from './schemas.ts';
 
 export interface BoardRegistryFilter {
@@ -40,6 +42,7 @@ export interface BoardRegistry {
   get(provider: ATSProvider, boardId: string): Promise<BoardRecord | undefined>;
   list(filter?: BoardRegistryFilter): Promise<readonly BoardRecord[]>;
   listSources(filter?: SourceCatalogFilter): Promise<readonly SourceCatalogRecord[]>;
+  enrichCompany(enrichment: CompanyEnrichment): Promise<'applied' | 'already_applied'>;
   listVerificationAttempts(
     provider: ATSProvider,
     boardId: string,
@@ -67,6 +70,7 @@ export class InMemoryBoardRegistry implements BoardRegistry {
   private readonly records = new Map<string, BoardRecord>();
   private readonly sourceProvenance = new Map<string, Record<string, unknown>>();
   private readonly sourceDiscoveredAt = new Map<string, string>();
+  private readonly companyEnrichments = new Map<string, CompanyEnrichment>();
   private readonly verificationHistory = new Map<string, BoardVerificationAttempt[]>();
   private verificationAttemptSequence = 0;
 
@@ -181,13 +185,16 @@ export class InMemoryBoardRegistry implements BoardRegistry {
       )
       .slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? Number.POSITIVE_INFINITY))
       .map((record) => {
+        const sourceKey = createBoardKey(record.provider, record.boardId);
+        const enrichment = this.companyEnrichments.get(sourceKey);
         const canonicalDomain =
-          record.companyWebsite === undefined
+          enrichment?.canonicalDomain ??
+          (record.companyWebsite === undefined
             ? undefined
             : new URL(record.companyWebsite).hostname
                 .toLowerCase()
                 .replace(/^www\./u, '')
-                .replace(/\.$/u, '');
+                .replace(/\.$/u, ''));
 
         return SourceCatalogRecordSchema.parse({
           schemaVersion: SOURCE_REGISTRY_SCHEMA_VERSION,
@@ -203,20 +210,50 @@ export class InMemoryBoardRegistry implements BoardRegistry {
             this.sourceDiscoveredAt.get(createBoardKey(record.provider, record.boardId)) ??
             record.createdAt,
           ...(record.lastVerifiedAt === undefined ? {} : { lastVerifiedAt: record.lastVerifiedAt }),
-          ...(record.companyName === undefined || canonicalDomain === undefined
+          ...(canonicalDomain === undefined
             ? {}
             : {
                 company: {
                   id: `company:${canonicalDomain}`,
                   canonicalDomain,
-                  displayName: record.companyName,
+                  displayName: enrichment?.displayName ?? record.companyName ?? canonicalDomain,
                   aliases: [],
                 },
               }),
-          provenance:
-            this.sourceProvenance.get(createBoardKey(record.provider, record.boardId)) ?? {},
+          provenance: {
+            ...(this.sourceProvenance.get(sourceKey) ?? {}),
+            ...(enrichment === undefined ? {} : { companyEnrichment: enrichment }),
+          },
         });
       });
+  }
+
+  async enrichCompany(enrichment: CompanyEnrichment): Promise<'applied' | 'already_applied'> {
+    const parsed = CompanyEnrichmentSchema.parse(enrichment);
+    const sourceKey = createBoardKey(parsed.provider, parsed.boardId);
+    const board = this.records.get(sourceKey);
+
+    if (board?.status !== 'verified' || board.lastVerifiedAt === undefined) {
+      throw new Error(`Company enrichment requires a verified ATS source: ${sourceKey}`);
+    }
+
+    const existing = this.companyEnrichments.get(sourceKey);
+
+    if (existing !== undefined && existing.canonicalDomain !== parsed.canonicalDomain) {
+      throw new Error(`Source ${sourceKey} is already linked to ${existing.canonicalDomain}`);
+    }
+
+    if (
+      existing?.canonicalDomain === parsed.canonicalDomain &&
+      existing.evidenceUrl === parsed.evidenceUrl &&
+      existing.evidenceType === parsed.evidenceType
+    ) {
+      return 'already_applied';
+    }
+
+    this.companyEnrichments.set(sourceKey, parsed);
+
+    return 'applied';
   }
 
   async listVerificationAttempts(

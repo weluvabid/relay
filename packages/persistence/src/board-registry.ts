@@ -8,6 +8,7 @@ import {
   normalizeDiscoveryCandidate,
   applyBoardVerification,
   SourceCatalogRecordSchema,
+  CompanyEnrichmentSchema,
   SOURCE_REGISTRY_SCHEMA_VERSION,
 } from '@relay/discovery';
 import type {
@@ -20,6 +21,7 @@ import type {
   VerificationPolicy,
   SourceCatalogFilter,
   SourceCatalogRecord,
+  CompanyEnrichment,
 } from '@relay/discovery';
 import type { ATSProvider } from '@relay/domain';
 import {
@@ -268,6 +270,142 @@ export class PostgresBoardRegistry implements BoardRegistry {
             }),
         provenance: asJsonObject(record.provenance),
       }),
+    );
+  }
+
+  async enrichCompany(enrichment: CompanyEnrichment): Promise<'applied' | 'already_applied'> {
+    const parsed = CompanyEnrichmentSchema.parse(enrichment);
+    const sourceKey = `${parsed.provider}:${parsed.boardId}`;
+    const now = new Date();
+
+    return retrySerializableTransaction(
+      () =>
+        this.prisma.$transaction(
+          async (tx) => {
+            const source = await tx.atsSource.findUnique({
+              where: { sourceKey },
+              include: { company: true },
+            });
+
+            if (source === null || source.status !== 'verified' || source.lastVerifiedAt === null) {
+              throw new Error(`Company enrichment requires a verified ATS source: ${sourceKey}`);
+            }
+
+            if (
+              source.company !== null &&
+              source.company.canonicalDomain !== parsed.canonicalDomain
+            ) {
+              throw new Error(
+                `ATS source ${sourceKey} is already linked to ${source.company.canonicalDomain}; refusing reassignment`,
+              );
+            }
+
+            const sourceProvenance = asJsonObject(source.provenance);
+            const previousEnrichment = sourceProvenance.companyEnrichment;
+            const sameEvidence =
+              previousEnrichment !== null &&
+              typeof previousEnrichment === 'object' &&
+              !Array.isArray(previousEnrichment) &&
+              'canonicalDomain' in previousEnrichment &&
+              previousEnrichment.canonicalDomain === parsed.canonicalDomain &&
+              'evidenceUrl' in previousEnrichment &&
+              previousEnrichment.evidenceUrl === parsed.evidenceUrl &&
+              'evidenceType' in previousEnrichment &&
+              previousEnrichment.evidenceType === parsed.evidenceType &&
+              source.company !== null;
+
+            if (sameEvidence) {
+              return 'already_applied';
+            }
+
+            const existingCompany = await tx.company.findUnique({
+              where: { canonicalDomain: parsed.canonicalDomain },
+            });
+            const aliases = new Set(existingCompany?.aliases ?? []);
+
+            if (
+              existingCompany !== null &&
+              existingCompany.displayName !== parsed.displayName &&
+              existingCompany.displayName !== parsed.canonicalDomain
+            ) {
+              aliases.add(parsed.displayName);
+            }
+
+            const companyProvenance = asJsonObject(existingCompany?.provenance);
+            const enrichmentEvidence = {
+              provider: parsed.provider,
+              boardId: parsed.boardId,
+              evidenceUrl: parsed.evidenceUrl,
+              evidenceType: parsed.evidenceType,
+              enrichedAt: now.toISOString(),
+            };
+            const priorEvidence = Array.isArray(companyProvenance.enrichments)
+              ? companyProvenance.enrichments
+              : [];
+            const recentEvidence = [...priorEvidence, enrichmentEvidence].slice(-50);
+
+            const company = await tx.company.upsert({
+              where: { canonicalDomain: parsed.canonicalDomain },
+              create: {
+                id: `company:${parsed.canonicalDomain}`,
+                canonicalDomain: parsed.canonicalDomain,
+                displayName: parsed.displayName,
+                aliases: [],
+                provenance: {
+                  source: 'company-enrichment-import',
+                  enrichments: [enrichmentEvidence],
+                },
+              },
+              update: {
+                ...(existingCompany?.displayName === parsed.canonicalDomain
+                  ? { displayName: parsed.displayName }
+                  : {}),
+                aliases: [...aliases],
+                provenance: toInputJsonObject({
+                  ...companyProvenance,
+                  source:
+                    typeof companyProvenance.source === 'string'
+                      ? companyProvenance.source
+                      : 'company-enrichment-import',
+                  enrichments: recentEvidence,
+                }),
+                updatedAt: now,
+              },
+            });
+
+            await tx.atsSource.update({
+              where: { sourceKey },
+              data: {
+                companyId: company.id,
+                provenance: toInputJsonObject({
+                  ...sourceProvenance,
+                  companyEnrichment: {
+                    canonicalDomain: parsed.canonicalDomain,
+                    displayName: parsed.displayName,
+                    evidenceUrl: parsed.evidenceUrl,
+                    evidenceType: parsed.evidenceType,
+                    enrichedAt: now.toISOString(),
+                  },
+                }),
+                updatedAt: now,
+              },
+            });
+
+            return 'applied';
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        ),
+      {
+        context: {
+          name: 'company.enrich_source',
+          processRole: this.options.processRole ?? 'application',
+          provider: parsed.provider,
+          boardId: parsed.boardId,
+        },
+        ...(this.options.onTransactionDiagnostic === undefined
+          ? {}
+          : { onDiagnostic: this.options.onTransactionDiagnostic }),
+      },
     );
   }
 

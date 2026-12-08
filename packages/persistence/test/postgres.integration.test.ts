@@ -71,6 +71,25 @@ await test(
         status: 'verified',
         checkedAt: timestamp,
       });
+      const enrichment = {
+        provider,
+        boardId,
+        canonicalDomain: `${boardId}.example`,
+        displayName: 'Relay Search Systems',
+        evidenceUrl: `https://${boardId}.example/about`,
+        evidenceType: 'official_site' as const,
+      };
+
+      assert.equal(await registry.enrichCompany(enrichment), 'applied');
+      assert.equal(await registry.enrichCompany(enrichment), 'already_applied');
+      await assert.rejects(
+        registry.enrichCompany({
+          ...enrichment,
+          canonicalDomain: `other-${boardId}.example`,
+          evidenceUrl: `https://other-${boardId}.example/about`,
+        }),
+        /refusing reassignment/u,
+      );
       const boardEvents = await prisma.outboxEvent.findMany({
         where: { aggregateId: `${provider}:${boardId}` },
       });
@@ -86,7 +105,9 @@ await test(
       assert.ok(sourceRecord);
       assert.equal(sourceRecord.schemaVersion, 1);
       assert.equal(sourceRecord.company?.canonicalDomain, `${boardId}.example`);
+      assert.equal(sourceRecord.company?.displayName, 'Relay Search Systems');
       assert.equal(sourceRecord.status, 'verified');
+      assert.equal(sourceRecord.provenance.companyEnrichment !== undefined, true);
       assert.deepEqual(sourceRecord.sourceUrls, [`https://${boardId}.example/careers`]);
       assert.equal(
         await prisma.boardVerificationAttempt.count({ where: { provider, boardId } }),
