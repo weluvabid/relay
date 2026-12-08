@@ -76,6 +76,26 @@ await test('board verification history accepts provider, board ID, and paginatio
   assert.doesNotThrow(() => validateInvocation(invocation));
 });
 
+await test('cross-provider company candidate discovery accepts pagination only', () => {
+  assert.doesNotThrow(() =>
+    validateInvocation(
+      parseInvocation(['companies', 'candidates', '--limit', '100', '--offset', '20']),
+    ),
+  );
+
+  for (const args of [
+    ['companies', 'candidates', 'extra'],
+    ['companies', 'candidates', '--limit', '0'],
+    ['companies', 'candidates', '--limit', '501'],
+    ['companies', 'candidates', '--offset=-1'],
+  ]) {
+    assert.throws(
+      () => validateInvocation(parseInvocation(args)),
+      (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+    );
+  }
+});
+
 await test('company enrichment import requires a JSONL file and no positional arguments', () => {
   assert.doesNotThrow(() =>
     validateInvocation(

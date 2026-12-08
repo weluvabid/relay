@@ -123,6 +123,18 @@ export function validateInvocation(invocation: CliInvocation): void {
     return;
   }
 
+  if (command === 'companies' && subcommand === 'candidates') {
+    requiredPositionals(invocation, 0);
+
+    if (parseLimit(invocation) < 1) {
+      throw new CliError('--limit must be between 1 and 500', 'INVALID_ARGUMENTS', 2);
+    }
+
+    parseOffset(invocation);
+
+    return;
+  }
+
   if (command === 'companies' && subcommand === 'import-enrichment') {
     requiredPositionals(invocation, 0);
 

@@ -50,6 +50,19 @@ Source exports are deterministic JSONL snapshots with a SHA-256 checksum and sch
 
 The API exposes `GET /v1/sources`; GraphQL exposes `sources`. Both support provider and pagination filters. `GET /v1/boards` and GraphQL `boards` expose the operational board registry.
 
+## Cross-provider company candidates
+
+Use the read-only CLI report to find company names appearing in more than one ATS provider catalog:
+
+```sh
+pnpm relay companies candidates --limit 50
+pnpm relay --json companies candidates --limit 100 --offset 100
+```
+
+Matching is deliberately conservative: Relay applies Unicode compatibility normalization, case folding, punctuation removal, and whitespace collapse, then requires an exact normalized-name match across at least two distinct providers. Legal suffixes are retained. Each result includes the matched source records and their current statuses.
+
+These are suggestions for operator review, not canonical company identity. The report does not merge sources, create company records, or change verification state. Use the company-domain enrichment workflow below to link verified sources after confirming their official domain.
+
 ## Company-domain enrichment
 
 Verified ATS sources can be linked to a canonical company using an explicit JSONL enrichment file:

@@ -33,6 +33,7 @@ import type { WebhookSecretCipherOptions } from '@relay/persistence';
 import { isSourcingProvider, sourceSourcingCatalog, sourceSourcingSlug } from './sourcing.ts';
 import type { SourcingProvider } from './sourcing.ts';
 import { mapSettledWithConcurrency } from './concurrency.ts';
+import { findCrossProviderCompanyMatches } from './company-candidates.ts';
 import { parseInvocation } from './arguments.ts';
 import { writeResult } from './output.ts';
 import type { CliInvocation } from './arguments.ts';
@@ -73,6 +74,7 @@ Source catalog:
     providers: ashby, greenhouse, lever, smartrecruiters, workable, recruitee, teamtailor, pinpoint
 
 Companies:
+  companies candidates [--limit <n>] [--offset <n>]
   companies import-enrichment --file <company-enrichment.jsonl>
 
 Boards:
@@ -468,6 +470,21 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
         limit: parseLimit(invocation),
         offset: parseOffset(invocation),
       });
+    }
+
+    if (command === 'companies' && subcommand === 'candidates') {
+      const records = await application.boards.listBoards();
+      const matches = findCrossProviderCompanyMatches(records);
+
+      const offset = parseOffset(invocation);
+      const limit = parseLimit(invocation);
+
+      return {
+        totalMatches: matches.length,
+        offset,
+        limit,
+        matches: matches.slice(offset, offset + limit),
+      };
     }
 
     if (command === 'companies' && subcommand === 'import-enrichment') {
