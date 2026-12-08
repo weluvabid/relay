@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import {
   ATS_PROVIDERS,
@@ -85,7 +85,7 @@ export interface IngestionStore {
   pruneRuns(input: PruneSyncRunsInput): Promise<number>;
   /**
    * Atomically upserts a page and advances its opaque pagination checkpoint.
-   * Implementations must make repeated commits for the same run cursor idempotent.
+   * Identical replays for a run cursor are idempotent; conflicting replays are rejected.
    */
   commitPage(runId: string, input: CommitSyncPageInput): Promise<SyncRun>;
   finishRun(runId: string, input: FinishSyncRunInput): Promise<SyncRun>;
@@ -104,7 +104,7 @@ export class InMemoryIngestionStore implements IngestionStore {
   private readonly runs = new Map<string, SyncRun>();
   private readonly jobs = new Map<string, JobDraft>();
   private readonly activeJobKeys = new Set<string>();
-  private readonly committedPages = new Map<string, Set<string>>();
+  private readonly committedPages = new Map<string, Map<string, string>>();
   private readonly uniqueJobKeys = new Map<string, Set<string>>();
 
   async createRun(input: CreateSyncRunInput): Promise<SyncRun> {
@@ -143,7 +143,7 @@ export class InMemoryIngestionStore implements IngestionStore {
     });
 
     this.runs.set(run.id, run);
-    this.committedPages.set(run.id, new Set());
+    this.committedPages.set(run.id, new Map());
     this.uniqueJobKeys.set(run.id, new Set());
 
     return run;
@@ -223,14 +223,23 @@ export class InMemoryIngestionStore implements IngestionStore {
 
     const pageKey = input.cursor === undefined ? 'initial' : `cursor:${input.cursor}`;
     const committed = this.committedPages.get(runId);
-
     const uniqueJobKeys = this.uniqueJobKeys.get(runId);
 
     if (committed === undefined || uniqueJobKeys === undefined) {
       throw new Error(`Missing page checkpoint state for sync run ${runId}`);
     }
 
-    if (committed.has(pageKey)) {
+    const parsedJobs = input.jobs.map((job) => JobDraftSchema.parse(job));
+    const contentHash = createHash('sha256')
+      .update(JSON.stringify({ jobs: parsedJobs, nextCursor: input.nextCursor ?? null }) ?? 'null')
+      .digest('hex');
+    const existingHash = committed.get(pageKey);
+
+    if (existingHash !== undefined) {
+      if (existingHash !== contentHash) {
+        throw new Error(`Conflicting replay for sync page ${runId}/${pageKey}`);
+      }
+
       return run;
     }
 
@@ -241,8 +250,6 @@ export class InMemoryIngestionStore implements IngestionStore {
         `Unexpected sync cursor for run ${runId}: expected ${run.nextCursor ?? 'initial'}`,
       );
     }
-
-    const parsedJobs = input.jobs.map((job) => JobDraftSchema.parse(job));
 
     for (const job of parsedJobs) {
       if (job.source.provider !== run.provider || job.source.boardId !== run.boardId) {
@@ -280,7 +287,7 @@ export class InMemoryIngestionStore implements IngestionStore {
       uniqueJobKeys.add(key);
     }
 
-    committed.add(pageKey);
+    committed.set(pageKey, contentHash);
     this.runs.set(runId, next);
 
     return next;

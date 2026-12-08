@@ -864,7 +864,7 @@ await test('stale sync resume is bounded to the requested board and retention re
   assert.equal((await store.getRun(staleRun.id)) !== undefined, true);
 });
 
-await test('in-memory page commits are idempotent by input cursor', async () => {
+await test('in-memory page replay rejects conflicting payloads', async () => {
   const store = new InMemoryIngestionStore();
   const run = await store.createRun({
     provider: 'ashby',
@@ -883,6 +883,18 @@ await test('in-memory page commits are idempotent by input cursor', async () => 
 
   assert.equal(duplicate.pagesFetched, 1);
   assert.equal(duplicate.jobsFetched, 1);
+  assert.equal((await store.listJobs()).length, 1);
+
+  await assert.rejects(
+    store.commitPage(run.id, { ...page, nextCursor: 'different-page' }),
+    /Conflicting replay for sync page/u,
+  );
+  await assert.rejects(
+    store.commitPage(run.id, { ...page, jobs: [job('ashby', 'acme', 'different-job')] }),
+    /Conflicting replay for sync page/u,
+  );
+
+  assert.equal((await store.getRun(run.id))?.pagesFetched, 1);
   assert.equal((await store.listJobs()).length, 1);
 });
 
