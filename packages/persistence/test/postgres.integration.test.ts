@@ -409,7 +409,7 @@ await test(
         select: { secret: true },
       });
 
-      assert.match(storedWebhookSecret?.secret ?? '', /^enc:v1:/u);
+      assert.match(storedWebhookSecret?.secret ?? '', /^enc:v2:primary:/u);
       const expectedOutboxCount = await prisma.outboxEvent.count({
         where: { dispatchedAt: null, deadLetteredAt: null },
       });
@@ -447,7 +447,7 @@ await test(
         select: { secret: true },
       });
 
-      assert.match(upgradedSecret?.secret ?? '', /^enc:v1:/u);
+      assert.match(upgradedSecret?.secret ?? '', /^enc:v2:primary:/u);
       assert.equal(new Set(claimed.map(({ id }) => id)).size, 2);
       const delivered = firstClaim[0];
       const retried = secondClaim[0];
@@ -635,25 +635,6 @@ await test(
 
       assert.equal(concurrentStoredJob?.revision, 1);
       assert.equal(concurrentEvents.length, 1);
-
-      const staleStartedAt = new Date(Date.parse(timestamp) - 10 * 60_000).toISOString();
-      const staleRun = await store.createRun({ provider, boardId, startedAt: staleStartedAt });
-      const recoveredCount = await store.recoverStaleRuns({
-        provider,
-        boardId,
-        staleBefore: new Date(Date.parse(timestamp) - 5 * 60_000).toISOString(),
-        completedAt: timestamp,
-      });
-      const recoveredRun = await store.getRun(staleRun.id);
-      const recoveryEvents = await prisma.outboxEvent.findMany({
-        where: { aggregateId: staleRun.id },
-      });
-
-      assert.equal(recoveredCount, 1);
-      assert.equal(recoveredRun?.status, 'failed');
-      assert.equal(recoveredRun?.failure?.retryable, true);
-      assert.equal(recoveryEvents.length, 1);
-      assert.equal(recoveryEvents[0]?.eventType, 'sync.failed');
 
       for (const collisionBoardId of [collisionBoardA, collisionBoardB]) {
         await registry.upsertCandidate({

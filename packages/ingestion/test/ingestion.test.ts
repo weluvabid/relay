@@ -705,7 +705,7 @@ await test('rejects adapter pages containing jobs from another board', async () 
   assert.equal((await store.listJobs()).length, 0);
 });
 
-await test('stale sync runs are failed before a replacement run is admitted', async () => {
+await test('stale sync runs resume from their persisted page checkpoint', async () => {
   const registry = new InMemoryBoardRegistry();
   const store = new InMemoryIngestionStore();
 
@@ -716,12 +716,87 @@ await test('stale sync runs are failed before a replacement run is admitted', as
     boardId: 'stale-board',
     startedAt: staleAt,
   });
-  const service = createService([adapter('lever', async () => ({ jobs: [] }))], registry, store);
+
+  await store.commitPage(staleRun.id, {
+    jobs: [job('lever', 'stale-board', 'first-page-job')],
+    nextCursor: 'resume-page-2',
+    committedAt: staleAt,
+  });
+
+  let resumedCursor: string | undefined;
+  const service = createService(
+    [
+      adapter('lever', async (_board, cursor) => {
+        resumedCursor = cursor;
+
+        return { jobs: [] };
+      }),
+    ],
+    registry,
+    store,
+  );
 
   const result = await service.syncBoard({ provider: 'lever', boardId: 'stale-board' }, signal);
 
-  assert.equal((await store.getRun(staleRun.id))?.status, 'failed');
+  assert.equal(resumedCursor, 'resume-page-2');
   assert.equal(result.status, 'succeeded');
+  assert.equal(result.run?.id, staleRun.id);
+  assert.equal(result.run?.pagesFetched, 2);
+});
+
+await test('stale sync resume is bounded to the requested board and retention removes terminal history', async () => {
+  const store = new InMemoryIngestionStore();
+  const staleRun = await store.createRun({
+    provider: 'ashby',
+    boardId: 'abandoned-one',
+    startedAt: '2026-12-06T10:00:00.000Z',
+  });
+  const freshRun = await store.createRun({
+    provider: 'lever',
+    boardId: 'still-active',
+    startedAt: '2026-12-06T11:30:00.000Z',
+  });
+
+  const resumed = await store.resumeStaleRun({
+    provider: 'ashby',
+    boardId: 'abandoned-one',
+    staleBefore: '2026-12-06T11:00:00.000Z',
+    claimedAt: timestamp,
+  });
+
+  assert.equal(resumed?.id, staleRun.id);
+  assert.equal((await store.getRun(staleRun.id))?.status, 'running');
+  assert.equal(
+    await store.resumeStaleRun({
+      provider: 'lever',
+      boardId: 'still-active',
+      staleBefore: '2026-12-06T11:00:00.000Z',
+      claimedAt: timestamp,
+    }),
+    undefined,
+  );
+  assert.equal((await store.getRun(freshRun.id))?.status, 'running');
+
+  const expiredRun = await store.createRun({
+    provider: 'greenhouse',
+    boardId: 'expired-history',
+    startedAt: '2020-01-01T00:00:00.000Z',
+  });
+  const abandonedRun = await store.createRun({
+    provider: 'greenhouse',
+    boardId: 'abandoned-history',
+    startedAt: '2020-01-01T00:00:00.000Z',
+  });
+
+  await store.finishRun(expiredRun.id, {
+    status: 'succeeded',
+    completedAt: '2020-01-01T00:01:00.000Z',
+  });
+
+  assert.equal(await store.pruneRuns({ olderThan: '2021-01-01T00:00:00.000Z', limit: 10 }), 2);
+  assert.equal(await store.getRun(expiredRun.id), undefined);
+  assert.equal(await store.getRun(abandonedRun.id), undefined);
+  assert.equal((await store.getRun(staleRun.id)) !== undefined, true);
 });
 
 await test('in-memory page commits are idempotent by input cursor', async () => {

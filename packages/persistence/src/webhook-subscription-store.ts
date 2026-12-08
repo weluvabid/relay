@@ -10,6 +10,7 @@ import type {
 import { Prisma } from '../generated/prisma/client.ts';
 import type { PrismaClient } from '../generated/prisma/client.ts';
 import { createWebhookSecretCipher } from './webhook-secret.ts';
+import type { WebhookSecretCipherOptions } from './webhook-secret.ts';
 import { toSubscription } from './webhook-mappers.ts';
 
 export class PostgresWebhookSubscriptionStore implements Omit<
@@ -19,9 +20,54 @@ export class PostgresWebhookSubscriptionStore implements Omit<
   protected readonly prisma: PrismaClient;
   protected readonly secretCipher: ReturnType<typeof createWebhookSecretCipher>;
 
-  constructor(prisma: PrismaClient, secretEncryptionKey: string) {
+  constructor(
+    prisma: PrismaClient,
+    secretEncryptionKey: string,
+    secretCipherOptions: WebhookSecretCipherOptions = {},
+  ) {
     this.prisma = prisma;
-    this.secretCipher = createWebhookSecretCipher(secretEncryptionKey);
+    this.secretCipher = createWebhookSecretCipher(secretEncryptionKey, secretCipherOptions);
+  }
+
+  async rotateStoredSecrets(limit = 500): Promise<number> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 5_000) {
+      throw new RangeError('Webhook secret rotation batch size must be between 1 and 5000');
+    }
+
+    const activePrefix = `enc:v2:${this.secretCipher.activeKeyId}:`;
+
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<Array<{ id: string; secret: string }>>(Prisma.sql`
+        SELECT id, secret
+        FROM webhook_subscriptions
+        WHERE left(secret, char_length(${activePrefix})) <> ${activePrefix}
+        ORDER BY created_at ASC, id ASC
+        LIMIT ${limit}
+        FOR UPDATE SKIP LOCKED
+      `);
+
+      for (const row of rows) {
+        const plaintext = this.secretCipher.decrypt(row.secret);
+
+        await tx.webhookSubscription.updateMany({
+          where: { id: row.id, secret: row.secret },
+          data: { secret: this.secretCipher.encrypt(plaintext) },
+        });
+      }
+
+      return rows.length;
+    });
+  }
+
+  async countSecretsNeedingRotation(): Promise<number> {
+    const activePrefix = `enc:v2:${this.secretCipher.activeKeyId}:`;
+    const rows = await this.prisma.$queryRaw<Array<{ count: number }>>(Prisma.sql`
+      SELECT COUNT(*)::int AS count
+      FROM webhook_subscriptions
+      WHERE left(secret, char_length(${activePrefix})) <> ${activePrefix}
+    `);
+
+    return rows[0]?.count ?? 0;
   }
 
   async create(input: CreateWebhookSubscriptionInput): Promise<WebhookSubscription> {

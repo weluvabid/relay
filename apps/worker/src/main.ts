@@ -5,7 +5,12 @@ import * as z from 'zod';
 
 import { WebhookDispatcher } from '@relay/delivery';
 import { createRelayLogger } from '@relay/observability';
-import { PostgresWebhookStore, createPrismaClient } from '@relay/persistence';
+import {
+  PostgresIngestionStore,
+  PostgresWebhookStore,
+  createPrismaClient,
+  parseWebhookSecretPreviousKeys,
+} from '@relay/persistence';
 
 import { connectWithRetry, createBoundedShutdownController } from './lifecycle.ts';
 import { closeMetricsServer, createWorkerMetrics, startWorkerMetricsServer } from './metrics.ts';
@@ -13,9 +18,24 @@ import { closeMetricsServer, createWorkerMetrics, startWorkerMetricsServer } fro
 const EnvironmentSchema = z.object({
   WORKER_ID: z.string().trim().min(1).default(`${hostname()}-${process.pid}`),
   WEBHOOK_SECRET_ENCRYPTION_KEY: z.string().trim().min(43),
+  WEBHOOK_SECRET_ENCRYPTION_KEY_ID: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/u)
+    .default('primary'),
+  WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS: z.string().default(''),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60_000).default(1_000),
   WORKER_ERROR_BACKOFF_MAX_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
   WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(30_000),
+  WORKER_MAINTENANCE_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(10_000)
+    .max(3_600_000)
+    .default(60_000),
+  SYNC_RUN_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  WEBHOOK_DELIVERY_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  OUTBOX_EVENT_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
   WEBHOOK_BATCH_SIZE: z.coerce.number().int().min(1).max(500).default(50),
   WEBHOOK_CONCURRENCY: z.coerce.number().int().min(1).max(100).default(8),
   WORKER_METRICS_ENABLED: z
@@ -66,7 +86,18 @@ async function main(): Promise<void> {
       maxDelayMilliseconds: 10_000,
     });
 
-    const store = new PostgresWebhookStore(prisma, environment.WEBHOOK_SECRET_ENCRYPTION_KEY);
+    const secretCipherOptions = {
+      activeKeyId: environment.WEBHOOK_SECRET_ENCRYPTION_KEY_ID,
+      previousKeys: parseWebhookSecretPreviousKeys(
+        environment.WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS,
+      ),
+    };
+    const store = new PostgresWebhookStore(
+      prisma,
+      environment.WEBHOOK_SECRET_ENCRYPTION_KEY,
+      secretCipherOptions,
+    );
+    const ingestionStore = new PostgresIngestionStore(prisma);
     const metrics = createWorkerMetrics(store, workerLogger);
     const dispatcher = new WebhookDispatcher(store, {
       workerId: environment.WORKER_ID,
@@ -101,6 +132,8 @@ async function main(): Promise<void> {
       },
     });
     let consecutiveFailures = 0;
+    let lastMaintenanceAt = 0;
+    let secretRotationInProgress = false;
 
     if (environment.WORKER_METRICS_ENABLED) {
       metricsServer = await startWorkerMetricsServer(
@@ -133,6 +166,53 @@ async function main(): Promise<void> {
 
       try {
         const result = await dispatcher.runOnce(shutdown.signal);
+
+        const now = Date.now();
+
+        if (now - lastMaintenanceAt >= environment.WORKER_MAINTENANCE_INTERVAL_MS) {
+          const syncRetentionBefore = new Date(
+            now - environment.SYNC_RUN_RETENTION_DAYS * 86_400_000,
+          ).toISOString();
+          const deliveryRetentionBefore = new Date(
+            now - environment.WEBHOOK_DELIVERY_RETENTION_DAYS * 86_400_000,
+          ).toISOString();
+          const eventRetentionBefore = new Date(
+            now - environment.OUTBOX_EVENT_RETENTION_DAYS * 86_400_000,
+          ).toISOString();
+          const [deletedRuns, webhookHistory, rotatedSecrets] = await Promise.all([
+            ingestionStore.pruneRuns({ olderThan: syncRetentionBefore, limit: 500 }),
+            store.pruneHistory({
+              deliveriesBefore: deliveryRetentionBefore,
+              eventsBefore: eventRetentionBefore,
+              limit: 500,
+            }),
+            store.rotateStoredSecrets(500),
+          ]);
+
+          const remainingSecrets = await store.countSecretsNeedingRotation();
+
+          lastMaintenanceAt = now;
+          const rotationWasPending = secretRotationInProgress;
+
+          secretRotationInProgress = remainingSecrets > 0;
+
+          if (remainingSecrets === 0 && (rotationWasPending || rotatedSecrets > 0)) {
+            workerLogger.info('Webhook secret key rotation completed');
+          }
+
+          if (
+            deletedRuns > 0 ||
+            webhookHistory.deliveriesDeleted > 0 ||
+            webhookHistory.eventsDeleted > 0 ||
+            rotatedSecrets > 0 ||
+            remainingSecrets > 0
+          ) {
+            workerLogger.info(
+              { deletedRuns, rotatedSecrets, remainingSecrets, ...webhookHistory },
+              'Relay retention and key rotation maintenance completed',
+            );
+          }
+        }
 
         consecutiveFailures = 0;
         metrics.consecutiveFailures.set(0);

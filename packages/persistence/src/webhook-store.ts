@@ -53,6 +53,70 @@ export class PostgresWebhookStore
     return rows.map(toDeliveryAttempt);
   }
 
+  async pruneHistory(input: {
+    readonly deliveriesBefore: string;
+    readonly eventsBefore: string;
+    readonly limit?: number;
+  }): Promise<{ readonly deliveriesDeleted: number; readonly eventsDeleted: number }> {
+    const limit = input.limit ?? 500;
+    const deliveriesBefore = new Date(input.deliveriesBefore);
+    const eventsBefore = new Date(input.eventsBefore);
+
+    if (
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 5_000 ||
+      Number.isNaN(deliveriesBefore.getTime()) ||
+      Number.isNaN(eventsBefore.getTime())
+    ) {
+      throw new RangeError('Webhook retention bounds are invalid');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const deletedDeliveries = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        WITH candidates AS (
+          SELECT id
+          FROM webhook_deliveries
+          WHERE status IN ('delivered', 'dead')
+            AND created_at < ${deliveriesBefore}
+          ORDER BY created_at ASC, id ASC
+          LIMIT ${limit}
+          FOR UPDATE SKIP LOCKED
+        )
+        DELETE FROM webhook_deliveries AS delivery
+        USING candidates
+        WHERE delivery.id = candidates.id
+        RETURNING delivery.id
+      `);
+
+      const deletedEvents = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        WITH candidates AS (
+          SELECT event.id
+          FROM outbox_events AS event
+          WHERE event.created_at < ${eventsBefore}
+            AND (event.dispatched_at IS NOT NULL OR event.dead_lettered_at IS NOT NULL)
+            AND NOT EXISTS (
+              SELECT 1
+              FROM webhook_deliveries AS delivery
+              WHERE delivery.event_id = event.id
+            )
+          ORDER BY event.created_at ASC, event.id ASC
+          LIMIT ${limit}
+          FOR UPDATE SKIP LOCKED
+        )
+        DELETE FROM outbox_events AS event
+        USING candidates
+        WHERE event.id = candidates.id
+        RETURNING event.id
+      `);
+
+      return {
+        deliveriesDeleted: deletedDeliveries.length,
+        eventsDeleted: deletedEvents.length,
+      };
+    });
+  }
+
   async getQueueDepths(): Promise<{
     readonly outboxPending: number;
     readonly outboxDeadLettered: number;
@@ -267,22 +331,38 @@ export class PostgresWebhookStore
         });
       }
 
-      const legacySecrets = new Map<string, string>();
+      const secretsBySubscription = new Map<string, string>();
+      const secretsToRotate = new Map<
+        string,
+        { readonly stored: string; readonly plaintext: string }
+      >();
 
       for (const row of claimed) {
-        if (!this.secretCipher.isEncrypted(row.secret)) {
-          legacySecrets.set(row.subscriptionId, row.secret);
+        if (secretsBySubscription.has(row.subscriptionId)) {
+          continue;
+        }
+
+        const plaintext = this.secretCipher.decrypt(row.secret);
+
+        secretsBySubscription.set(row.subscriptionId, plaintext);
+
+        if (this.secretCipher.needsRotation(row.secret)) {
+          secretsToRotate.set(row.subscriptionId, { stored: row.secret, plaintext });
         }
       }
 
-      for (const [subscriptionId, secret] of legacySecrets) {
+      for (const [subscriptionId, secret] of secretsToRotate) {
         await tx.webhookSubscription.updateMany({
-          where: { id: subscriptionId, secret },
-          data: { secret: this.secretCipher.encrypt(secret) },
+          where: { id: subscriptionId, secret: secret.stored },
+          data: { secret: this.secretCipher.encrypt(secret.plaintext) },
         });
       }
 
-      return claimed;
+      return claimed.map((row) => ({
+        ...row,
+        secret:
+          secretsBySubscription.get(row.subscriptionId) ?? this.secretCipher.decrypt(row.secret),
+      }));
     });
 
     return rows.map((row) => ({
@@ -291,7 +371,7 @@ export class PostgresWebhookStore
       event: RelayEventSchema.parse(parseJson(row.payload)),
       subscriptionId: row.subscriptionId,
       url: row.url,
-      secret: this.secretCipher.decrypt(row.secret),
+      secret: row.secret,
     }));
   }
 

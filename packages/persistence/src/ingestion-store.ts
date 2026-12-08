@@ -23,7 +23,8 @@ import type {
   CreateSyncRunInput,
   FinishSyncRunInput,
   IngestionStore,
-  RecoverStaleSyncRunsInput,
+  ResumeStaleSyncRunInput,
+  PruneSyncRunsInput,
   JobSearchFilter,
   JobSearchPage,
   StoredJobFilter,
@@ -148,18 +149,12 @@ export class PostgresIngestionStore implements IngestionStore {
     }
   }
 
-  async recoverStaleRuns(input: RecoverStaleSyncRunsInput): Promise<number> {
-    const limit = input.limit ?? 100;
-
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
-      throw new RangeError('Stale sync recovery limit must be between 1 and 1000');
-    }
-
+  async resumeStaleRun(input: ResumeStaleSyncRunInput): Promise<SyncRun | undefined> {
     const staleBefore = new Date(input.staleBefore);
-    const completedAt = new Date(input.completedAt);
+    const claimedAt = new Date(input.claimedAt);
 
-    if (Number.isNaN(staleBefore.getTime()) || Number.isNaN(completedAt.getTime())) {
-      throw new RangeError('Stale sync recovery timestamps must be valid ISO timestamps');
+    if (Number.isNaN(staleBefore.getTime()) || Number.isNaN(claimedAt.getTime())) {
+      throw new RangeError('Stale sync resume timestamps must be valid ISO timestamps');
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -171,55 +166,56 @@ export class PostgresIngestionStore implements IngestionStore {
           AND status = 'running'::sync_run_status
           AND updated_at <= ${staleBefore}
         ORDER BY updated_at ASC, id ASC
-        LIMIT ${limit}
+        LIMIT 1
         FOR UPDATE SKIP LOCKED
       `);
+      const staleRun = staleRuns[0];
 
-      for (const { id } of staleRuns) {
-        const updated = await tx.syncRun.update({
-          where: { id, status: 'running' },
-          data: {
-            status: 'failed',
-            updatedAt: completedAt,
-            completedAt,
-            failureCode: 'UNEXPECTED',
-            failureMessage: 'Sync run was recovered after its progress lease expired',
-            failureRetryable: true,
-          },
-        });
-        const syncRun = toSyncRun(updated);
-        const eventId = randomUUID();
-        const event = createSyncFailedEvent(
-          {
-            id: eventId,
-            occurredAt: input.completedAt,
-            correlationId: id,
-            aggregateId: id,
-          },
-          syncRun,
-        );
-        const outbox = createOutboxWrite({
-          event,
-          dedupeKey: `sync:${id}:${event.type}`,
-          createdAt: input.completedAt,
-        });
-
-        await tx.outboxEvent.create({
-          data: {
-            id: eventId,
-            eventType: outbox.event.type,
-            version: outbox.event.version,
-            aggregateType: outbox.event.aggregate.type,
-            aggregateId: id,
-            dedupeKey: outbox.dedupeKey,
-            payload: outbox.event as unknown as Prisma.InputJsonValue,
-            occurredAt: completedAt,
-          },
-        });
+      if (staleRun === undefined) {
+        return undefined;
       }
 
-      return staleRuns.length;
+      const updated = await tx.syncRun.update({
+        where: { id: staleRun.id, status: 'running' },
+        data: { updatedAt: claimedAt },
+      });
+
+      return toSyncRun(updated);
     });
+  }
+
+  async pruneRuns(input: PruneSyncRunsInput): Promise<number> {
+    const limit = input.limit ?? 500;
+    const olderThan = new Date(input.olderThan);
+
+    if (
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 5_000 ||
+      Number.isNaN(olderThan.getTime())
+    ) {
+      throw new RangeError('Sync run retention bounds are invalid');
+    }
+
+    const deleted = await this.prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
+      WITH candidates AS (
+        SELECT id
+        FROM sync_runs
+        WHERE (
+          (status <> 'running'::sync_run_status AND completed_at IS NOT NULL AND completed_at < ${olderThan})
+          OR (status = 'running'::sync_run_status AND updated_at < ${olderThan})
+        )
+        ORDER BY COALESCE(completed_at, updated_at) ASC, id ASC
+        LIMIT ${limit}
+        FOR UPDATE SKIP LOCKED
+      )
+      DELETE FROM sync_runs AS run
+      USING candidates
+      WHERE run.id = candidates.id
+      RETURNING run.id
+    `);
+
+    return deleted.length;
   }
 
   async commitPage(runId: string, input: CommitSyncPageInput): Promise<SyncRun> {

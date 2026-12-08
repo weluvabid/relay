@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { createSchema, createYoga } from 'graphql-yoga';
 import { GraphQLError, GraphQLScalarType, valueFromASTUntyped } from 'graphql';
+import type { ValidationRule } from 'graphql';
 
 import { typeDefs } from './graphql/schema.ts';
 import type { BoardStatus } from '@relay/discovery';
@@ -10,6 +11,7 @@ import type { RelayEventType } from '@relay/events';
 import type { RelayApplication } from '@relay/application';
 import { createRequestSignal, isNullish, pageResponse } from './shared/index.ts';
 import { requireWebhooks } from './graphql/context.ts';
+import { createGraphQLCostValidationRule } from './graphql/complexity.ts';
 import type { GraphQLContext } from './graphql/context.ts';
 import type { DiscoveryCandidateInput, DiscoveryMetadataInput } from './graphql/validation.ts';
 import {
@@ -430,6 +432,13 @@ export function createGraphQLHandler(
   return createYoga<GraphQLServerContext, GraphQLContext>({
     schema,
     graphqlEndpoint: '/graphql',
+    plugins: [
+      {
+        onValidate({ addValidationRule }: { addValidationRule: (rule: ValidationRule) => void }) {
+          addValidationRule(createGraphQLCostValidationRule());
+        },
+      },
+    ],
     graphiql: process.env.NODE_ENV !== 'production',
     context: ({ req, reply }) => ({
       application,

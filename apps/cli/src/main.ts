@@ -19,7 +19,9 @@ import {
   PostgresIngestionStore,
   PostgresWebhookStore,
   createPrismaClient,
+  parseWebhookSecretPreviousKeys,
 } from '@relay/persistence';
+import type { WebhookSecretCipherOptions } from '@relay/persistence';
 
 import { parseInvocation } from './arguments.ts';
 import { writeResult } from './output.ts';
@@ -121,12 +123,13 @@ function writeError(error: unknown, json: boolean): number {
 function createApplication(
   prisma: ReturnType<typeof createPrismaClient>,
   webhookSecretEncryptionKey: string,
+  secretCipherOptions: WebhookSecretCipherOptions,
 ): RelayApplication {
   return new RelayApplication({
     adapters: createDefaultAdapters(),
     boardRegistry: new PostgresBoardRegistry(prisma),
     ingestionStore: new PostgresIngestionStore(prisma),
-    webhookStore: new PostgresWebhookStore(prisma, webhookSecretEncryptionKey),
+    webhookStore: new PostgresWebhookStore(prisma, webhookSecretEncryptionKey, secretCipherOptions),
   });
 }
 
@@ -207,7 +210,12 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       );
     }
 
-    const application = createApplication(prisma, webhookSecretEncryptionKey);
+    const application = createApplication(prisma, webhookSecretEncryptionKey, {
+      activeKeyId: process.env.WEBHOOK_SECRET_ENCRYPTION_KEY_ID?.trim() || 'primary',
+      previousKeys: parseWebhookSecretPreviousKeys(
+        process.env.WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS ?? '',
+      ),
+    });
     const command = invocation.command;
     const subcommand = invocation.subcommand;
 

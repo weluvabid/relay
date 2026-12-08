@@ -16,7 +16,7 @@ openssl rand -base64 32
 pnpm check
 ```
 
-The API and worker require the same `WEBHOOK_SECRET_ENCRYPTION_KEY` to encrypt webhook signing secrets at rest and decrypt them for delivery. Host-run API defaults to loopback and does not require an API token. The local Compose stack also disables API bearer authentication and publishes the API only on `127.0.0.1`; it is intended for local development, not network-facing deployment. For any non-loopback deployment, keep `API_AUTH_MODE=auto` and configure `API_AUTH_TOKEN` with at least 32 random characters (for example, `openssl rand -hex 32`). Send it as `Authorization: Bearer $API_AUTH_TOKEN` for REST, GraphQL and API metrics requests.
+The API, worker, and CLI use the same active webhook encryption key (`WEBHOOK_SECRET_ENCRYPTION_KEY`) and key ID (`WEBHOOK_SECRET_ENCRYPTION_KEY_ID`). Webhook secrets are stored in authenticated, versioned AES-256-GCM envelopes. To rotate keys, generate a new 32-byte key and new key ID, set them as the active key on the API, worker, and CLI, and place the old key in `WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS` as `old-id=old-base64-key`. The worker re-encrypts stored secrets in bounded batches during maintenance. Always change the key ID when changing key material. Keep previous keys configured until the worker logs `Webhook secret key rotation completed`; then remove the previous key. Legacy v1 envelopes without key IDs are decrypted by trying the configured key ring and are rewritten as v2. Host-run API defaults to loopback and does not require an API token. The local Compose stack also disables API bearer authentication and publishes the API only on `127.0.0.1`; it is intended for local development, not network-facing deployment. For any non-loopback deployment, keep `API_AUTH_MODE=auto` and configure `API_AUTH_TOKEN` with at least 32 random characters (for example, `openssl rand -hex 32`). Send it as `Authorization: Bearer $API_AUTH_TOKEN` for REST, GraphQL and API metrics requests.
 
 `pnpm check` runs unit tests, the adapter readiness suite, and PostgreSQL integration tests. The integration runner starts only the Compose PostgreSQL service, creates `relay_test` if it does not exist, applies migrations to that database, and runs the integration test. It does not use the development database or start the API/worker.
 
@@ -141,3 +141,11 @@ Keep these values in `.env` or your deployment secret manager. Do not commit pop
 ## Prisma Postgres
 
 For a remote Prisma Postgres environment, replace `DATABASE_URL` with the pooled application URL and `DIRECT_URL` with the direct connection URL. Prisma migrations must use the direct URL; do not point migrations at a transaction pooler. The Compose stack deliberately overrides both variables to use its local PostgreSQL service.
+
+## Reliability maintenance
+
+The worker runs bounded maintenance every minute by default. It resumes a sync run after five minutes without progress from its persisted `nextCursor` when that board is synced again, prunes completed and abandoned running sync runs after 30 days, prunes delivered/dead webhook deliveries after 30 days, and prunes dispatched/dead-lettered outbox events after 30 days. Pending, retrying, leased, or otherwise non-terminal webhook work is never removed by retention. Retention windows and the maintenance interval can be changed with `SYNC_RUN_RETENTION_DAYS`, `WEBHOOK_DELIVERY_RETENTION_DAYS`, `OUTBOX_EVENT_RETENTION_DAYS`, and `WORKER_MAINTENANCE_INTERVAL_MS`.
+
+API shutdown is bounded by `API_SHUTDOWN_TIMEOUT_MS` (30 seconds by default). Compose allows 40 seconds for the API container to stop so the process deadline can fire before Docker's stop deadline.
+
+PostgreSQL reliability/load checks run through the isolated integration database. Run `pnpm test:load` to include the 1,000-job ingestion and webhook outbox/delivery workload in addition to the normal integration suite.

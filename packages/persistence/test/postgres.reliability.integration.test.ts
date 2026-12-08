@@ -1,0 +1,500 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+
+import { createBoardVerifiedEvent } from '@relay/events';
+import type { ATSProvider } from '@relay/domain';
+import type { Prisma } from '../generated/prisma/client.ts';
+
+import { PostgresIngestionStore, PostgresWebhookStore, createPrismaClient } from '../src/index.ts';
+
+const databaseUrl = process.env.RELAY_TEST_DATABASE_URL;
+
+if (databaseUrl === undefined || databaseUrl.trim() === '') {
+  throw new Error(
+    'RELAY_TEST_DATABASE_URL is required. Run this test through pnpm test:integration.',
+  );
+}
+
+const provider: ATSProvider = 'lever';
+
+function createChildSource(clientUrl: string, storeUrl: string, boardId: string): string {
+  return `
+    import { createPrismaClient } from ${JSON.stringify(clientUrl)};
+    import { PostgresIngestionStore } from ${JSON.stringify(storeUrl)};
+    const prisma = createPrismaClient(process.env.RELAY_TEST_DATABASE_URL);
+    try {
+      const store = new PostgresIngestionStore(prisma);
+      const run = await store.tryCreateRun({
+        provider: 'lever',
+        boardId: ${JSON.stringify(boardId)},
+        startedAt: new Date().toISOString(),
+      });
+      process.stdout.write(run === undefined ? 'busy' : 'created');
+    } finally {
+      await prisma.$disconnect();
+    }
+  `;
+}
+
+function createResumeChildSource(clientUrl: string, storeUrl: string, boardId: string): string {
+  return `
+    import { createPrismaClient } from ${JSON.stringify(clientUrl)};
+    import { PostgresIngestionStore } from ${JSON.stringify(storeUrl)};
+    const prisma = createPrismaClient(process.env.RELAY_TEST_DATABASE_URL);
+    try {
+      const store = new PostgresIngestionStore(prisma);
+      const run = await store.resumeStaleRun({
+        provider: 'lever',
+        boardId: ${JSON.stringify(boardId)},
+        staleBefore: new Date(Date.now() - 5 * 60_000).toISOString(),
+        claimedAt: new Date().toISOString(),
+      });
+      process.stdout.write(run === undefined ? 'busy' : 'resumed');
+    } finally {
+      await prisma.$disconnect();
+    }
+  `;
+}
+
+async function runChild(source: string): Promise<string> {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', source], {
+    cwd: process.cwd(),
+    env: { ...process.env, DATABASE_URL: databaseUrl, DIRECT_URL: databaseUrl },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+
+  if (child.stdout === null || child.stderr === null) {
+    throw new Error('Unable to capture concurrent worker process output');
+  }
+
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  const timeout = setTimeout(() => child.kill('SIGKILL'), 15_000);
+
+  try {
+    const [code] = await once(child, 'close');
+
+    if (code !== 0) {
+      throw new Error(`Concurrent worker exited with ${code}: ${stderr}`);
+    }
+
+    return stdout;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+await test(
+  'PostgreSQL resumes stale sync runs from their checkpoint and prunes terminal sync history',
+  { timeout: 30_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const store = new PostgresIngestionStore(prisma);
+    const boardId = `recovery-${randomUUID()}`;
+    const now = new Date();
+    const staleAt = new Date(now.getTime() - 60 * 60_000);
+    const expiredAt = new Date(now.getTime() - 45 * 86_400_000);
+    const runIds: string[] = [];
+
+    try {
+      await prisma.board.create({
+        data: {
+          provider,
+          boardId,
+          providerBoardId: boardId,
+          source: 'manual',
+          status: 'verified',
+          createdAt: expiredAt,
+          updatedAt: expiredAt,
+        },
+      });
+
+      const staleRun = await store.createRun({
+        provider,
+        boardId,
+        startedAt: staleAt.toISOString(),
+      });
+
+      runIds.push(staleRun.id);
+      await store.commitPage(staleRun.id, {
+        jobs: [],
+        nextCursor: 'persisted-next-page',
+        committedAt: staleAt.toISOString(),
+      });
+      const resumed = await store.resumeStaleRun({
+        provider,
+        boardId,
+        staleBefore: new Date(now.getTime() - 5 * 60_000).toISOString(),
+        claimedAt: now.toISOString(),
+      });
+
+      assert.equal(resumed?.id, staleRun.id);
+      assert.equal(resumed?.nextCursor, 'persisted-next-page');
+      assert.equal((await store.getRun(staleRun.id))?.status, 'running');
+      assert.equal((await store.getRun(staleRun.id))?.updatedAt, now.toISOString());
+
+      // A board can have only one running sync. Complete the recovered run
+      // before creating the separate retention fixtures for this same board.
+      await store.finishRun(staleRun.id, {
+        status: 'succeeded',
+        completedAt: now.toISOString(),
+      });
+
+      const expiredRun = await store.createRun({
+        provider,
+        boardId,
+        startedAt: expiredAt.toISOString(),
+      });
+
+      runIds.push(expiredRun.id);
+      await store.finishRun(expiredRun.id, {
+        status: 'succeeded',
+        completedAt: new Date(expiredAt.getTime() + 1_000).toISOString(),
+      });
+
+      const abandonedRun = await store.createRun({
+        provider,
+        boardId,
+        startedAt: expiredAt.toISOString(),
+      });
+
+      runIds.push(abandonedRun.id);
+
+      const deletedRuns = await store.pruneRuns({
+        olderThan: new Date(now.getTime() - 30 * 86_400_000).toISOString(),
+      });
+
+      assert.ok(deletedRuns >= 2);
+      assert.equal(await store.getRun(expiredRun.id), undefined);
+      assert.equal(await store.getRun(abandonedRun.id), undefined);
+      assert.equal((await store.getRun(staleRun.id)) !== undefined, true);
+    } finally {
+      await prisma.outboxEvent.deleteMany({ where: { aggregateId: { in: runIds } } });
+      await prisma.syncRun.deleteMany({ where: { provider, boardId } });
+      await prisma.board.deleteMany({ where: { provider, boardId } });
+      await prisma.$disconnect();
+    }
+  },
+);
+
+await test(
+  'PostgreSQL webhook retention deletes terminal history but preserves pending deliveries',
+  { timeout: 30_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const key = Buffer.alloc(32, 31).toString('base64');
+    const store = new PostgresWebhookStore(prisma, key);
+    const subscriptionId = randomUUID();
+    const oldEventId = randomUUID();
+    const pendingEventId = randomUUID();
+    const recentDeliveryEventId = randomUUID();
+    const oldAt = new Date('2020-01-01T00:00:00.000Z');
+    const timestamp = oldAt.toISOString();
+
+    const createEvent = (id: string) =>
+      createBoardVerifiedEvent(
+        { id, occurredAt: timestamp, aggregateId: `retention:${id}` },
+        { provider, boardId: id, status: 'verified' },
+      );
+    const createOutbox = async (eventId: string) => {
+      const event = createEvent(eventId);
+
+      await prisma.outboxEvent.create({
+        data: {
+          id: event.id,
+          eventType: event.type,
+          version: event.version,
+          aggregateType: event.aggregate.type,
+          aggregateId: event.aggregate.id,
+          dedupeKey: `retention:${event.id}`,
+          payload: event as unknown as Prisma.InputJsonValue,
+          occurredAt: oldAt,
+          createdAt: oldAt,
+          dispatchedAt: oldAt,
+        },
+      });
+    };
+
+    try {
+      await prisma.webhookSubscription.create({
+        data: {
+          id: subscriptionId,
+          url: 'https://receiver.example/hooks',
+          secret: 'enc:v2:fixture:invalid',
+          eventTypes: ['board.verified'],
+          enabled: true,
+          createdAt: oldAt,
+          updatedAt: oldAt,
+        },
+      });
+      await createOutbox(oldEventId);
+      await createOutbox(pendingEventId);
+      await createOutbox(recentDeliveryEventId);
+      await prisma.webhookDelivery.createMany({
+        data: [
+          {
+            id: randomUUID(),
+            eventId: oldEventId,
+            subscriptionId,
+            status: 'delivered',
+            createdAt: oldAt,
+            deliveredAt: oldAt,
+          },
+          {
+            id: randomUUID(),
+            eventId: pendingEventId,
+            subscriptionId,
+            status: 'pending',
+            createdAt: oldAt,
+          },
+          {
+            id: randomUUID(),
+            eventId: recentDeliveryEventId,
+            subscriptionId,
+            status: 'delivered',
+            createdAt: new Date('2022-01-01T00:00:00.000Z'),
+            deliveredAt: new Date('2022-01-01T00:00:00.000Z'),
+          },
+        ],
+      });
+
+      const result = await store.pruneHistory({
+        deliveriesBefore: '2021-01-01T00:00:00.000Z',
+        eventsBefore: '2021-01-01T00:00:00.000Z',
+      });
+
+      assert.equal(result.deliveriesDeleted, 1);
+      assert.equal(result.eventsDeleted, 1);
+      assert.equal(await prisma.outboxEvent.findUnique({ where: { id: oldEventId } }), null);
+      assert.notEqual(await prisma.outboxEvent.findUnique({ where: { id: pendingEventId } }), null);
+      assert.equal(await prisma.webhookDelivery.count({ where: { eventId: pendingEventId } }), 1);
+      assert.notEqual(
+        await prisma.outboxEvent.findUnique({ where: { id: recentDeliveryEventId } }),
+        null,
+      );
+      assert.equal(
+        await prisma.webhookDelivery.count({ where: { eventId: recentDeliveryEventId } }),
+        1,
+      );
+    } finally {
+      await prisma.webhookSubscription.deleteMany({ where: { id: subscriptionId } });
+      await prisma.outboxEvent.deleteMany({
+        where: { id: { in: [oldEventId, pendingEventId, recentDeliveryEventId] } },
+      });
+      await prisma.$disconnect();
+    }
+  },
+);
+
+await test(
+  'PostgreSQL admits only one sync run across independent Node processes',
+  { timeout: 60_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const boardId = `multiprocess-${randomUUID()}`;
+    const clientUrl = new URL('../src/client.ts', import.meta.url).href;
+    const storeUrl = new URL('../src/ingestion-store.ts', import.meta.url).href;
+
+    try {
+      await prisma.board.create({
+        data: {
+          provider,
+          boardId,
+          providerBoardId: boardId,
+          source: 'manual',
+          status: 'verified',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      });
+
+      const source = createChildSource(clientUrl, storeUrl, boardId);
+      const results = await Promise.all(Array.from({ length: 4 }, () => runChild(source)));
+
+      assert.equal(results.filter((result) => result === 'created').length, 1);
+      assert.equal(results.filter((result) => result === 'busy').length, 3);
+      assert.equal(
+        await prisma.syncRun.count({ where: { provider, boardId, status: 'running' } }),
+        1,
+      );
+
+      await prisma.syncRun.deleteMany({ where: { provider, boardId } });
+      await prisma.syncRun.create({
+        data: {
+          id: randomUUID(),
+          provider,
+          boardId,
+          status: 'running',
+          startedAt: new Date(Date.now() - 60 * 60_000),
+          updatedAt: new Date(Date.now() - 60 * 60_000),
+        },
+      });
+      const resumeSource = createResumeChildSource(clientUrl, storeUrl, boardId);
+      const resumeResults = await Promise.all(
+        Array.from({ length: 4 }, () => runChild(resumeSource)),
+      );
+
+      assert.equal(resumeResults.filter((result) => result === 'resumed').length, 1);
+      assert.equal(resumeResults.filter((result) => result === 'busy').length, 3);
+      assert.equal(
+        await prisma.syncRun.count({ where: { provider, boardId, status: 'running' } }),
+        1,
+      );
+    } finally {
+      await prisma.syncRun.deleteMany({ where: { provider, boardId } });
+      await prisma.board.deleteMany({ where: { provider, boardId } });
+      await prisma.$disconnect();
+    }
+  },
+);
+
+await test(
+  'PostgreSQL webhook secret rotation re-encrypts stored subscriptions in bounded batches',
+  { timeout: 30_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const oldKey = Buffer.alloc(32, 51).toString('base64');
+    const newKey = Buffer.alloc(32, 52).toString('base64');
+    const oldStore = new PostgresWebhookStore(prisma, oldKey, { activeKeyId: 'previous' });
+    const newStore = new PostgresWebhookStore(prisma, newKey, {
+      activeKeyId: 'current',
+      previousKeys: { previous: oldKey },
+    });
+    let subscriptionId: string | undefined;
+
+    try {
+      const subscription = await oldStore.create({
+        url: 'https://rotation-receiver.example/hooks',
+        eventTypes: ['board.verified'],
+        enabled: true,
+        secret: 'whsec_rotate-me',
+      });
+
+      subscriptionId = subscription.id;
+
+      assert.equal(await newStore.rotateStoredSecrets(10), 1);
+      const stored = await prisma.webhookSubscription.findUnique({
+        where: { id: subscription.id },
+        select: { secret: true },
+      });
+
+      assert.ok(stored?.secret.startsWith('enc:v2:current:'));
+      assert.equal(await newStore.rotateStoredSecrets(10), 0);
+      assert.equal(await newStore.countSecretsNeedingRotation(), 0);
+    } finally {
+      if (subscriptionId !== undefined) {
+        await prisma.webhookSubscription.deleteMany({ where: { id: subscriptionId } });
+      }
+
+      await prisma.$disconnect();
+    }
+  },
+);
+
+await test(
+  'PostgreSQL outbox dispatch and webhook delivery leases are exclusive across processes',
+  { timeout: 60_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const key = Buffer.alloc(32, 61).toString('base64');
+    const store = new PostgresWebhookStore(prisma, key);
+    let subscriptionId: string | undefined;
+    const eventId = randomUUID();
+    const occurredAt = '2000-01-01T00:00:00.000Z';
+    const event = createBoardVerifiedEvent(
+      { id: eventId, occurredAt, aggregateId: `multi-process:${eventId}` },
+      { provider, boardId: eventId, status: 'verified' },
+    );
+    const clientUrl = new URL('../src/client.ts', import.meta.url).href;
+    const storeUrl = new URL('../src/webhook-store.ts', import.meta.url).href;
+
+    const createWorkerSource = (action: 'dispatch' | 'claim', workerId: string): string => `
+      import { createPrismaClient } from ${JSON.stringify(clientUrl)};
+      import { PostgresWebhookStore } from ${JSON.stringify(storeUrl)};
+      const prisma = createPrismaClient(process.env.RELAY_TEST_DATABASE_URL);
+      try {
+        const store = new PostgresWebhookStore(prisma, ${JSON.stringify(key)});
+        const result = ${
+          action === 'dispatch'
+            ? `await store.dispatchOutbox(${JSON.stringify(workerId)}, 1, 60_000);`
+            : `await store.claimDeliveries(${JSON.stringify(workerId)}, 1, 60_000);`
+        }
+        process.stdout.write(String(${action === 'dispatch' ? 'result' : 'result.length'}));
+      } finally {
+        await prisma.$disconnect();
+      }
+    `;
+
+    try {
+      const subscription = await store.create({
+        url: 'https://multi-process-receiver.example/hooks',
+        secret: 'multi-process-secret',
+        eventTypes: ['board.verified'],
+        enabled: true,
+      });
+
+      subscriptionId = subscription.id;
+      await prisma.outboxEvent.create({
+        data: {
+          id: event.id,
+          eventType: event.type,
+          version: event.version,
+          aggregateType: event.aggregate.type,
+          aggregateId: event.aggregate.id,
+          dedupeKey: `multi-process:${event.id}`,
+          payload: event as unknown as Prisma.InputJsonValue,
+          occurredAt: new Date(event.occurredAt),
+          createdAt: new Date(event.occurredAt),
+        },
+      });
+
+      const dispatchResults = await Promise.all(
+        Array.from({ length: 4 }, (_, index) =>
+          runChild(createWorkerSource('dispatch', `dispatch-${index}-${event.id}`)),
+        ),
+      );
+
+      assert.equal(
+        dispatchResults.reduce((total, value) => total + Number(value), 0),
+        1,
+      );
+
+      const claimResults = await Promise.all(
+        Array.from({ length: 4 }, (_, index) =>
+          runChild(createWorkerSource('claim', `claim-${index}-${event.id}`)),
+        ),
+      );
+
+      assert.equal(
+        claimResults.reduce((total, value) => total + Number(value), 0),
+        1,
+      );
+      assert.equal(
+        await prisma.webhookDelivery.count({ where: { eventId, status: 'delivering' } }),
+        1,
+      );
+      assert.equal(
+        await prisma.webhookDeliveryAttempt.count({ where: { delivery: { is: { eventId } } } }),
+        1,
+      );
+    } finally {
+      if (subscriptionId !== undefined) {
+        await prisma.webhookSubscription.deleteMany({ where: { id: subscriptionId } });
+      }
+
+      await prisma.outboxEvent.deleteMany({ where: { id: eventId } });
+      await prisma.$disconnect();
+    }
+  },
+);

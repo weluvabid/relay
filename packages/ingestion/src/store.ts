@@ -17,11 +17,15 @@ export interface CreateSyncRunInput {
   readonly startedAt: string;
 }
 
-export interface RecoverStaleSyncRunsInput {
+export interface ResumeStaleSyncRunInput {
   readonly provider: ATSProvider;
   readonly boardId: string;
   readonly staleBefore: string;
-  readonly completedAt: string;
+  readonly claimedAt: string;
+}
+
+export interface PruneSyncRunsInput {
+  readonly olderThan: string;
   readonly limit?: number;
 }
 
@@ -74,7 +78,8 @@ export interface StoredJobFilter {
 export interface IngestionStore {
   createRun(input: CreateSyncRunInput): Promise<SyncRun>;
   tryCreateRun(input: CreateSyncRunInput): Promise<SyncRun | undefined>;
-  recoverStaleRuns(input: RecoverStaleSyncRunsInput): Promise<number>;
+  resumeStaleRun(input: ResumeStaleSyncRunInput): Promise<SyncRun | undefined>;
+  pruneRuns(input: PruneSyncRunsInput): Promise<number>;
   /**
    * Atomically upserts a page and advances its opaque pagination checkpoint.
    * Implementations must make repeated commits for the same run cursor idempotent.
@@ -140,21 +145,15 @@ export class InMemoryIngestionStore implements IngestionStore {
     return run;
   }
 
-  async recoverStaleRuns(input: RecoverStaleSyncRunsInput): Promise<number> {
+  async resumeStaleRun(input: ResumeStaleSyncRunInput): Promise<SyncRun | undefined> {
     const staleBefore = Date.parse(input.staleBefore);
-    const limit = input.limit ?? 100;
+    const claimedAt = Date.parse(input.claimedAt);
 
-    if (
-      !Number.isFinite(staleBefore) ||
-      !Number.isFinite(Date.parse(input.completedAt)) ||
-      !Number.isSafeInteger(limit) ||
-      limit < 1 ||
-      limit > 1_000
-    ) {
-      throw new RangeError('Stale sync recovery bounds are invalid');
+    if (!Number.isFinite(staleBefore) || !Number.isFinite(claimedAt)) {
+      throw new RangeError('Stale sync resume timestamps are invalid');
     }
 
-    const staleRuns = [...this.runs.values()]
+    const staleRun = [...this.runs.values()]
       .filter(
         (run) =>
           run.provider === input.provider &&
@@ -162,27 +161,45 @@ export class InMemoryIngestionStore implements IngestionStore {
           run.status === 'running' &&
           Date.parse(run.updatedAt) <= staleBefore,
       )
-      .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
-      .slice(0, limit);
+      .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))[0];
 
-    for (const run of staleRuns) {
-      this.runs.set(
-        run.id,
-        SyncRunSchema.parse({
-          ...run,
-          status: 'failed',
-          updatedAt: input.completedAt,
-          completedAt: input.completedAt,
-          failure: {
-            code: 'UNEXPECTED',
-            message: 'Sync run was recovered after its progress lease expired',
-            retryable: true,
-          },
-        }),
-      );
+    if (staleRun === undefined) {
+      return undefined;
     }
 
-    return staleRuns.length;
+    const resumed = SyncRunSchema.parse({ ...staleRun, updatedAt: input.claimedAt });
+
+    this.runs.set(resumed.id, resumed);
+
+    return resumed;
+  }
+
+  async pruneRuns(input: PruneSyncRunsInput): Promise<number> {
+    const olderThan = Date.parse(input.olderThan);
+    const limit = input.limit ?? 500;
+
+    if (!Number.isFinite(olderThan) || !Number.isSafeInteger(limit) || limit < 1 || limit > 5_000) {
+      throw new RangeError('Sync run retention bounds are invalid');
+    }
+
+    const expired = [...this.runs.values()]
+      .filter((run) =>
+        run.status === 'running'
+          ? Date.parse(run.updatedAt) < olderThan
+          : run.completedAt !== undefined && Date.parse(run.completedAt) < olderThan,
+      )
+      .sort((left, right) =>
+        (left.completedAt ?? left.updatedAt).localeCompare(right.completedAt ?? right.updatedAt),
+      )
+      .slice(0, limit);
+
+    for (const run of expired) {
+      this.runs.delete(run.id);
+      this.committedPages.delete(run.id);
+      this.uniqueJobKeys.delete(run.id);
+    }
+
+    return expired.length;
   }
 
   async commitPage(runId: string, input: CommitSyncPageInput): Promise<SyncRun> {

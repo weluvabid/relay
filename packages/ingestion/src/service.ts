@@ -136,18 +136,19 @@ export class IngestionService {
             Date.parse(startedAt) - DEFAULT_STALE_SYNC_RUN_TIMEOUT_MS,
           ).toISOString();
 
-          await this.store.recoverStaleRuns({
+          const resumedRun = await this.store.resumeStaleRun({
             provider: input.provider,
             boardId: input.boardId,
             staleBefore,
-            completedAt: startedAt,
+            claimedAt: startedAt,
           });
-
-          const run = await this.store.tryCreateRun({
-            provider: input.provider,
-            boardId: input.boardId,
-            startedAt,
-          });
+          const run =
+            resumedRun ??
+            (await this.store.tryCreateRun({
+              provider: input.provider,
+              boardId: input.boardId,
+              startedAt,
+            }));
 
           if (run === undefined) {
             return failedWithoutRun(input, {
@@ -240,8 +241,8 @@ export class IngestionService {
     initialRun: SyncRun,
     signal: AbortSignal,
   ): Promise<SyncBoardResult> {
-    let cursor: string | undefined;
-    const seenCursors = new Set<string>();
+    let cursor: string | undefined = initialRun.nextCursor;
+    const seenCursors = new Set<string>(cursor === undefined ? [] : [cursor]);
     let run = initialRun;
 
     try {

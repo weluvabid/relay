@@ -12,16 +12,25 @@ import {
   PostgresIngestionStore,
   PostgresWebhookStore,
   createPrismaClient,
+  parseWebhookSecretPreviousKeys,
 } from '@relay/persistence';
 
 import { createApiServer } from './server.ts';
 import { resolveApiAuthToken } from './auth.ts';
+import { closeWithDeadline } from './lifecycle.ts';
 
 const EnvironmentSchema = z.object({
   HOST: z.string().min(1).default('127.0.0.1'),
   API_AUTH_TOKEN: z.string().trim().min(32).optional(),
   API_AUTH_MODE: z.enum(['auto', 'disabled']).default('auto'),
   WEBHOOK_SECRET_ENCRYPTION_KEY: z.string().trim().min(43),
+  WEBHOOK_SECRET_ENCRYPTION_KEY_ID: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/u)
+    .default('primary'),
+  WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS: z.string().default(''),
+  API_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(30_000).default(30_000),
   RELAY_SEARCH_CURSOR_SECRET: z.string().trim().min(32),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
@@ -54,6 +63,12 @@ async function main(): Promise<void> {
     const webhookStore = new PostgresWebhookStore(
       prisma,
       environment.WEBHOOK_SECRET_ENCRYPTION_KEY,
+      {
+        activeKeyId: environment.WEBHOOK_SECRET_ENCRYPTION_KEY_ID,
+        previousKeys: parseWebhookSecretPreviousKeys(
+          environment.WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS,
+        ),
+      },
     );
     const application = new RelayApplication({
       adapters,
@@ -90,10 +105,24 @@ async function main(): Promise<void> {
       server?.log.info({ signal }, 'Shutting down Relay API');
 
       try {
-        await server?.close();
+        const activeServer = server;
+
+        if (activeServer !== undefined) {
+          await closeWithDeadline(
+            () => activeServer.close(),
+            environment.API_SHUTDOWN_TIMEOUT_MS,
+            () => {
+              logger.fatal(
+                { timeoutMs: environment.API_SHUTDOWN_TIMEOUT_MS },
+                'API shutdown deadline exceeded; terminating process',
+              );
+              process.exit(1);
+            },
+          );
+        }
       } catch (error) {
         server?.log.error({ err: error }, 'Relay API shutdown failed');
-        process.exitCode = 1;
+        process.exit(1);
       }
     };
 
@@ -104,9 +133,19 @@ async function main(): Promise<void> {
       await shutdown('SIGTERM');
     });
   } catch (error) {
-    if (server !== undefined) {
-      await server.close().catch((closeError: unknown) => {
+    const activeServer = server;
+
+    if (activeServer !== undefined) {
+      await closeWithDeadline(
+        () => activeServer.close(),
+        environment.API_SHUTDOWN_TIMEOUT_MS,
+        () => {
+          logger.fatal('API startup cleanup exceeded its shutdown deadline');
+          process.exit(1);
+        },
+      ).catch((closeError: unknown) => {
         logger.error({ err: closeError }, 'Relay API cleanup after startup failure failed');
+        process.exit(1);
       });
     } else {
       await prisma.$disconnect().catch((disconnectError: unknown) => {
