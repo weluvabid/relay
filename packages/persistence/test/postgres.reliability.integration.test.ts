@@ -133,6 +133,12 @@ await test(
         nextCursor: 'persisted-next-page',
         committedAt: staleAt.toISOString(),
       });
+      // Page commits renew leases using PostgreSQL time. Explicitly expire this
+      // fixture after checkpointing so the recovery test exercises a stale run.
+      await prisma.syncRun.update({
+        where: { id: staleRun.id },
+        data: { updatedAt: staleAt },
+      });
       const resumed = await store.resumeStaleRun({
         provider,
         boardId,
@@ -159,8 +165,17 @@ await test(
         }),
         /lease was lost/u,
       );
-      assert.equal((await store.getRun(staleRun.id))?.status, 'running');
-      assert.equal((await store.getRun(staleRun.id))?.updatedAt, now.toISOString());
+      const recoveredRun = await store.getRun(staleRun.id);
+
+      assert.equal(recoveredRun?.status, 'running');
+      assert.ok(recoveredRun !== undefined);
+      const [databaseClock] = await prisma.$queryRaw<{ now: Date }[]>`
+        SELECT clock_timestamp() AS now
+      `;
+
+      assert.ok(databaseClock !== undefined);
+      assert.ok(Date.parse(recoveredRun.updatedAt) <= databaseClock.now.getTime());
+      assert.ok(Date.parse(recoveredRun.updatedAt) > databaseClock.now.getTime() - 60_000);
 
       // A board can have only one running sync. Complete the recovered run
       // before creating the separate retention fixtures for this same board.
@@ -169,6 +184,24 @@ await test(
         status: 'succeeded',
         completedAt: now.toISOString(),
       });
+      // A terminal run must still report lost ownership to the reclaimed worker,
+      // rather than masking the fencing failure with its terminal status.
+      await assert.rejects(
+        store.commitPage(staleRun.id, {
+          leaseGeneration: staleRun.leaseGeneration,
+          jobs: [],
+          committedAt: now.toISOString(),
+        }),
+        /lease was lost/u,
+      );
+      await assert.rejects(
+        store.finishRun(staleRun.id, {
+          leaseGeneration: staleRun.leaseGeneration,
+          status: 'succeeded',
+          completedAt: now.toISOString(),
+        }),
+        /lease was lost/u,
+      );
 
       const expiredRun = await store.createRun({
         provider,
@@ -190,6 +223,13 @@ await test(
       });
 
       runIds.push(abandonedRun.id);
+      // New runs receive their lease timestamp from PostgreSQL's clock,
+      // independently of the historical startedAt supplied by this fixture.
+      // Age the row explicitly so retention exercises the stale-running branch.
+      await prisma.syncRun.update({
+        where: { id: abandonedRun.id },
+        data: { updatedAt: expiredAt },
+      });
 
       const deletedRuns = await store.pruneRuns({
         olderThan: new Date(now.getTime() - 30 * 86_400_000).toISOString(),
@@ -202,6 +242,105 @@ await test(
     } finally {
       await prisma.outboxEvent.deleteMany({ where: { aggregateId: { in: runIds } } });
       await prisma.syncRun.deleteMany({ where: { provider, boardId } });
+      await prisma.board.deleteMany({ where: { provider, boardId } });
+      await prisma.$disconnect();
+    }
+  },
+);
+
+await test(
+  'PostgreSQL uses its own clock for sync lease creation, renewal and stale reclamation',
+  { timeout: 30_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const store = new PostgresIngestionStore(prisma);
+    const boardId = `lease-clock-${randomUUID()}`;
+    let runId: string | undefined;
+
+    try {
+      const [databaseClock] = await prisma.$queryRaw<{ now: Date }[]>`
+        SELECT clock_timestamp() AS now
+      `;
+
+      assert.ok(databaseClock !== undefined);
+      const now = databaseClock.now;
+      const appClockBehind = new Date(now.getTime() - 10 * 60_000);
+
+      await prisma.board.create({
+        data: {
+          provider,
+          boardId,
+          providerBoardId: boardId,
+          source: 'manual',
+          status: 'verified',
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+
+      const run = await store.createRun({
+        provider,
+        boardId,
+        startedAt: appClockBehind.toISOString(),
+      });
+
+      runId = run.id;
+
+      // A caller clock ten minutes behind must not create an immediately stale lease.
+      assert.ok(Date.parse(run.updatedAt) > now.getTime() - 60_000);
+      const notStaleAtCreation = await store.resumeStaleRun({
+        provider,
+        boardId,
+        staleBefore: new Date(now.getTime() - 5 * 60_000).toISOString(),
+        claimedAt: now.toISOString(),
+      });
+
+      assert.equal(notStaleAtCreation, undefined);
+
+      // Page event timestamps remain caller-supplied, but lease heartbeats use DB time.
+      await store.commitPage(run.id, {
+        leaseGeneration: run.leaseGeneration,
+        jobs: [],
+        committedAt: appClockBehind.toISOString(),
+      });
+      const afterPage = await store.getRun(run.id);
+
+      assert.ok(afterPage !== undefined);
+      assert.ok(Date.parse(afterPage.updatedAt) > now.getTime() - 60_000);
+
+      // Simulate a genuinely expired lease, then reclaim it from a caller whose
+      // clock is still ten minutes behind. The renewed lease must use DB time.
+      await prisma.syncRun.update({
+        where: { id: run.id },
+        data: { updatedAt: appClockBehind },
+      });
+      const staleCallerNow = appClockBehind;
+      const resumed = await store.resumeStaleRun({
+        provider,
+        boardId,
+        staleBefore: new Date(staleCallerNow.getTime() - 5 * 60_000).toISOString(),
+        claimedAt: staleCallerNow.toISOString(),
+      });
+
+      assert.equal(resumed?.id, run.id);
+      assert.ok(resumed !== undefined);
+      assert.equal(resumed.leaseGeneration, run.leaseGeneration + 1);
+      assert.ok(Date.parse(resumed.updatedAt) > now.getTime() - 60_000);
+
+      const notStaleAfterReclaim = await store.resumeStaleRun({
+        provider,
+        boardId,
+        staleBefore: new Date(now.getTime() - 5 * 60_000).toISOString(),
+        claimedAt: now.toISOString(),
+      });
+
+      assert.equal(notStaleAfterReclaim, undefined);
+    } finally {
+      if (runId !== undefined) {
+        await prisma.outboxEvent.deleteMany({ where: { aggregateId: runId } });
+        await prisma.syncRun.deleteMany({ where: { id: runId } });
+      }
+
       await prisma.board.deleteMany({ where: { provider, boardId } });
       await prisma.$disconnect();
     }

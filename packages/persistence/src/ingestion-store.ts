@@ -100,33 +100,45 @@ export class PostgresIngestionStore implements IngestionStore {
   }
 
   async tryCreateRun(input: CreateSyncRunInput): Promise<SyncRun | undefined> {
-    const run = SyncRunSchema.parse({
-      id: randomUUID(),
-      provider: input.provider,
-      boardId: input.boardId,
-      status: 'running',
-      startedAt: input.startedAt,
-      updatedAt: input.startedAt,
-      leaseGeneration: 1,
-      pagesFetched: 0,
-      jobsFetched: 0,
-      uniqueJobsFetched: 0,
-    });
+    const id = randomUUID();
 
     try {
-      const row = await this.prisma.syncRun.create({
-        data: {
-          id: run.id,
-          provider: run.provider,
-          boardId: run.boardId,
-          status: run.status,
-          startedAt: new Date(run.startedAt),
-          updatedAt: new Date(run.updatedAt),
-          leaseGeneration: run.leaseGeneration,
-          pagesFetched: run.pagesFetched,
-          jobsFetched: run.jobsFetched,
-          uniqueJobsFetched: run.uniqueJobsFetched,
-        },
+      const row = await this.prisma.$transaction(async (tx) => {
+        const [clock] = await tx.$queryRaw<{ now: Date }[]>(Prisma.sql`
+          SELECT clock_timestamp() AS now
+        `);
+
+        if (clock === undefined) {
+          throw new Error('PostgreSQL did not return its current clock');
+        }
+
+        const run = SyncRunSchema.parse({
+          id,
+          provider: input.provider,
+          boardId: input.boardId,
+          status: 'running',
+          startedAt: input.startedAt,
+          updatedAt: clock.now.toISOString(),
+          leaseGeneration: 1,
+          pagesFetched: 0,
+          jobsFetched: 0,
+          uniqueJobsFetched: 0,
+        });
+
+        return tx.syncRun.create({
+          data: {
+            id: run.id,
+            provider: run.provider,
+            boardId: run.boardId,
+            status: run.status,
+            startedAt: new Date(run.startedAt),
+            updatedAt: clock.now,
+            leaseGeneration: run.leaseGeneration,
+            pagesFetched: run.pagesFetched,
+            jobsFetched: run.jobsFetched,
+            uniqueJobsFetched: run.uniqueJobsFetched,
+          },
+        });
       });
 
       return toSyncRun(row);
@@ -160,14 +172,23 @@ export class PostgresIngestionStore implements IngestionStore {
       throw new RangeError('Stale sync resume timestamps must be valid ISO timestamps');
     }
 
+    // Use the caller timestamps only to derive the configured lease duration.
+    // PostgreSQL's clock is authoritative for both expiry and lease renewal so
+    // skew between application nodes cannot prematurely reclaim a live run.
+    const staleAfterMilliseconds = claimedAt.getTime() - staleBefore.getTime();
+
+    if (!Number.isSafeInteger(staleAfterMilliseconds) || staleAfterMilliseconds < 1) {
+      throw new RangeError('Stale sync lease duration must be a positive safe integer');
+    }
+
     return this.prisma.$transaction(async (tx) => {
-      const staleRuns = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
-        SELECT id
+      const staleRuns = await tx.$queryRaw<{ id: string; claimedAt: Date }[]>(Prisma.sql`
+        SELECT id, clock_timestamp() AS "claimedAt"
         FROM sync_runs
         WHERE provider = ${input.provider}::ats_provider
           AND board_id = ${input.boardId}
           AND status = 'running'::sync_run_status
-          AND updated_at <= ${staleBefore}
+          AND updated_at <= clock_timestamp() - (${staleAfterMilliseconds} * INTERVAL '1 millisecond')
         ORDER BY updated_at ASC, id ASC
         LIMIT 1
         FOR UPDATE SKIP LOCKED
@@ -180,7 +201,7 @@ export class PostgresIngestionStore implements IngestionStore {
 
       const updated = await tx.syncRun.update({
         where: { id: staleRun.id, status: 'running' },
-        data: { updatedAt: claimedAt, leaseGeneration: { increment: 1 } },
+        data: { updatedAt: staleRun.claimedAt, leaseGeneration: { increment: 1 } },
       });
 
       return toSyncRun(updated);
@@ -242,12 +263,12 @@ export class PostgresIngestionStore implements IngestionStore {
           throw new Error(`Unknown sync run ${runId}`);
         }
 
-        if (run.status !== 'running') {
-          throw new Error(`Cannot append a page to ${run.status} sync run ${runId}`);
-        }
-
         if (input.leaseGeneration !== run.leaseGeneration) {
           throw new Error(`Sync run ${runId} lease was lost`);
+        }
+
+        if (run.status !== 'running') {
+          throw new Error(`Cannot append a page to ${run.status} sync run ${runId}`);
         }
 
         // Hold a shared board-row lock through the page transaction. Verification
@@ -456,10 +477,18 @@ export class PostgresIngestionStore implements IngestionStore {
           },
         });
 
+        const [clock] = await tx.$queryRaw<{ now: Date }[]>(Prisma.sql`
+          SELECT clock_timestamp() AS now
+        `);
+
+        if (clock === undefined) {
+          throw new Error('PostgreSQL did not return its current clock');
+        }
+
         const updated = await tx.syncRun.update({
           where: { id: runId },
           data: {
-            updatedAt: new Date(input.committedAt),
+            updatedAt: clock.now,
             pagesFetched: { increment: 1 },
             jobsFetched: { increment: parsedJobs.length },
             uniqueJobsFetched: { increment: observed.count },
@@ -520,12 +549,12 @@ export class PostgresIngestionStore implements IngestionStore {
         throw new Error(`Unknown sync run ${runId}`);
       }
 
-      if (current.status !== 'running') {
-        throw new Error(`Sync run ${runId} is already ${current.status}`);
-      }
-
       if (input.leaseGeneration !== current.leaseGeneration) {
         throw new Error(`Sync run ${runId} lease was lost`);
+      }
+
+      if (current.status !== 'running') {
+        throw new Error(`Sync run ${runId} is already ${current.status}`);
       }
 
       if (input.status === 'succeeded') {

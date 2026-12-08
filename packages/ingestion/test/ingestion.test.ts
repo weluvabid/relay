@@ -938,3 +938,126 @@ await test('generated cursor chains preserve checkpoint order and page idempoten
   assert.equal(completed.uniqueJobsFetched, 48);
   assert.equal((await store.listJobs({ provider, boardId })).length, 48);
 });
+
+await test('a reclaimed sync fences the previous service before it can commit a late page', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const store = new InMemoryIngestionStore();
+  const boardId = 'lease-race-board';
+
+  await verifiedBoard(registry, 'lever', boardId);
+
+  let nowMilliseconds = Date.parse(timestamp);
+  let fetchCount = 0;
+  let signalOldFetchStarted: () => void = () => undefined;
+  let releaseOldFetch: () => void = () => undefined;
+  const oldFetchStarted = new Promise<void>((resolve) => {
+    signalOldFetchStarted = resolve;
+  });
+  const oldFetchGate = new Promise<void>((resolve) => {
+    releaseOldFetch = resolve;
+  });
+
+  const lever = adapter('lever', async () => {
+    fetchCount += 1;
+
+    if (fetchCount === 1) {
+      signalOldFetchStarted();
+      await oldFetchGate;
+
+      return { jobs: [job('lever', boardId, 'stale-owner-job')] };
+    }
+
+    return { jobs: [job('lever', boardId, 'new-owner-job')] };
+  });
+  const oldService = createService(
+    [lever],
+    registry,
+    store,
+    {},
+    {
+      now: () => new Date(nowMilliseconds),
+    },
+  );
+  const newService = createService(
+    [lever],
+    registry,
+    store,
+    {},
+    {
+      now: () => new Date(nowMilliseconds),
+    },
+  );
+  const oldSync = oldService.syncBoard({ provider: 'lever', boardId }, signal);
+
+  await oldFetchStarted;
+  nowMilliseconds += 6 * 60_000;
+
+  const newResult = await newService.syncBoard({ provider: 'lever', boardId }, signal);
+
+  releaseOldFetch();
+  const oldResult = await oldSync;
+
+  assert.equal(newResult.status, 'succeeded');
+  assert.equal(newResult.run?.leaseGeneration, 2);
+  assert.equal(oldResult.status, 'failed');
+  assert.match(oldResult.failure?.message ?? '', /lease was lost/u);
+  assert.deepEqual(
+    (await store.listJobs({ provider: 'lever', boardId })).map(({ source }) => source.externalId),
+    ['new-owner-job'],
+  );
+});
+
+await test('cancellation after a provider response but before page commit leaves no partial writes', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const store = new InMemoryIngestionStore();
+  const boardId = 'cancel-before-commit';
+
+  await verifiedBoard(registry, 'ashby', boardId);
+
+  const controller = new AbortController();
+  const ashby = adapter('ashby', async () => {
+    controller.abort();
+
+    return { jobs: [job('ashby', boardId, 'must-not-commit')] };
+  });
+  const service = createService([ashby], registry, store);
+  const result = await service.syncBoard({ provider: 'ashby', boardId }, controller.signal);
+
+  assert.equal(result.status, 'cancelled');
+  assert.equal(result.run?.status, 'cancelled');
+  assert.equal(result.run?.pagesFetched, 0);
+  assert.equal((await store.listJobs({ provider: 'ashby', boardId })).length, 0);
+});
+
+await test('cancellation after a committed page preserves the checkpoint without marking sync successful', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const store = new InMemoryIngestionStore();
+  const boardId = 'cancel-after-page';
+
+  await verifiedBoard(registry, 'ashby', boardId);
+
+  const controller = new AbortController();
+  const ashby = adapter('ashby', async (_board, cursor) => {
+    if (cursor === undefined) {
+      return {
+        jobs: [job('ashby', boardId, 'committed-before-cancel')],
+        nextCursor: 'next-page',
+      };
+    }
+
+    controller.abort();
+    throw new AdapterError('ashby', 'fetch-jobs', 'ABORTED', 'Caller cancelled');
+  });
+  const service = createService([ashby], registry, store);
+  const result = await service.syncBoard({ provider: 'ashby', boardId }, controller.signal);
+
+  assert.equal(result.status, 'cancelled');
+  assert.equal(result.run?.status, 'cancelled');
+  assert.equal(result.run?.pagesFetched, 1);
+  assert.equal(result.run?.nextCursor, 'next-page');
+  assert.deepEqual(
+    (await store.listJobs({ provider: 'ashby', boardId })).map(({ source }) => source.externalId),
+    ['committed-before-cancel'],
+  );
+  assert.equal((await registry.get('ashby', boardId))?.lastSuccessfulSyncAt, undefined);
+});

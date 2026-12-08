@@ -213,12 +213,12 @@ export class InMemoryIngestionStore implements IngestionStore {
   async commitPage(runId: string, input: CommitSyncPageInput): Promise<SyncRun> {
     const run = this.requireRun(runId);
 
-    if (run.status !== 'running') {
-      throw new Error(`Cannot append a page to ${run.status} sync run ${runId}`);
-    }
-
     if (input.leaseGeneration !== run.leaseGeneration) {
       throw new Error(`Sync run ${runId} lease was lost`);
+    }
+
+    if (run.status !== 'running') {
+      throw new Error(`Cannot append a page to ${run.status} sync run ${runId}`);
     }
 
     const pageKey = input.cursor === undefined ? 'initial' : `cursor:${input.cursor}`;
@@ -289,12 +289,12 @@ export class InMemoryIngestionStore implements IngestionStore {
   async finishRun(runId: string, input: FinishSyncRunInput): Promise<SyncRun> {
     const run = this.requireRun(runId);
 
-    if (run.status !== 'running') {
-      throw new Error(`Sync run ${runId} is already ${run.status}`);
-    }
-
     if (input.leaseGeneration !== run.leaseGeneration) {
       throw new Error(`Sync run ${runId} lease was lost`);
+    }
+
+    if (run.status !== 'running') {
+      throw new Error(`Sync run ${runId} is already ${run.status}`);
     }
 
     if (
