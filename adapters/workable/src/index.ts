@@ -42,6 +42,7 @@ const WorkableJobSchema = z.object({
   shortcode: z.string(),
   url: z.string().nullish(),
   shortlink: z.string().nullish(),
+  application_url: z.string().nullish(),
   published_on: z.string().nullish(),
   created_at: z.string().nullish(),
   employment_type: z.string().nullish(),
@@ -247,7 +248,7 @@ export class WorkableAdapter implements ATSAdapter {
     return createJobDraft(this.provider, board.boardId, {
       externalId: job.shortcode,
       canonicalUrl,
-      applicationUrl: canonicalUrl,
+      applicationUrl: optionalString(job.application_url) ?? canonicalUrl,
       title: job.title,
       description: optionalString(job.full_description) ?? optionalString(job.description),
       department: optionalString(job.department),

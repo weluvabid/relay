@@ -39,7 +39,7 @@ await test('Recruitee maps offers and sends the optional Careers Site token', as
                 employment_type_code: 'fulltime_permanent',
                 remote: false,
                 hybrid: true,
-                published_at: '2026-11-01T09:00:00.000Z',
+                published_at: '2026-11-01 09:00:00 UTC',
                 careers_url: 'https://acme.com/o/customer-success-manager',
                 careers_apply_url: 'https://acme.com/o/customer-success-manager/c/new',
                 salary: {
@@ -90,6 +90,7 @@ await test('Recruitee maps offers and sends the optional Careers Site token', as
   assert.equal(authorizationToken, 'customer-careers-token');
   assert.equal(result.jobs.length, 2);
   assert.equal(result.jobs[0]?.source.externalId, '9001');
+  assert.equal(result.jobs[0]?.publishedAt, '2026-11-01T09:00:00.000Z');
   assert.equal(result.jobs[0]?.applicationUrl, 'https://acme.com/o/customer-success-manager/c/new');
   assert.equal(result.jobs[0]?.employmentType, 'FULL_TIME');
   assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'HYBRID');

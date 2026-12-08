@@ -251,10 +251,24 @@ export class RecruiteeAdapter implements ATSAdapter {
       employmentType: normalizeEmploymentType(offer.employment_type_code),
       locations,
       compensation,
-      publishedAt: dateToIso(offer.published_at) ?? dateToIso(offer.created_at),
-      updatedAt: dateToIso(offer.updated_at),
+      publishedAt: parseRecruiteeDate(offer.published_at) ?? parseRecruiteeDate(offer.created_at),
+      updatedAt: parseRecruiteeDate(offer.updated_at),
     });
   }
+}
+
+function parseRecruiteeDate(value: string | null | undefined): string | undefined {
+  const normalized = optionalString(value);
+
+  if (normalized === undefined) {
+    return undefined;
+  }
+
+  const utcTimestamp = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) UTC$/u.exec(normalized);
+  const isoTimestamp =
+    utcTimestamp === null ? normalized : `${utcTimestamp[1]}T${utcTimestamp[2]}Z`;
+
+  return dateToIso(isoTimestamp);
 }
 
 function toFiniteNumber(value: number | string | null | undefined): number | undefined {
