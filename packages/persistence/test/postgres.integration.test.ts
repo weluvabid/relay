@@ -906,6 +906,30 @@ await test(
             'Staff platform engineer experience preferred',
             'IN',
           ),
+          makeJob(
+            'software-title-match',
+            'Senior Software Engineer',
+            'Build reliable application services',
+            'US',
+          ),
+          makeJob(
+            'software-description-only',
+            'Hardware Engineer',
+            'This role collaborates with software teams. Software engineer experience is required.',
+            'US',
+          ),
+          makeJob(
+            'frontend-title-match',
+            'Senior Frontend Engineer',
+            'Build accessible browser applications',
+            'US',
+          ),
+          makeJob(
+            'frontend-description-only',
+            'ServiceNow Automation Developer',
+            'Work with frontend engineering teams and frontend application developers.',
+            'US',
+          ),
         ],
         committedAt: timestamp,
       });
@@ -959,11 +983,40 @@ await test(
         /does not match/u,
       );
 
+      const softwareResults = await store.searchJobs({
+        query: 'software engineer',
+        provider,
+        boardId,
+      });
+
+      assert.deepEqual(
+        softwareResults.map(({ source }) => source.externalId),
+        ['software-title-match', 'software-description-only'],
+      );
+
+      const frontendResults = await store.searchJobs({
+        query: 'frontend',
+        provider,
+        boardId,
+      });
+
+      assert.deepEqual(
+        frontendResults.map(({ source }) => source.externalId),
+        ['frontend-title-match', 'frontend-description-only'],
+      );
+
       const companyResults = await store.searchJobs({ query: 'Northstar Systems' });
 
       assert.deepEqual(
         companyResults.map(({ source }) => source.externalId),
-        ['description-match', 'title-match'],
+        [
+          'description-match',
+          'frontend-description-only',
+          'frontend-title-match',
+          'software-description-only',
+          'software-title-match',
+          'title-match',
+        ],
       );
 
       const filtered = await store.searchJobs({

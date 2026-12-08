@@ -741,13 +741,30 @@ export class PostgresIngestionStore implements IngestionStore {
             j.application_url AS "applicationUrl",
             (
               CASE
-                WHEN lower(j.title) = lower(${query}) THEN 6.0
-                WHEN left(lower(j.title), char_length(${query})) = lower(${query}) THEN 3.0
+                WHEN lower(j.title) = lower(${query}) THEN 16.0
+                WHEN strpos(lower(j.title), lower(${query})) > 0 THEN 12.0
+                WHEN to_tsvector('simple'::regconfig, coalesce(j.title, ''))
+                  @@ search_query.tsquery THEN 8.0
                 ELSE 0.0
               END
-              + ts_rank_cd(j.search_document, search_query.tsquery, 32) * 2.0
+              -- Rank title evidence independently so repeated description terms
+              -- cannot outweigh a direct title match.
+              + ts_rank_cd(
+                  setweight(
+                    to_tsvector('simple'::regconfig, coalesce(j.title, '')),
+                    'A'
+                  ),
+                  search_query.tsquery,
+                  32
+                ) * 4.0
+              -- Keep description/department/team discovery useful, but distinctly
+              -- below a title match even when the description repeats query terms.
+              + ts_rank_cd(j.search_document, search_query.tsquery, 32) * 0.25
               + CASE
-                  WHEN j.title % ${query} THEN similarity(j.title, ${query}) * 1.5
+                  -- Whole-string trigram matching is too permissive for multi-word
+                  -- titles (e.g. "software engineer" matching "hardware engineer").
+                  WHEN numnode(search_query.tsquery) = 1 AND j.title % ${query}
+                    THEN similarity(j.title, ${query}) * 1.0
                   ELSE 0.0
                 END
               + CASE
@@ -764,7 +781,10 @@ export class PostgresIngestionStore implements IngestionStore {
             AND b.status = 'verified'::board_status
             AND (
               j.search_document @@ search_query.tsquery
-              OR j.title % ${query}
+              OR (
+                numnode(search_query.tsquery) = 1
+                AND j.title % ${query}
+              )
               OR (b.company_name IS NOT NULL AND b.company_name % ${query})
             )
           ${structuredFilters}
