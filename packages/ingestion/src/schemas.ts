@@ -10,6 +10,7 @@ export const SyncFailureCodeSchema = z.enum([
   'BOARD_NOT_FOUND',
   'INVALID_PAGE',
   'INVALID_RESPONSE',
+  'EMPTY_SYNC_RESULT',
   'PAGE_LIMIT_EXCEEDED',
   'RATE_LIMITED',
   'SYNC_ALREADY_RUNNING',

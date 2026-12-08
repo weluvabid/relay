@@ -264,6 +264,31 @@ await test('successful sync reconciles missing jobs while failed sync preserves 
     (await store.listJobs({ boardId: 'lifecycle' })).map(({ source }) => source.externalId),
     ['one'],
   );
+
+  const emptyRun = await store.createRun({
+    provider: 'lever',
+    boardId: 'lifecycle',
+    startedAt: timestamp,
+  });
+
+  await store.commitPage(emptyRun.id, { jobs: [], committedAt: timestamp });
+  await assert.rejects(
+    store.finishRun(emptyRun.id, { status: 'succeeded', completedAt: timestamp }),
+    /empty sync/u,
+  );
+  await store.finishRun(emptyRun.id, {
+    status: 'failed',
+    completedAt: timestamp,
+    failure: {
+      code: 'EMPTY_SYNC_RESULT',
+      message: 'Provider returned an empty snapshot',
+      retryable: true,
+    },
+  });
+  assert.deepEqual(
+    (await store.listJobs({ boardId: 'lifecycle' })).map(({ source }) => source.externalId),
+    ['one'],
+  );
 });
 
 await test('retries retryable provider failures with bounded attempts', async () => {

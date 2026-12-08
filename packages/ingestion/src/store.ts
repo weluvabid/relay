@@ -8,6 +8,7 @@ import {
 } from '@relay/domain';
 import type { ATSProvider, EmploymentType, JobDraft, WorkplaceType } from '@relay/domain';
 
+import { IngestionError } from './errors.ts';
 import { SyncRunSchema } from './schemas.ts';
 import type { SyncFailure, SyncRun, SyncRunStatus } from './schemas.ts';
 
@@ -298,6 +299,19 @@ export class InMemoryIngestionStore implements IngestionStore {
 
     if (input.status === 'succeeded') {
       const observed = this.uniqueJobKeys.get(runId) ?? new Set<string>();
+      const hasPreviouslyActiveJobs = [...this.activeJobKeys].some((key) => {
+        const job = this.jobs.get(key);
+
+        return job?.source.provider === run.provider && job.source.boardId === run.boardId;
+      });
+
+      if (observed.size === 0 && hasPreviouslyActiveJobs) {
+        throw new IngestionError(
+          'EMPTY_SYNC_RESULT',
+          `Refusing to deactivate existing jobs after an empty sync for ${run.provider}:${run.boardId}`,
+          true,
+        );
+      }
 
       for (const [key, job] of this.jobs) {
         if (

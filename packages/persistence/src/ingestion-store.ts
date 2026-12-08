@@ -9,7 +9,7 @@ import {
   normalizeSearchQuery,
 } from '@relay/domain';
 import type { JobDraft } from '@relay/domain';
-import { SyncRunSchema } from '@relay/ingestion';
+import { IngestionError, SyncRunSchema } from '@relay/ingestion';
 import {
   createJobCreatedEvent,
   createJobUpdatedEvent,
@@ -522,6 +522,23 @@ export class PostgresIngestionStore implements IngestionStore {
       const syncRun = toSyncRun(updated);
 
       if (input.status === 'succeeded') {
+        const hasPreviouslyActiveJobs = await tx.job.findFirst({
+          where: {
+            provider: current.provider,
+            boardId: current.boardId,
+            isActive: true,
+          },
+          select: { externalId: true },
+        });
+
+        if (current.uniqueJobsFetched === 0 && hasPreviouslyActiveJobs !== null) {
+          throw new IngestionError(
+            'EMPTY_SYNC_RESULT',
+            `Refusing to deactivate existing jobs after an empty sync for ${current.provider}:${current.boardId}`,
+            true,
+          );
+        }
+
         await tx.$executeRaw(Prisma.sql`
           UPDATE jobs AS job
           SET is_active =

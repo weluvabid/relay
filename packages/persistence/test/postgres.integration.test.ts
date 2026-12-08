@@ -416,6 +416,34 @@ await test(
       assert.equal(unchangedJob?.lastSeenAt.toISOString(), replayCommittedAt);
       assert.equal(unchangedJob?.isActive, true);
 
+      const emptyRun = await store.createRun({
+        provider,
+        boardId,
+        startedAt: replayCommittedAt,
+      });
+
+      await store.commitPage(emptyRun.id, {
+        jobs: [],
+        committedAt: replayCommittedAt,
+      });
+      await assert.rejects(
+        store.finishRun(emptyRun.id, {
+          status: 'succeeded',
+          completedAt: replayCommittedAt,
+        }),
+        /empty sync/u,
+      );
+      await store.finishRun(emptyRun.id, {
+        status: 'failed',
+        completedAt: replayCommittedAt,
+        failure: {
+          code: 'EMPTY_SYNC_RESULT',
+          message: 'Provider returned an empty snapshot',
+          retryable: true,
+        },
+      });
+      assert.equal(await prisma.job.count({ where: { provider, boardId, isActive: true } }), 1);
+
       const webhookStore = new PostgresWebhookStore(prisma, Buffer.alloc(32, 7).toString('base64'));
       const subscription = await webhookStore.create({
         url: 'https://receiver.example/relay',
