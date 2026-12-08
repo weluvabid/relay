@@ -15,6 +15,9 @@ out/
 .env.*
 !.env.example
 
+# Relay local source catalog
+.relay/
+
 # Logs and caches
 *.log
 .cache/

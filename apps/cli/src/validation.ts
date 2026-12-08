@@ -24,6 +24,27 @@ import {
 export function validateInvocation(invocation: CliInvocation): void {
   const { command, subcommand } = invocation;
 
+  if (command === 'sourcing' && subcommand === 'greenhouse') {
+    requiredPositionals(invocation, 0);
+
+    if (
+      invocation.slug === undefined ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(invocation.slug)
+    ) {
+      throw new CliError(
+        'sourcing greenhouse requires a valid --slug <board-slug>',
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+
+    if (invocation.yes && invocation.dryRun) {
+      throw new CliError('--yes cannot be combined with --dry-run', 'INVALID_ARGUMENTS', 2);
+    }
+
+    return;
+  }
+
   if (command === 'boards' && subcommand === 'discover') {
     requiredPositionals(invocation, 1);
 
@@ -43,20 +64,6 @@ export function validateInvocation(invocation: CliInvocation): void {
 
     if (invocation.file === undefined) {
       throw new CliError('boards import requires --file <path>', 'INVALID_ARGUMENTS', 2);
-    }
-
-    return;
-  }
-
-  if (command === 'boards' && subcommand === 'import-directory') {
-    requiredPositionals(invocation, 0);
-
-    if (invocation.file === undefined || !invocation.file.toLowerCase().endsWith('.csv')) {
-      throw new CliError(
-        'boards import-directory requires --file <path.csv>',
-        'INVALID_ARGUMENTS',
-        2,
-      );
     }
 
     return;

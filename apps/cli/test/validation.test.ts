@@ -108,22 +108,25 @@ await test('source catalog export requires a file and accepts provider filters',
   assert.doesNotThrow(() => validateInvocation(invocation));
 });
 
-await test('ATS directory import requires a CSV file and no positional arguments', () => {
-  const invocation = parseInvocation([
-    'boards',
-    'import-directory',
-    '--file',
-    'ats-company-directory.csv',
-  ]);
-
-  assert.doesNotThrow(() => validateInvocation(invocation));
-  assert.throws(
-    () =>
-      validateInvocation(
-        parseInvocation(['boards', 'import-directory', '--file', 'candidates.json']),
-      ),
-    (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+await test('Greenhouse sourcing requires a valid slug and explicit download approval', () => {
+  assert.doesNotThrow(() =>
+    validateInvocation(parseInvocation(['sourcing', 'greenhouse', '--slug', 'stripe'])),
   );
+  assert.doesNotThrow(() =>
+    validateInvocation(parseInvocation(['sourcing', 'greenhouse', '--slug', 'stripe', '--yes'])),
+  );
+
+  for (const args of [
+    ['sourcing', 'greenhouse'],
+    ['sourcing', 'greenhouse', '--slug', '../stripe'],
+    ['sourcing', 'greenhouse', '--slug', 'stripe', '--yes', '--dry-run'],
+    ['sourcing', 'greenhouse', '--slug', 'stripe', 'unexpected'],
+  ]) {
+    assert.throws(
+      () => validateInvocation(parseInvocation(args)),
+      (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+    );
+  }
 });
 
 await test('bulk board verification requires an explicit provider or --all', () => {

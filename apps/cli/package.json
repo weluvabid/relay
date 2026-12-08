@@ -16,6 +16,7 @@
     "pino": "10.4.0",
     "zod": "4.6.7",
     "@relay/adapter-catalog": "workspace:*",
-    "@relay/observability": "workspace:*"
+    "@relay/observability": "workspace:*",
+    "csv-parse": "7.0.3"
   }
 }

@@ -111,11 +111,17 @@ pnpm relay boards list --provider greenhouse --status verified
 pnpm relay sources list --provider greenhouse --limit 100
 pnpm relay sources export --file registry.jsonl
 pnpm relay boards import --file candidates.jsonl
+
+# Inspect upstream source size before downloading anything.
+pnpm relay sourcing greenhouse --slug stripe --dry-run
+
+# Explicitly approve the source download and import one board candidate.
+pnpm relay sourcing greenhouse --slug stripe --yes
 pnpm relay sync verified --json
 pnpm relay jobs search "staff software engineer" --country-code US
 ```
 
-The CLI uses the same application services as the API. `--json` emits machine-readable output for automation. See [Source registry](docs/source-registry.md) and [Local development](docs/local-development.md) for the complete command reference.
+The CLI uses the same application services as the API. The Sourcing Engine currently pilots the upstream Greenhouse catalog; metadata checks are lightweight, source bytes are downloaded only with `--yes`, and the retained CSV is streamed through `csv-parse` into the existing board-discovery import path. `--dry-run` reports the upstream file size without downloading it. `--json` emits machine-readable output for automation. See [Source registry](docs/source-registry.md) and [Local development](docs/local-development.md) for the complete command reference.
 
 ## Engineering and verification
 

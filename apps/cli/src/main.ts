@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import pino from 'pino';
 import * as z from 'zod';
@@ -30,7 +30,7 @@ import {
 } from '@relay/persistence';
 import type { WebhookSecretCipherOptions } from '@relay/persistence';
 
-import { AtsDirectoryImportError, parseAtsDirectoryCsv } from './ats-directory.ts';
+import { sourceGreenhouseSlug } from './sourcing.ts';
 import { mapSettledWithConcurrency } from './concurrency.ts';
 import { parseInvocation } from './arguments.ts';
 import { writeResult } from './output.ts';
@@ -68,6 +68,7 @@ Usage:
 Source catalog:
   sources list [--provider <provider>] [--limit <n>] [--offset <n>]
   sources export --file <registry.jsonl> [--provider <provider>]
+  sourcing greenhouse --slug <board-slug> [--yes] [--dry-run]
 
 Companies:
   companies import-enrichment --file <company-enrichment.jsonl>
@@ -76,7 +77,6 @@ Boards:
   boards discover <url>
   boards discover-many <url> [url ...]
   boards import --file <candidates.json|candidates.jsonl>
-  boards import-directory --file <ats-company-directory.csv>
   boards list [--provider <provider>] [--status <status>] [--limit <n>] [--offset <n>]
   boards get <provider> <board-id>
   boards verify <provider> <board-id>
@@ -110,7 +110,9 @@ Options:
       --published-before Inclusive publication timestamp upper bound
       --cursor           Opaque search continuation cursor
       --all               Verify every remaining imported candidate (explicit opt-in)
-      --dry-run           Show candidate counts without making provider requests
+      --dry-run           Show preflight or candidate counts without downloading or importing
+      --slug               Provider board slug for sourcing
+      --yes                Approve the estimated source download and import
       --concurrency       Concurrent verifications per provider (default 2, maximum 8)
   -h, --help             Show this help
 
@@ -162,59 +164,6 @@ function createApplication(
 
 async function execute(invocation: CliInvocation): Promise<unknown> {
   let importCandidates: readonly DiscoveryCandidate[] | undefined;
-  let importDirectoryCandidates: readonly DiscoveryCandidate[] | undefined;
-
-  if (invocation.command === 'boards' && invocation.subcommand === 'import-directory') {
-    const file = invocation.file;
-
-    if (file === undefined) {
-      throw new CliError('boards import-directory requires --file <path>', 'INVALID_ARGUMENTS', 2);
-    }
-
-    let source: string;
-
-    try {
-      const fileStats = await stat(file);
-
-      if (!fileStats.isFile()) {
-        throw new CliError(
-          'ATS directory import path must be a regular file',
-          'INVALID_ARGUMENTS',
-          2,
-        );
-      }
-
-      if (fileStats.size > 10_000_000) {
-        throw new CliError(
-          'ATS directory CSV exceeds the 10 MB import limit',
-          'INVALID_ARGUMENTS',
-          2,
-        );
-      }
-
-      source = await readFile(file, 'utf8');
-    } catch (error) {
-      if (error instanceof CliError) {
-        throw error;
-      }
-
-      throw new CliError(
-        `Unable to read ${file}: ${error instanceof Error ? error.message : 'unknown error'}`,
-        'FILE_READ_FAILED',
-        1,
-      );
-    }
-
-    try {
-      importDirectoryCandidates = parseAtsDirectoryCsv(source);
-    } catch (error) {
-      if (error instanceof AtsDirectoryImportError) {
-        throw new CliError(error.message, 'INVALID_CSV', 2);
-      }
-
-      throw error;
-    }
-  }
 
   if (invocation.command === 'boards' && invocation.subcommand === 'import') {
     const file = invocation.file;
@@ -255,6 +204,55 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
           );
         }
       });
+    }
+  }
+
+  let sourcedCandidate: DiscoveryCandidate | undefined;
+  let sourcingResult: unknown;
+
+  if (invocation.command === 'sourcing' && invocation.subcommand === 'greenhouse') {
+    const slug = invocation.slug;
+
+    if (slug === undefined) {
+      throw new CliError(
+        'sourcing greenhouse requires --slug <board-slug>',
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+
+    const sourcingAbortController = new AbortController();
+    const abortSourcing = (): void => {
+      interrupted = true;
+      sourcingAbortController.abort(new Error('Sourcing interrupted'));
+    };
+
+    process.once('SIGINT', abortSourcing);
+    process.once('SIGTERM', abortSourcing);
+
+    try {
+      const result = await sourceGreenhouseSlug({
+        slug,
+        approveDownload: invocation.yes,
+        dryRun: invocation.dryRun,
+        signal: sourcingAbortController.signal,
+      });
+
+      if (result.candidate === undefined) {
+        return result.summary;
+      }
+
+      sourcedCandidate = result.candidate;
+      sourcingResult = result.summary;
+    } catch (error) {
+      throw new CliError(
+        error instanceof Error ? error.message : 'Sourcing failed',
+        interrupted ? 'INTERRUPTED' : 'SOURCING_FAILED',
+        interrupted ? 130 : 1,
+      );
+    } finally {
+      process.removeListener('SIGINT', abortSourcing);
+      process.removeListener('SIGTERM', abortSourcing);
     }
   }
 
@@ -324,24 +322,22 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       return application.boards.discoverMany(invocation.positionals);
     }
 
-    if (command === 'boards' && subcommand === 'import-directory') {
-      const candidates = importDirectoryCandidates ?? [];
-      let imported = 0;
-      let batches = 0;
+    if (command === 'sourcing' && subcommand === 'greenhouse') {
+      if (sourcedCandidate === undefined) {
+        throw new CliError('Sourcing completed without a candidate', 'SOURCING_FAILED', 1);
+      }
 
-      for (let offset = 0; offset < candidates.length; offset += 500) {
-        const batch = candidates.slice(offset, offset + 500);
+      const imported = await application.boards.importCandidates([sourcedCandidate]);
+      const [board] = imported;
 
-        await application.boards.importCandidates(batch);
-        imported += batch.length;
-        batches += 1;
+      if (board === undefined) {
+        throw new CliError('Sourcing candidate was not persisted', 'SOURCING_FAILED', 1);
       }
 
       return {
-        dataset: 'lastroundai-ats-company-directory-2026-08',
-        importedCandidates: imported,
-        batches,
-        format: 'csv',
+        ...(typeof sourcingResult === 'object' && sourcingResult !== null ? sourcingResult : {}),
+        importedCandidates: imported.length,
+        board,
         replaySafe: true,
       };
     }
