@@ -197,6 +197,7 @@ model SyncRun {
   status            SyncRunStatus
   startedAt         DateTime        @db.Timestamptz(3) @map("started_at")
   updatedAt         DateTime        @db.Timestamptz(3) @map("updated_at")
+  leaseGeneration   Int             @default(1) @map("lease_generation")
   completedAt       DateTime?       @db.Timestamptz(3) @map("completed_at")
   pagesFetched      Int             @default(0) @map("pages_fetched")
   jobsFetched       Int             @default(0) @map("jobs_fetched")

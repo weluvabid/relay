@@ -128,6 +128,7 @@ await test(
 
       runIds.push(staleRun.id);
       await store.commitPage(staleRun.id, {
+        leaseGeneration: staleRun.leaseGeneration,
         jobs: [],
         nextCursor: 'persisted-next-page',
         committedAt: staleAt.toISOString(),
@@ -141,12 +142,30 @@ await test(
 
       assert.equal(resumed?.id, staleRun.id);
       assert.equal(resumed?.nextCursor, 'persisted-next-page');
+      assert.equal(resumed?.leaseGeneration, staleRun.leaseGeneration + 1);
+      await assert.rejects(
+        store.commitPage(staleRun.id, {
+          leaseGeneration: staleRun.leaseGeneration,
+          jobs: [],
+          committedAt: now.toISOString(),
+        }),
+        /lease was lost/u,
+      );
+      await assert.rejects(
+        store.finishRun(staleRun.id, {
+          leaseGeneration: staleRun.leaseGeneration,
+          status: 'succeeded',
+          completedAt: now.toISOString(),
+        }),
+        /lease was lost/u,
+      );
       assert.equal((await store.getRun(staleRun.id))?.status, 'running');
       assert.equal((await store.getRun(staleRun.id))?.updatedAt, now.toISOString());
 
       // A board can have only one running sync. Complete the recovered run
       // before creating the separate retention fixtures for this same board.
       await store.finishRun(staleRun.id, {
+        leaseGeneration: resumed.leaseGeneration,
         status: 'succeeded',
         completedAt: now.toISOString(),
       });
@@ -159,6 +178,7 @@ await test(
 
       runIds.push(expiredRun.id);
       await store.finishRun(expiredRun.id, {
+        leaseGeneration: expiredRun.leaseGeneration,
         status: 'succeeded',
         completedAt: new Date(expiredAt.getTime() + 1_000).toISOString(),
       });

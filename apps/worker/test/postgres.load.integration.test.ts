@@ -76,6 +76,7 @@ await test(
         const pageNumber = offset / jobsPerPage + 1;
 
         await ingestion.commitPage(run.id, {
+          leaseGeneration: run.leaseGeneration,
           ...(offset === 0 ? {} : { cursor: `page-${pageNumber}` }),
           jobs: page,
           ...(offset + jobsPerPage < totalJobs ? { nextCursor: `page-${pageNumber + 1}` } : {}),
@@ -84,6 +85,7 @@ await test(
       }
 
       await ingestion.finishRun(run.id, {
+        leaseGeneration: run.leaseGeneration,
         status: 'succeeded',
         completedAt: new Date().toISOString(),
       });

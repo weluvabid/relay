@@ -147,11 +147,13 @@ await test(
       const secondJob = makeJob('two');
 
       const firstPage = await store.commitPage(run.id, {
+        leaseGeneration: run.leaseGeneration,
         jobs: [firstJob],
         nextCursor: 'page-2',
         committedAt: timestamp,
       });
       const replayedPage = await store.commitPage(run.id, {
+        leaseGeneration: run.leaseGeneration,
         jobs: [firstJob],
         nextCursor: 'page-2',
         committedAt: timestamp,
@@ -161,6 +163,7 @@ await test(
       assert.equal(replayedPage.jobsFetched, firstPage.jobsFetched);
       await assert.rejects(
         store.commitPage(run.id, {
+          leaseGeneration: run.leaseGeneration,
           jobs: [{ ...firstJob, title: 'Conflicting replay payload' }],
           nextCursor: 'page-2',
           committedAt: timestamp,
@@ -170,6 +173,7 @@ await test(
 
       await assert.rejects(
         store.commitPage(run.id, {
+          leaseGeneration: run.leaseGeneration,
           cursor: 'page-3',
           jobs: [secondJob],
           committedAt: timestamp,
@@ -178,6 +182,7 @@ await test(
       );
 
       const completedPage = await store.commitPage(run.id, {
+        leaseGeneration: run.leaseGeneration,
         cursor: 'page-2',
         jobs: [firstJob, secondJob],
         committedAt: timestamp,
@@ -188,6 +193,7 @@ await test(
       assert.equal(completedPage.uniqueJobsFetched, 2);
 
       const succeeded = await store.finishRun(run.id, {
+        leaseGeneration: run.leaseGeneration,
         status: 'succeeded',
         completedAt: timestamp,
       });
@@ -195,6 +201,7 @@ await test(
       assert.equal(succeeded.status, 'succeeded');
       await assert.rejects(
         store.commitPage(run.id, {
+          leaseGeneration: run.leaseGeneration,
           cursor: 'page-2',
           jobs: [makeJob('late-page')],
           committedAt: timestamp,
@@ -219,11 +226,13 @@ await test(
       const failedRun = await store.createRun({ provider, boardId, startedAt: timestamp });
 
       await store.commitPage(failedRun.id, {
+        leaseGeneration: failedRun.leaseGeneration,
         jobs: [makeJob('partial')],
         committedAt: timestamp,
       });
 
       await store.finishRun(failedRun.id, {
+        leaseGeneration: failedRun.leaseGeneration,
         status: 'failed',
         completedAt: timestamp,
         failure: { code: 'UPSTREAM_UNAVAILABLE', message: 'Provider unavailable', retryable: true },
@@ -244,10 +253,15 @@ await test(
       const updateRun = await store.createRun({ provider, boardId, startedAt: timestamp });
 
       await store.commitPage(updateRun.id, {
+        leaseGeneration: updateRun.leaseGeneration,
         jobs: [{ ...firstJob, title: 'Updated Senior Engineer' }],
         committedAt: timestamp,
       });
-      await store.finishRun(updateRun.id, { status: 'succeeded', completedAt: timestamp });
+      await store.finishRun(updateRun.id, {
+        leaseGeneration: updateRun.leaseGeneration,
+        status: 'succeeded',
+        completedAt: timestamp,
+      });
       const updatedJob = await prisma.job.findUnique({
         where: {
           provider_boardId_externalId: { provider, boardId, externalId: 'one' },
@@ -278,8 +292,16 @@ await test(
       };
       const enrichedRun = await store.createRun({ provider, boardId, startedAt: timestamp });
 
-      await store.commitPage(enrichedRun.id, { jobs: [enrichedJob], committedAt: timestamp });
-      await store.finishRun(enrichedRun.id, { status: 'succeeded', completedAt: timestamp });
+      await store.commitPage(enrichedRun.id, {
+        leaseGeneration: enrichedRun.leaseGeneration,
+        jobs: [enrichedJob],
+        committedAt: timestamp,
+      });
+      await store.finishRun(enrichedRun.id, {
+        leaseGeneration: enrichedRun.leaseGeneration,
+        status: 'succeeded',
+        completedAt: timestamp,
+      });
 
       const searchDocumentRows = await prisma.$queryRaw<
         { matchesDepartment: boolean; matchesTeam: boolean; matchesDescription: boolean }[]
@@ -353,6 +375,7 @@ await test(
       const sparseRun = await store.createRun({ provider, boardId, startedAt: timestamp });
 
       await store.commitPage(sparseRun.id, {
+        leaseGeneration: sparseRun.leaseGeneration,
         jobs: [
           {
             ...sparseJobFields,
@@ -362,7 +385,11 @@ await test(
         ],
         committedAt: timestamp,
       });
-      await store.finishRun(sparseRun.id, { status: 'succeeded', completedAt: timestamp });
+      await store.finishRun(sparseRun.id, {
+        leaseGeneration: sparseRun.leaseGeneration,
+        status: 'succeeded',
+        completedAt: timestamp,
+      });
 
       const preservedJob = await prisma.job.findUnique({
         where: {
@@ -389,6 +416,7 @@ await test(
       const replayRun = await store.createRun({ provider, boardId, startedAt: timestamp });
 
       await store.commitPage(replayRun.id, {
+        leaseGeneration: replayRun.leaseGeneration,
         jobs: [
           {
             ...sparseJobFields,
@@ -399,6 +427,7 @@ await test(
         committedAt: replayCommittedAt,
       });
       await store.finishRun(replayRun.id, {
+        leaseGeneration: replayRun.leaseGeneration,
         status: 'succeeded',
         completedAt: replayCommittedAt,
       });
@@ -423,17 +452,20 @@ await test(
       });
 
       await store.commitPage(emptyRun.id, {
+        leaseGeneration: emptyRun.leaseGeneration,
         jobs: [],
         committedAt: replayCommittedAt,
       });
       await assert.rejects(
         store.finishRun(emptyRun.id, {
+          leaseGeneration: emptyRun.leaseGeneration,
           status: 'succeeded',
           completedAt: replayCommittedAt,
         }),
         /empty sync/u,
       );
       await store.finishRun(emptyRun.id, {
+        leaseGeneration: emptyRun.leaseGeneration,
         status: 'failed',
         completedAt: replayCommittedAt,
         failure: {
@@ -634,10 +666,15 @@ await test(
       const duplicateUpdated = { ...duplicateInitial, title: 'Updated within same page' };
 
       await store.commitPage(duplicateRun.id, {
+        leaseGeneration: duplicateRun.leaseGeneration,
         jobs: [duplicateInitial, duplicateUpdated],
         committedAt: timestamp,
       });
-      await store.finishRun(duplicateRun.id, { status: 'succeeded', completedAt: timestamp });
+      await store.finishRun(duplicateRun.id, {
+        leaseGeneration: duplicateRun.leaseGeneration,
+        status: 'succeeded',
+        completedAt: timestamp,
+      });
 
       const duplicateStoredJob = await prisma.job.findUnique({
         where: {
@@ -668,10 +705,15 @@ await test(
       const concurrentJob = makeJob('concurrent');
 
       await store.commitPage(concurrentRun.id, {
+        leaseGeneration: concurrentRun.leaseGeneration,
         jobs: [concurrentJob],
         committedAt: timestamp,
       });
-      await store.finishRun(concurrentRun.id, { status: 'succeeded', completedAt: timestamp });
+      await store.finishRun(concurrentRun.id, {
+        leaseGeneration: concurrentRun.leaseGeneration,
+        status: 'succeeded',
+        completedAt: timestamp,
+      });
 
       const concurrentStoredJob = await prisma.job.findUnique({
         where: {
@@ -737,15 +779,25 @@ await test(
       };
 
       await store.commitPage(collisionRunA.id, {
+        leaseGeneration: collisionRunA.leaseGeneration,
         jobs: [collisionJobA],
         committedAt: timestamp,
       });
-      await store.finishRun(collisionRunA.id, { status: 'succeeded', completedAt: timestamp });
+      await store.finishRun(collisionRunA.id, {
+        leaseGeneration: collisionRunA.leaseGeneration,
+        status: 'succeeded',
+        completedAt: timestamp,
+      });
       await store.commitPage(collisionRunB.id, {
+        leaseGeneration: collisionRunB.leaseGeneration,
         jobs: [collisionJobB],
         committedAt: timestamp,
       });
-      await store.finishRun(collisionRunB.id, { status: 'succeeded', completedAt: timestamp });
+      await store.finishRun(collisionRunB.id, {
+        leaseGeneration: collisionRunB.leaseGeneration,
+        status: 'succeeded',
+        completedAt: timestamp,
+      });
 
       const collisionAggregateA = jobAggregateId(provider, collisionBoardA, 'role');
       const collisionAggregateB = jobAggregateId(provider, collisionBoardB, 'team-role');
@@ -766,6 +818,7 @@ await test(
       });
       await assert.rejects(
         store.commitPage(verificationRun.id, {
+          leaseGeneration: verificationRun.leaseGeneration,
           jobs: [makeJob('after-board-quarantine')],
           committedAt: timestamp,
         }),
@@ -926,6 +979,7 @@ await test(
       const run = await store.createRun({ provider, boardId, startedAt: timestamp });
 
       await store.commitPage(run.id, {
+        leaseGeneration: run.leaseGeneration,
         jobs: [
           makeJob('title-match', 'Staff Platform Engineer', 'Build distributed systems', 'US'),
           makeJob(
@@ -1152,6 +1206,7 @@ await test(
 
       await assert.rejects(
         failingStore.commitPage(run.id, {
+          leaseGeneration: run.leaseGeneration,
           jobs: [
             {
               source: { provider, boardId, externalId, canonicalUrl: url },
@@ -1184,6 +1239,7 @@ await test(
 
       // A transient failure must not poison the run: the same page can be replayed successfully.
       const recovered = await store.commitPage(run.id, {
+        leaseGeneration: run.leaseGeneration,
         jobs: [
           {
             source: { provider, boardId, externalId, canonicalUrl: url },
@@ -1307,6 +1363,7 @@ await test(
       const externalId = 'restart-persisted-job';
       const url = `https://${boardId}.example/jobs/${externalId}`;
       const page = {
+        leaseGeneration: run.leaseGeneration,
         jobs: [
           {
             source: { provider, boardId, externalId, canonicalUrl: url },

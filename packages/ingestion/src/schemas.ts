@@ -36,6 +36,7 @@ const SyncRunFieldsSchema = z.strictObject({
   status: SyncRunStatusSchema,
   startedAt: ISODateTimeSchema,
   updatedAt: ISODateTimeSchema,
+  leaseGeneration: z.number().int().positive(),
   completedAt: ISODateTimeSchema.optional(),
   pagesFetched: z.number().int().nonnegative(),
   jobsFetched: z.number().int().nonnegative(),

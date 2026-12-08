@@ -298,6 +298,7 @@ export class IngestionService {
           })),
           ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
           committedAt: this.timestamp(),
+          leaseGeneration: run.leaseGeneration,
         });
 
         if (page.nextCursor === undefined) {
@@ -330,6 +331,7 @@ export class IngestionService {
       run = await this.store.finishRun(run.id, {
         status: 'succeeded',
         completedAt,
+        leaseGeneration: run.leaseGeneration,
       });
 
       try {
@@ -369,6 +371,7 @@ export class IngestionService {
       run = await this.store.finishRun(run.id, {
         status,
         completedAt,
+        leaseGeneration: run.leaseGeneration,
         failure,
       });
 

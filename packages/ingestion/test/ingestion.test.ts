@@ -226,10 +226,15 @@ await test('successful sync reconciles missing jobs while failed sync preserves 
   });
 
   await store.commitPage(firstRun.id, {
+    leaseGeneration: firstRun.leaseGeneration,
     jobs: [job('lever', 'lifecycle', 'one'), job('lever', 'lifecycle', 'two')],
     committedAt: timestamp,
   });
-  await store.finishRun(firstRun.id, { status: 'succeeded', completedAt: timestamp });
+  await store.finishRun(firstRun.id, {
+    leaseGeneration: firstRun.leaseGeneration,
+    status: 'succeeded',
+    completedAt: timestamp,
+  });
   assert.equal((await store.listJobs({ boardId: 'lifecycle' })).length, 2);
 
   const failedRun = await store.createRun({
@@ -239,10 +244,12 @@ await test('successful sync reconciles missing jobs while failed sync preserves 
   });
 
   await store.commitPage(failedRun.id, {
+    leaseGeneration: failedRun.leaseGeneration,
     jobs: [job('lever', 'lifecycle', 'one')],
     committedAt: timestamp,
   });
   await store.finishRun(failedRun.id, {
+    leaseGeneration: failedRun.leaseGeneration,
     status: 'failed',
     completedAt: timestamp,
     failure: { code: 'UPSTREAM_UNAVAILABLE', message: 'Provider unavailable', retryable: true },
@@ -256,10 +263,15 @@ await test('successful sync reconciles missing jobs while failed sync preserves 
   });
 
   await store.commitPage(successfulRun.id, {
+    leaseGeneration: successfulRun.leaseGeneration,
     jobs: [job('lever', 'lifecycle', 'one')],
     committedAt: timestamp,
   });
-  await store.finishRun(successfulRun.id, { status: 'succeeded', completedAt: timestamp });
+  await store.finishRun(successfulRun.id, {
+    leaseGeneration: successfulRun.leaseGeneration,
+    status: 'succeeded',
+    completedAt: timestamp,
+  });
   assert.deepEqual(
     (await store.listJobs({ boardId: 'lifecycle' })).map(({ source }) => source.externalId),
     ['one'],
@@ -271,12 +283,21 @@ await test('successful sync reconciles missing jobs while failed sync preserves 
     startedAt: timestamp,
   });
 
-  await store.commitPage(emptyRun.id, { jobs: [], committedAt: timestamp });
+  await store.commitPage(emptyRun.id, {
+    leaseGeneration: emptyRun.leaseGeneration,
+    jobs: [],
+    committedAt: timestamp,
+  });
   await assert.rejects(
-    store.finishRun(emptyRun.id, { status: 'succeeded', completedAt: timestamp }),
+    store.finishRun(emptyRun.id, {
+      leaseGeneration: emptyRun.leaseGeneration,
+      status: 'succeeded',
+      completedAt: timestamp,
+    }),
     /empty sync/u,
   );
   await store.finishRun(emptyRun.id, {
+    leaseGeneration: emptyRun.leaseGeneration,
     status: 'failed',
     completedAt: timestamp,
     failure: {
@@ -743,6 +764,7 @@ await test('stale sync runs resume from their persisted page checkpoint', async 
   });
 
   await store.commitPage(staleRun.id, {
+    leaseGeneration: staleRun.leaseGeneration,
     jobs: [job('lever', 'stale-board', 'first-page-job')],
     nextCursor: 'resume-page-2',
     committedAt: staleAt,
@@ -790,6 +812,23 @@ await test('stale sync resume is bounded to the requested board and retention re
   });
 
   assert.equal(resumed?.id, staleRun.id);
+  assert.equal(resumed?.leaseGeneration, staleRun.leaseGeneration + 1);
+  await assert.rejects(
+    store.commitPage(staleRun.id, {
+      leaseGeneration: staleRun.leaseGeneration,
+      jobs: [],
+      committedAt: timestamp,
+    }),
+    /lease was lost/u,
+  );
+  await assert.rejects(
+    store.finishRun(staleRun.id, {
+      leaseGeneration: staleRun.leaseGeneration,
+      status: 'succeeded',
+      completedAt: timestamp,
+    }),
+    /lease was lost/u,
+  );
   assert.equal((await store.getRun(staleRun.id))?.status, 'running');
   assert.equal(
     await store.resumeStaleRun({
@@ -814,6 +853,7 @@ await test('stale sync resume is bounded to the requested board and retention re
   });
 
   await store.finishRun(expiredRun.id, {
+    leaseGeneration: expiredRun.leaseGeneration,
     status: 'succeeded',
     completedAt: '2020-01-01T00:01:00.000Z',
   });
@@ -832,6 +872,7 @@ await test('in-memory page commits are idempotent by input cursor', async () => 
     startedAt: timestamp,
   });
   const page = {
+    leaseGeneration: run.leaseGeneration,
     jobs: [job('ashby', 'acme', 'one')],
     nextCursor: 'page-2',
     committedAt: timestamp,
@@ -859,6 +900,7 @@ await test('generated cursor chains preserve checkpoint order and page idempoten
       job(provider, boardId, `job-${page}-b`),
     ];
     const input = {
+      leaseGeneration: run.leaseGeneration,
       ...(cursor === undefined ? {} : { cursor }),
       jobs: pageJobs,
       ...(nextCursor === undefined ? {} : { nextCursor }),
@@ -875,6 +917,7 @@ await test('generated cursor chains preserve checkpoint order and page idempoten
     if (nextCursor !== undefined) {
       await assert.rejects(
         store.commitPage(run.id, {
+          leaseGeneration: run.leaseGeneration,
           cursor: `skipped-${page}`,
           jobs: [],
           committedAt: timestamp,
@@ -885,6 +928,7 @@ await test('generated cursor chains preserve checkpoint order and page idempoten
   }
 
   const completed = await store.finishRun(run.id, {
+    leaseGeneration: run.leaseGeneration,
     status: 'succeeded',
     completedAt: timestamp,
   });

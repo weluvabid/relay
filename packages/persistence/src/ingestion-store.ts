@@ -47,6 +47,7 @@ type SyncRunRow = Prisma.SyncRunGetPayload<{
     status: true;
     startedAt: true;
     updatedAt: true;
+    leaseGeneration: true;
     completedAt: true;
     pagesFetched: true;
     jobsFetched: true;
@@ -106,6 +107,7 @@ export class PostgresIngestionStore implements IngestionStore {
       status: 'running',
       startedAt: input.startedAt,
       updatedAt: input.startedAt,
+      leaseGeneration: 1,
       pagesFetched: 0,
       jobsFetched: 0,
       uniqueJobsFetched: 0,
@@ -120,6 +122,7 @@ export class PostgresIngestionStore implements IngestionStore {
           status: run.status,
           startedAt: new Date(run.startedAt),
           updatedAt: new Date(run.updatedAt),
+          leaseGeneration: run.leaseGeneration,
           pagesFetched: run.pagesFetched,
           jobsFetched: run.jobsFetched,
           uniqueJobsFetched: run.uniqueJobsFetched,
@@ -177,7 +180,7 @@ export class PostgresIngestionStore implements IngestionStore {
 
       const updated = await tx.syncRun.update({
         where: { id: staleRun.id, status: 'running' },
-        data: { updatedAt: claimedAt },
+        data: { updatedAt: claimedAt, leaseGeneration: { increment: 1 } },
       });
 
       return toSyncRun(updated);
@@ -241,6 +244,10 @@ export class PostgresIngestionStore implements IngestionStore {
 
         if (run.status !== 'running') {
           throw new Error(`Cannot append a page to ${run.status} sync run ${runId}`);
+        }
+
+        if (input.leaseGeneration !== run.leaseGeneration) {
+          throw new Error(`Sync run ${runId} lease was lost`);
         }
 
         const board = await tx.board.findUnique({
@@ -504,6 +511,10 @@ export class PostgresIngestionStore implements IngestionStore {
 
       if (current.status !== 'running') {
         throw new Error(`Sync run ${runId} is already ${current.status}`);
+      }
+
+      if (input.leaseGeneration !== current.leaseGeneration) {
+        throw new Error(`Sync run ${runId} lease was lost`);
       }
 
       const failure: SyncFailure | undefined = input.failure;
@@ -1051,6 +1062,7 @@ function toSyncRun(row: SyncRunRow): SyncRun {
     status: row.status,
     startedAt: row.startedAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    leaseGeneration: row.leaseGeneration,
     ...(row.completedAt === null ? {} : { completedAt: row.completedAt.toISOString() }),
     pagesFetched: row.pagesFetched,
     jobsFetched: row.jobsFetched,

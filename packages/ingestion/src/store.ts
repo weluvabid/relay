@@ -35,11 +35,13 @@ export interface CommitSyncPageInput {
   readonly jobs: readonly JobDraft[];
   readonly nextCursor?: string;
   readonly committedAt: string;
+  readonly leaseGeneration: number;
 }
 
 export interface FinishSyncRunInput {
   readonly status: Exclude<SyncRunStatus, 'running'>;
   readonly completedAt: string;
+  readonly leaseGeneration: number;
   readonly failure?: SyncFailure;
 }
 
@@ -137,6 +139,7 @@ export class InMemoryIngestionStore implements IngestionStore {
       pagesFetched: 0,
       jobsFetched: 0,
       uniqueJobsFetched: 0,
+      leaseGeneration: 1,
     });
 
     this.runs.set(run.id, run);
@@ -168,7 +171,11 @@ export class InMemoryIngestionStore implements IngestionStore {
       return undefined;
     }
 
-    const resumed = SyncRunSchema.parse({ ...staleRun, updatedAt: input.claimedAt });
+    const resumed = SyncRunSchema.parse({
+      ...staleRun,
+      updatedAt: input.claimedAt,
+      leaseGeneration: staleRun.leaseGeneration + 1,
+    });
 
     this.runs.set(resumed.id, resumed);
 
@@ -208,6 +215,10 @@ export class InMemoryIngestionStore implements IngestionStore {
 
     if (run.status !== 'running') {
       throw new Error(`Cannot append a page to ${run.status} sync run ${runId}`);
+    }
+
+    if (input.leaseGeneration !== run.leaseGeneration) {
+      throw new Error(`Sync run ${runId} lease was lost`);
     }
 
     const pageKey = input.cursor === undefined ? 'initial' : `cursor:${input.cursor}`;
@@ -280,6 +291,10 @@ export class InMemoryIngestionStore implements IngestionStore {
 
     if (run.status !== 'running') {
       throw new Error(`Sync run ${runId} is already ${run.status}`);
+    }
+
+    if (input.leaseGeneration !== run.leaseGeneration) {
+      throw new Error(`Sync run ${runId} lease was lost`);
     }
 
     if (
