@@ -146,7 +146,7 @@ await test('Workable rejects unsupported pagination cursors', async () => {
     adapter.fetchJobs({ provider: 'workable', boardId: 'acme' }, '2', context),
     (error: unknown) =>
       error instanceof Error &&
-      error.message === 'Workable widget API returns the complete published job list',
+      error.message === 'Workable widget endpoint does not expose a supported pagination cursor',
   );
 });
 

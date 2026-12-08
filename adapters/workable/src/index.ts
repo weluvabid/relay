@@ -122,7 +122,7 @@ export class WorkableAdapter implements ATSAdapter {
         this.provider,
         'fetch-jobs',
         'UNSUPPORTED_OPERATION',
-        'Workable widget API returns the complete published job list',
+        'Workable widget endpoint does not expose a supported pagination cursor',
       );
     }
 
