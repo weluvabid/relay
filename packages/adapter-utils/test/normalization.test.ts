@@ -134,10 +134,19 @@ await test('board verification reports unsupported when the provider cannot veri
   assert.equal(verification.jobCount, undefined);
 });
 
-await test('country normalization accepts only known ISO alpha-2 codes', () => {
+await test('country normalization resolves provider country names and ISO identifiers', () => {
   assert.equal(normalizeCountryCode(' in '), 'IN');
   assert.equal(normalizeCountryCode('US'), 'US');
-  assert.equal(normalizeCountryCode('IND'), undefined);
+  assert.equal(normalizeCountryCode('IND'), 'IN');
+  assert.equal(normalizeCountryCode('356'), 'IN');
+  assert.equal(normalizeCountryCode('India'), 'IN');
+  assert.equal(normalizeCountryCode('United States'), 'US');
+  assert.equal(normalizeCountryCode('GR'), 'GR');
+
+  // UK and EL are legacy aliases accepted by some country datasets, not
+  // canonical ISO 3166-1 Alpha-2 identifiers.
+  assert.equal(normalizeCountryCode('UK'), undefined);
+  assert.equal(normalizeCountryCode('EL'), undefined);
   assert.equal(normalizeCountryCode('ZZ'), undefined);
   assert.equal(normalizeCountryCode('XX'), undefined);
   assert.equal(normalizeCountryCode('12'), undefined);

@@ -229,3 +229,80 @@ await test('Ashby does not misclassify the combined isRemote flag as fully remot
 
   assert.equal(result.jobs[0]?.locations[0]?.workplaceType, 'UNSPECIFIED');
 });
+
+await test('Ashby normalizes country names, ISO alpha-3 and numeric country codes to alpha-2', async () => {
+  const adapter = new AshbyAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                id: 'country-name',
+                title: 'Engineer',
+                location: 'New York',
+                address: { postalAddress: { addressCountry: 'United States' } },
+                jobUrl: 'https://jobs.ashbyhq.com/acme/country-name',
+              },
+              {
+                id: 'country-alpha3',
+                title: 'Engineer',
+                location: 'Chennai',
+                address: { postalAddress: { addressCountry: 'IND' } },
+                jobUrl: 'https://jobs.ashbyhq.com/acme/country-alpha3',
+              },
+              {
+                id: 'country-numeric',
+                title: 'Engineer',
+                location: 'Singapore',
+                address: { postalAddress: { addressCountry: '702' } },
+                jobUrl: 'https://jobs.ashbyhq.com/acme/country-numeric',
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'ashby', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.deepEqual(
+    result.jobs.map((job) => job.locations[0]?.countryCode),
+    ['US', 'IN', 'SG'],
+  );
+});
+
+await test('Ashby accepts responses above the shared 10 MiB transport default within its 32 MiB cap', async () => {
+  const padding = 'x'.repeat(10 * 1024 * 1024 + 128);
+  const adapter = new AshbyAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            padding,
+            jobs: [
+              {
+                id: 'large-job',
+                title: 'Engineer',
+                jobUrl: 'https://jobs.ashbyhq.com/acme/large-job',
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'ashby', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.equal(result.jobs.length, 1);
+});

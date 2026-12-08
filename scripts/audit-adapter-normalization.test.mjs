@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { analyzeProvider } from './audit-adapter-normalization.mjs';
+import { analyzeProvider, classifyProviderStatus } from './audit-adapter-normalization.mjs';
 
 await test('Greenhouse reports source employment metadata dropped by canonical normalization', () => {
   const report = analyzeProvider(
@@ -373,4 +373,34 @@ await test('all remaining supported adapters compare their mapped source fields'
     );
     assert.equal(report.summary.sourceRecordsNotFound, 0, item.provider);
   }
+});
+
+await test('missing optional source fields do not fail normalization status', () => {
+  assert.equal(
+    classifyProviderStatus({
+      mismatches: 0,
+      missingSourceData: 404,
+      sourceRecordsNotFound: 0,
+    }),
+    'PASS',
+  );
+});
+
+await test('normalization mismatches and unmatched source records fail audit status', () => {
+  assert.equal(
+    classifyProviderStatus({
+      mismatches: 1,
+      missingSourceData: 0,
+      sourceRecordsNotFound: 0,
+    }),
+    'MISMATCH',
+  );
+  assert.equal(
+    classifyProviderStatus({
+      mismatches: 0,
+      missingSourceData: 0,
+      sourceRecordsNotFound: 1,
+    }),
+    'SOURCE_RECORD_NOT_FOUND',
+  );
 });

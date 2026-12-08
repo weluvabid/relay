@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
+import { normalizeCountryCode } from '../packages/domain/src/job.ts';
+
 const PROVIDERS = [
   'ashby',
   'greenhouse',
@@ -23,7 +25,7 @@ const DEFINITIONS = {
       description: {
         source: ['descriptionPlain', 'descriptionHtml'],
         target: 'description',
-        compare: 'present',
+        compare: 'exact',
       },
       department: { source: ['department'], target: 'department', compare: 'exact' },
       team: { source: ['team'], target: 'team', compare: 'exact' },
@@ -35,6 +37,11 @@ const DEFINITIONS = {
       publishedAt: { source: ['publishedAt'], target: 'publishedAt', compare: 'date' },
       applicationUrl: { source: ['applyUrl', 'jobUrl'], target: 'applicationUrl', compare: 'url' },
       locationName: { source: ['location'], target: 'locations[].name', compare: 'location' },
+      secondaryLocations: {
+        source: ['secondaryLocations'],
+        target: 'locations[].name',
+        compare: 'secondaryLocations',
+      },
       city: {
         source: ['address.postalAddress.addressLocality'],
         target: 'locations[].city',
@@ -49,6 +56,11 @@ const DEFINITIONS = {
         source: ['address.postalAddress.addressCountry'],
         target: 'locations[].countryCode',
         compare: 'country',
+      },
+      compensation: {
+        source: ['compensation'],
+        target: 'compensation',
+        compare: 'compensation',
       },
       workplaceType: {
         source: ['workplaceType'],
@@ -326,6 +338,46 @@ const DEFINITIONS = {
   },
 };
 
+const MAX_CAPTURE_BYTES = 32 * 1024 * 1024;
+
+async function readCapturedJson(response) {
+  const reader = response.body?.getReader();
+
+  if (reader === undefined || reader === null) return JSON.parse(await response.text());
+
+  const chunks = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (done) break;
+
+      total += value.byteLength;
+
+      if (total > MAX_CAPTURE_BYTES) {
+        await reader.cancel('Normalization audit capture exceeds 32 MiB');
+        throw new Error(`Normalization audit capture exceeds ${MAX_CAPTURE_BYTES}-byte limit`);
+      }
+
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
 const isMain =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 
@@ -382,14 +434,14 @@ if (isMain) {
         }
 
         const response = await fetch(input, init);
-        const clone = response.clone();
-        const bodyText = await clone.text();
         let body;
 
         try {
-          body = JSON.parse(bodyText);
-        } catch {
-          body = { _unparsed: bodyText.slice(0, 2_000) };
+          body = await readCapturedJson(response.clone());
+        } catch (error) {
+          if (error instanceof SyntaxError)
+            body = { _unparsed: 'Response body was not valid JSON' };
+          else throw error;
         }
 
         captured.push({
@@ -442,12 +494,7 @@ if (isMain) {
       results.push({
         provider,
         boardId: effectiveBoardId,
-        status:
-          report.summary.mismatches > 0
-            ? 'MISMATCH'
-            : report.summary.missingSourceData > 0 || report.summary.sourceRecordsNotFound > 0
-              ? 'MISSING_SOURCE_DATA'
-              : 'PASS',
+        status: classifyProviderStatus(report.summary),
         jobs: page.jobs.length,
         capturedResponses: captured.length,
         capturePath,
@@ -478,7 +525,15 @@ if (isMain) {
   const summary = {
     pass: results.filter((item) => item.status === 'PASS').length,
     mismatch: results.filter((item) => item.status === 'MISMATCH').length,
-    missingSourceData: results.filter((item) => item.status === 'MISSING_SOURCE_DATA').length,
+    sourceRecordNotFound: results.filter((item) => item.status === 'SOURCE_RECORD_NOT_FOUND')
+      .length,
+    providersWithSourceDataGaps: results.filter(
+      (item) => (item.summary?.missingSourceData ?? 0) > 0,
+    ).length,
+    sourceDataGaps: results.reduce(
+      (total, item) => total + (item.summary?.missingSourceData ?? 0),
+      0,
+    ),
     error: results.filter((item) => item.status === 'ERROR').length,
     notConfigured: results.filter((item) => item.status === 'NOT_CONFIGURED').length,
   };
@@ -490,9 +545,18 @@ if (isMain) {
   );
   process.stdout.write(`${JSON.stringify(finalReport, null, 2)}\n`);
 
-  if (summary.mismatch > 0 || summary.missingSourceData > 0 || summary.error > 0)
+  if (summary.mismatch > 0 || summary.sourceRecordNotFound > 0 || summary.error > 0)
     process.exitCode = 1;
   else if (summary.pass === 0) process.exitCode = 2;
+}
+
+export function classifyProviderStatus(summary) {
+  if (summary.mismatches > 0) return 'MISMATCH';
+
+  if (summary.sourceRecordsNotFound > 0) return 'SOURCE_RECORD_NOT_FOUND';
+
+  // Missing optional source values are coverage diagnostics, not normalization failures.
+  return 'PASS';
 }
 
 export function analyzeProvider(provider, jobs, responses) {
@@ -658,6 +722,36 @@ function matches(kind, source, normalized) {
       normalizeCountry(source),
     );
 
+  if (kind === 'compensation') {
+    const summaryComponents = source?.summaryComponents;
+    const tierComponents = source?.compensationTiers?.flatMap((tier) => tier.components ?? []);
+    const components =
+      Array.isArray(summaryComponents) && summaryComponents.length > 0
+        ? summaryComponents
+        : (tierComponents ?? []);
+    const salary = components.find((entry) => entry?.compensationType?.toLowerCase() === 'salary');
+
+    if (salary === undefined) return normalized === undefined;
+
+    if (normalized === undefined) return false;
+
+    const interval = String(salary.interval ?? '')
+      .toLowerCase()
+      .replaceAll(' ', '');
+    const expectedInterval = interval.includes('hour')
+      ? 'HOUR'
+      : interval.includes('year')
+        ? 'YEAR'
+        : 'UNKNOWN';
+
+    return (
+      normalized.currency === salary.currencyCode &&
+      normalized.minAmount === salary.minValue &&
+      normalized.maxAmount === salary.maxValue &&
+      normalized.interval === expectedInterval
+    );
+  }
+
   if (kind === 'date')
     return (
       normalized !== undefined && Date.parse(String(source)) === Date.parse(String(normalized))
@@ -693,6 +787,21 @@ function matches(kind, source, normalized) {
     const values = Array.isArray(normalized) ? normalized : [normalized];
 
     return values.some((value) => String(value).toLowerCase() === String(source).toLowerCase());
+  }
+
+  if (kind === 'secondaryLocations') {
+    if (!Array.isArray(source)) return true;
+
+    const values = Array.isArray(normalized) ? normalized : [normalized];
+    const normalizedNames = new Set(
+      values.filter(isPresent).map((value) => String(value).trim().toLowerCase()),
+    );
+
+    return source.every(
+      (entry) =>
+        !isPresent(entry?.location) ||
+        normalizedNames.has(String(entry.location).trim().toLowerCase()),
+    );
   }
 
   return true;
@@ -743,15 +852,7 @@ function normalizeEmployment(value) {
 }
 
 function normalizeCountry(value) {
-  const normalized = String(value).trim().toUpperCase();
-  const aliases = {
-    INDIA: 'IN',
-    'UNITED STATES': 'US',
-    'UNITED STATES OF AMERICA': 'US',
-    'UNITED KINGDOM': 'GB',
-  };
-
-  return aliases[normalized] ?? normalized;
+  return normalizeCountryCode(String(value)) ?? String(value).trim().toUpperCase();
 }
 
 function normalizeWorkplace(value) {

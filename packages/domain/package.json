@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "countries-list": "3.4.1",
+    "country-codes-list": "3.2.0",
     "zod": "4.6.7"
   }
 }

@@ -163,7 +163,7 @@ export class AshbyAdapter implements ATSAdapter {
       this.provider,
       'fetch-jobs',
       this.httpClient,
-      { url },
+      { url, maxResponseBytes: 32 * 1024 * 1024 },
       AshbyResponseSchema,
       context,
     );

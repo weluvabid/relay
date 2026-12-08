@@ -1,6 +1,7 @@
 import * as z from 'zod';
 
-import { countries } from 'countries-list';
+import { getCountryCode } from 'countries-list';
+import { findOneByCode } from 'country-codes-list';
 
 import { ATSProviderSchema } from './provider.ts';
 
@@ -31,11 +32,43 @@ export const HttpUrlSchema = z.httpUrl().refine(
 const BoundedHttpUrlSchema = HttpUrlSchema.pipe(z.string().max(4_096));
 
 export const ISODateTimeSchema = z.iso.datetime({ offset: true });
-export const CountryCodeSchema = z.string().transform((value, ctx) => {
-  const normalized = value.toUpperCase();
+export function normalizeCountryCode(value: string): string | undefined {
+  const normalized = value.trim();
 
-  if (!Object.hasOwn(countries, normalized)) {
-    ctx.addIssue({ code: 'custom', message: 'Must be a valid ISO 3166-1 Alpha-2 country code' });
+  if (normalized.length === 0) return undefined;
+
+  const upper = normalized.toUpperCase();
+  const byCode = findOneByCode(upper);
+
+  if (byCode !== undefined) {
+    // Two-letter inputs must be official Alpha-2 codes. The dataset also
+    // resolves legacy aliases (UK, EL), which are not canonical ISO codes.
+    if (upper.length === 2 && byCode.countryCode !== upper) return undefined;
+
+    return byCode.countryCode;
+  }
+
+  // Provider payloads may contain English/native country names. Resolve the
+  // resulting code through the ISO dataset before returning the canonical ID.
+  const byName = getCountryCode(normalized);
+
+  if (typeof byName !== 'string') return undefined;
+
+  return findOneByCode(byName)?.countryCode;
+}
+
+export const CountryCodeSchema = z.string().transform((value, ctx) => {
+  const normalized = value.trim().toUpperCase();
+  const country = findOneByCode(normalized);
+
+  // Domain/API/CLI contracts are intentionally strict: only canonical
+  // ISO 3166-1 Alpha-2 identifiers are accepted here. Provider adapters use
+  // normalizeCountryCode() for broader source-data resolution.
+  if (normalized.length !== 2 || country?.countryCode !== normalized) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Must be a valid ISO 3166-1 Alpha-2 country code',
+    });
 
     return z.NEVER;
   }

@@ -73,3 +73,7 @@ pnpm test:normalization-audit
 - `checkedFields` counts all comparisons attempted, including comparisons that passed. It is not the number of findings.
 
 Greenhouse's public board response supplies a job-level `location.name`, but not structured country, city, region, or employment metadata. The adapter prefers the job-level location over broad office grouping labels. Workable location records may omit a display name; the adapter preserves structured geography and respects the provider's `hidden` flag by omitting hidden city and region values.
+
+### Interpreting missing source data
+
+`MISSING_SOURCE_DATA` findings identify optional values absent from the upstream payload. They remain visible in each provider report and in the aggregate `sourceDataGaps` count, but they do not fail the normalization audit. The audit exits unsuccessfully for actual normalization mismatches, source records that cannot be matched, or execution errors. This keeps upstream omissions distinct from data that Relay received but failed to preserve.

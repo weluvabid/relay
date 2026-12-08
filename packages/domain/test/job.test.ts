@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   CompensationSchema,
+  CountryCodeSchema,
   ExternalReferenceSchema,
   JobDraftSchema,
   JobSchema,
@@ -85,6 +86,15 @@ await test('job location country codes are normalized to uppercase without rejec
     }).success,
     false,
   );
+});
+
+await test('country code schema accepts only canonical ISO alpha-2 identifiers', () => {
+  assert.equal(CountryCodeSchema.parse(' in '), 'IN');
+  assert.equal(CountryCodeSchema.parse('GR'), 'GR');
+
+  for (const value of ['IND', '356', 'India', 'USA', 'UK', 'EL', 'ZZ']) {
+    assert.equal(CountryCodeSchema.safeParse(value).success, false, value);
+  }
 });
 
 await test('job drafts require timezone-qualified dates and reject invalid URLs and enums', () => {
