@@ -46,6 +46,14 @@ function boundedJsonRecord(maxBytes: number, label: string) {
 export const DiscoveryProvenanceSchema = boundedJsonRecord(32_768, 'Discovery provenance');
 const StoredSourceProvenanceSchema = boundedJsonRecord(65_536, 'Stored source provenance');
 
+const discoveryMetadataShape = {
+  companyName: NonBlankStringSchema.optional(),
+  companyWebsite: HttpUrlSchema.optional(),
+  provenance: DiscoveryProvenanceSchema.optional(),
+};
+
+export const DiscoveryMetadataSchema = z.strictObject(discoveryMetadataShape).readonly();
+
 export const DiscoveryCandidateSchema = z
   .strictObject({
     provider: ATSProviderSchema,
@@ -53,9 +61,7 @@ export const DiscoveryCandidateSchema = z
     providerBoardId: ProviderBoardIdSchema.optional(),
     sourceUrl: HttpUrlSchema,
     careerSiteUrl: HttpUrlSchema.optional(),
-    companyName: NonBlankStringSchema.optional(),
-    companyWebsite: HttpUrlSchema.optional(),
-    provenance: DiscoveryProvenanceSchema.optional(),
+    ...discoveryMetadataShape,
     source: DiscoverySourceSchema,
     discoveredAt: ISODateTimeSchema,
   })
@@ -203,6 +209,7 @@ export function normalizeDiscoveryCandidate(candidate: unknown): DiscoveryCandid
 }
 
 export type DiscoverySource = z.infer<typeof DiscoverySourceSchema>;
+export type DiscoveryMetadataInput = z.infer<typeof DiscoveryMetadataSchema>;
 export type BoardStatus = z.infer<typeof BoardStatusSchema>;
 export type DiscoveryCandidate = z.infer<typeof DiscoveryCandidateSchema>;
 export type BoardRecord = z.infer<typeof BoardRecordSchema>;

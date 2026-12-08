@@ -194,21 +194,51 @@ await test('board verification history endpoint returns persisted attempts newes
   }
 });
 
-await test('GraphQL source catalog query exposes canonical source identity', async () => {
-  const { application, server } = await createTestServer();
+await test('REST discovery metadata is exposed unchanged by the GraphQL source catalog', async () => {
+  const { server } = await createTestServer();
 
   try {
-    await application.boards.discoverUrl('https://jobs.ashbyhq.com/acme', {
-      companyName: 'Acme',
-      companyWebsite: 'https://acme.example',
+    const restDiscovery = await server.inject({
+      method: 'POST',
+      url: '/v1/boards/discover',
+      payload: {
+        url: 'https://jobs.ashbyhq.com/acme',
+        metadata: {
+          companyName: 'Acme',
+          companyWebsite: 'https://acme.example',
+          provenance: { dataset: 'fixture', row: 4 },
+        },
+      },
     });
+
+    assert.equal(restDiscovery.statusCode, 201);
 
     const response = await server.inject({
       method: 'POST',
       url: '/graphql',
       payload: {
-        query:
-          '{ sources { data { schemaVersion sourceKey provider boardId providerBoardId company { canonicalDomain } } page { limit offset hasMore } } }',
+        query: `
+          {
+            sources {
+              data {
+                schemaVersion
+                sourceKey
+                provider
+                boardId
+                providerBoardId
+                careerSiteUrl
+                status
+                source
+                sourceUrls
+                discoveredAt
+                lastVerifiedAt
+                company { id canonicalDomain displayName aliases }
+                provenance
+              }
+              page { limit offset hasMore }
+            }
+          }
+        `,
       },
     });
 
@@ -220,6 +250,7 @@ await test('GraphQL source catalog query exposes canonical source identity', asy
             schemaVersion: number;
             sourceKey: string;
             company?: { canonicalDomain: string };
+            provenance: { latestDiscovery?: { evidence?: object } };
           }>;
         };
       };
@@ -230,6 +261,132 @@ await test('GraphQL source catalog query exposes canonical source identity', asy
     assert.equal(payload.data?.sources?.data[0]?.schemaVersion, 1);
     assert.equal(payload.data?.sources?.data[0]?.sourceKey, 'ashby:acme');
     assert.equal(payload.data?.sources?.data[0]?.company?.canonicalDomain, 'acme.example');
+    assert.deepEqual(payload.data?.sources?.data[0]?.provenance.latestDiscovery?.evidence, {
+      dataset: 'fixture',
+      row: 4,
+    });
+  } finally {
+    await server.close();
+  }
+});
+
+await test('REST and GraphQL candidate imports share validation and provenance semantics', async () => {
+  const { server } = await createTestServer();
+  const createCandidate = (boardId: string) => ({
+    provider: 'ashby',
+    boardId,
+    providerBoardId: boardId,
+    sourceUrl: `https://jobs.ashbyhq.com/${boardId}`,
+    companyName: 'Acme',
+    companyWebsite: 'https://acme.example',
+    provenance: { dataset: 'candidate-fixture', row: 12 },
+    source: 'import',
+    discoveredAt: timestamp,
+  });
+
+  try {
+    const restImport = await server.inject({
+      method: 'POST',
+      url: '/v1/boards/import',
+      payload: { candidates: [createCandidate('rest-import')] },
+    });
+    const graphQLImport = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query: `
+          mutation ImportCandidates($candidates: [DiscoveryCandidateInput!]!) {
+            importBoards(candidates: $candidates) { provider boardId status }
+          }
+        `,
+        variables: { candidates: [createCandidate('graphql-import')] },
+      },
+    });
+
+    assert.equal(restImport.statusCode, 201);
+    assert.equal(graphQLImport.statusCode, 200);
+    assert.equal(graphQLImport.json().errors, undefined);
+
+    const sources = await server.inject({ method: 'GET', url: '/v1/sources' });
+    const byKey = new Map(
+      sources
+        .json()
+        .data.map(
+          (source: { sourceKey: string; provenance: unknown }) =>
+            [source.sourceKey, source.provenance] as const,
+        ),
+    );
+
+    for (const boardId of ['rest-import', 'graphql-import']) {
+      assert.deepEqual(
+        (byKey.get(`ashby:${boardId}`) as { latestDiscovery: { evidence: object } }).latestDiscovery
+          .evidence,
+        { dataset: 'candidate-fixture', row: 12 },
+      );
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+await test('REST and GraphQL reject explicit nulls using the shared discovery schemas', async () => {
+  const { server } = await createTestServer();
+
+  try {
+    const rest = await server.inject({
+      method: 'POST',
+      url: '/v1/boards/discover',
+      payload: {
+        url: 'https://jobs.ashbyhq.com/rest-null',
+        metadata: { companyName: null },
+      },
+    });
+    const graphQL = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query: `
+          mutation {
+            discoverBoard(
+              url: "https://jobs.ashbyhq.com/graphql-null"
+              metadata: { companyName: null }
+            ) { boardId }
+          }
+        `,
+      },
+    });
+    const invalidCandidate = {
+      provider: 'ashby',
+      boardId: 'null-candidate',
+      sourceUrl: 'https://jobs.ashbyhq.com/null-candidate',
+      companyName: null,
+      source: 'import',
+      discoveredAt: timestamp,
+    };
+    const restImport = await server.inject({
+      method: 'POST',
+      url: '/v1/boards/import',
+      payload: { candidates: [invalidCandidate] },
+    });
+    const graphQLImport = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query: `
+          mutation ImportCandidates($candidates: [DiscoveryCandidateInput!]!) {
+            importBoards(candidates: $candidates) { boardId }
+          }
+        `,
+        variables: { candidates: [invalidCandidate] },
+      },
+    });
+
+    assert.equal(rest.statusCode, 400);
+    assert.equal(graphQL.statusCode, 200);
+    assert.equal(graphQL.json().errors[0].extensions.code, 'BAD_USER_INPUT');
+    assert.equal(restImport.statusCode, 400);
+    assert.equal(graphQLImport.statusCode, 200);
+    assert.equal(graphQLImport.json().errors[0].extensions.code, 'BAD_USER_INPUT');
   } finally {
     await server.close();
   }
@@ -462,8 +619,11 @@ await test('GraphQL exposes the same discovery, sync, and job services', async (
       url: '/graphql',
       payload: {
         query: `
-          mutation Discover($url: String!, $companyName: String!) {
-            discoverBoard(url: $url, metadata: { companyName: $companyName }) {
+          mutation Discover($url: String!, $companyName: String!, $provenance: JSON) {
+            discoverBoard(
+              url: $url
+              metadata: { companyName: $companyName, provenance: $provenance }
+            ) {
               provider
               boardId
               companyName
@@ -474,6 +634,7 @@ await test('GraphQL exposes the same discovery, sync, and job services', async (
         variables: {
           url: 'https://jobs.ashbyhq.com/acme',
           companyName: 'Acme',
+          provenance: { dataset: 'graphql-fixture', row: 9 },
         },
       },
     });
@@ -484,6 +645,14 @@ await test('GraphQL exposes the same discovery, sync, and job services', async (
       boardId: 'acme',
       companyName: 'Acme',
       status: 'candidate',
+    });
+
+    const restSources = await server.inject({ method: 'GET', url: '/v1/sources' });
+
+    assert.equal(restSources.statusCode, 200);
+    assert.deepEqual(restSources.json().data[0].provenance.latestDiscovery.evidence, {
+      dataset: 'graphql-fixture',
+      row: 9,
     });
 
     const verified = await server.inject({

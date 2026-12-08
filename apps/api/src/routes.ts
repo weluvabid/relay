@@ -59,10 +59,7 @@ export function registerApiRoutes(
       },
     },
     async (request, reply) => {
-      const board = await application.boards.discoverUrl(
-        request.body.url,
-        normalizeDiscoveryMetadata(request.body.metadata),
-      );
+      const board = await application.boards.discoverUrl(request.body.url, request.body.metadata);
 
       if (board === undefined) {
         throw new ApiHttpError(
@@ -87,7 +84,7 @@ export function registerApiRoutes(
     async (request) => {
       const boards = await application.boards.discoverMany(
         request.body.urls,
-        normalizeDiscoveryMetadata(request.body.metadata),
+        request.body.metadata,
       );
 
       return pageResponse(boards, request.body.urls.length, 0);
@@ -379,24 +376,4 @@ export function registerApiRoutes(
       }
     },
   );
-}
-
-function normalizeDiscoveryMetadata(
-  metadata:
-    | {
-        companyName?: string | undefined;
-        companyWebsite?: string | undefined;
-        provenance?: Readonly<Record<string, unknown>> | undefined;
-      }
-    | undefined,
-) {
-  if (metadata === undefined) {
-    return undefined;
-  }
-
-  return {
-    ...(metadata.companyName === undefined ? {} : { companyName: metadata.companyName }),
-    ...(metadata.companyWebsite === undefined ? {} : { companyWebsite: metadata.companyWebsite }),
-    ...(metadata.provenance === undefined ? {} : { provenance: metadata.provenance }),
-  };
 }

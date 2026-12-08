@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { createSchema, createYoga } from 'graphql-yoga';
-import { GraphQLError } from 'graphql';
+import { GraphQLError, GraphQLScalarType, valueFromASTUntyped } from 'graphql';
 
 import { typeDefs } from './graphql/schema.ts';
 import type { BoardStatus } from '@relay/discovery';
@@ -59,12 +59,12 @@ interface SyncRunFilterArgs extends JobFilterArgs {
 
 interface DiscoverBoardArgs {
   readonly url: string;
-  readonly metadata?: DiscoveryMetadataInput | null;
+  readonly metadata?: DiscoveryMetadataInput;
 }
 
 interface DiscoverBoardsArgs {
   readonly urls: readonly string[];
-  readonly metadata?: DiscoveryMetadataInput | null;
+  readonly metadata?: DiscoveryMetadataInput;
 }
 
 interface ImportBoardsArgs {
@@ -126,6 +126,12 @@ export function createGraphQLHandler(
   const schema = createSchema<GraphQLServerContext & GraphQLContext>({
     typeDefs,
     resolvers: {
+      JSON: new GraphQLScalarType({
+        name: 'JSON',
+        serialize: (value: unknown) => value,
+        parseValue: (value: unknown) => value,
+        parseLiteral: (ast) => valueFromASTUntyped(ast),
+      }),
       RelayEventType: {
         JOB_CREATED: 'job.created',
         JOB_UPDATED: 'job.updated',

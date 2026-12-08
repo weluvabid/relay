@@ -1,6 +1,8 @@
 import { DEFAULT_PAGE_SIZE } from '../shared/pagination.ts';
 
 export const typeDefs = /* GraphQL */ `
+  scalar JSON
+
   enum ATSProvider {
     ashby
     greenhouse
@@ -148,6 +150,7 @@ export const typeDefs = /* GraphQL */ `
     discoveredAt: String!
     lastVerifiedAt: String
     company: CatalogCompany
+    provenance: JSON!
   }
 
   type SourceCatalogPage {
@@ -258,6 +261,7 @@ export const typeDefs = /* GraphQL */ `
   input DiscoveryMetadataInput {
     companyName: String
     companyWebsite: String
+    provenance: JSON
   }
 
   input DiscoveryCandidateInput {
@@ -268,6 +272,7 @@ export const typeDefs = /* GraphQL */ `
     careerSiteUrl: String
     companyName: String
     companyWebsite: String
+    provenance: JSON
     source: DiscoverySource!
     discoveredAt: String!
   }

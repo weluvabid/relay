@@ -1,35 +1,27 @@
 import { GraphQLError } from 'graphql';
 import { HttpUrlSchema, NonBlankStringSchema } from '@relay/domain';
-import type { ATSProvider } from '@relay/domain';
-import type { DiscoveryCandidate, DiscoveryMetadata } from '@relay/discovery';
+import { DiscoveryCandidateSchema, DiscoveryMetadataSchema } from '@relay/discovery';
+import type {
+  DiscoveryCandidate,
+  DiscoveryMetadataInput as DiscoveryMetadataSchemaInput,
+} from '@relay/discovery';
 import { WebhookSubscriptionInputSchema, WebhookSubscriptionUpdateSchema } from '@relay/events';
 
 import { JobSearchQuerySchema } from '../schemas.ts';
 
 import {
-  isNullish,
   MAX_PAGE_OFFSET,
   MAX_PAGE_SIZE,
   normalizePageLimit,
   normalizePageOffset,
 } from '../shared/index.ts';
 
-export interface DiscoveryMetadataInput {
-  readonly companyName?: string | null;
-  readonly companyWebsite?: string | null;
-}
+type NullableGraphQLOptionals<T> = {
+  readonly [Key in keyof T]: Pick<T, Key> extends Required<Pick<T, Key>> ? T[Key] : T[Key] | null;
+};
 
-export interface DiscoveryCandidateInput {
-  readonly provider: ATSProvider;
-  readonly boardId: string;
-  readonly providerBoardId?: string | null;
-  readonly sourceUrl: string;
-  readonly careerSiteUrl?: string | null;
-  readonly companyName?: string | null;
-  readonly companyWebsite?: string | null;
-  readonly source: 'manual' | 'seed' | 'crawl' | 'import';
-  readonly discoveredAt: string;
-}
+export type DiscoveryMetadataInput = NullableGraphQLOptionals<DiscoveryMetadataSchemaInput> | null;
+export type DiscoveryCandidateInput = NullableGraphQLOptionals<DiscoveryCandidate>;
 
 export function validateJobSearchInput(input: unknown) {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
@@ -110,19 +102,26 @@ export function normalizeOffset(value?: number | null): number {
   }
 }
 
-export function normalizeMetadata(metadata?: DiscoveryMetadataInput | null): DiscoveryMetadata {
-  if (isNullish(metadata)) {
+export function normalizeMetadata(metadata?: DiscoveryMetadataInput) {
+  if (metadata === undefined) {
     return {};
   }
 
-  return {
-    ...(isNullish(metadata.companyName)
-      ? {}
-      : { companyName: validateNonBlankString(metadata.companyName, 'companyName') }),
-    ...(isNullish(metadata.companyWebsite)
-      ? {}
-      : { companyWebsite: validateHttpUrl(metadata.companyWebsite) }),
-  };
+  const result = DiscoveryMetadataSchema.safeParse(metadata);
+
+  if (!result.success) {
+    throw new GraphQLError('Discovery metadata is invalid', {
+      extensions: {
+        code: 'BAD_USER_INPUT',
+        issues: result.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      },
+    });
+  }
+
+  return result.data;
 }
 
 export function validateHttpUrl(value: string): string {
@@ -150,15 +149,19 @@ export function validateNonBlankString(value: string, field: string): string {
 }
 
 export function normalizeCandidate(candidate: DiscoveryCandidateInput): DiscoveryCandidate {
-  return {
-    provider: candidate.provider,
-    boardId: candidate.boardId,
-    ...(isNullish(candidate.providerBoardId) ? {} : { providerBoardId: candidate.providerBoardId }),
-    sourceUrl: candidate.sourceUrl,
-    ...(isNullish(candidate.careerSiteUrl) ? {} : { careerSiteUrl: candidate.careerSiteUrl }),
-    ...(isNullish(candidate.companyName) ? {} : { companyName: candidate.companyName }),
-    ...(isNullish(candidate.companyWebsite) ? {} : { companyWebsite: candidate.companyWebsite }),
-    source: candidate.source,
-    discoveredAt: candidate.discoveredAt,
-  };
+  const result = DiscoveryCandidateSchema.safeParse(candidate);
+
+  if (!result.success) {
+    throw new GraphQLError('Discovery candidate is invalid', {
+      extensions: {
+        code: 'BAD_USER_INPUT',
+        issues: result.error.issues.map((issue) => ({
+          path: issue.path.join('.'),
+          message: issue.message,
+        })),
+      },
+    });
+  }
+
+  return result.data;
 }

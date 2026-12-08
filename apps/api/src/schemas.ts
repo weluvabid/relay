@@ -5,7 +5,7 @@ import {
   BoardVerificationAttemptSchema,
   BoardStatusSchema,
   DiscoveryCandidateSchema,
-  DiscoveryProvenanceSchema,
+  DiscoveryMetadataSchema,
   SourceCatalogRecordSchema,
 } from '@relay/discovery';
 import {
@@ -118,24 +118,12 @@ export const SyncRunListQuerySchema = PaginationQuerySchema.extend({
 
 export const DiscoverBodySchema = z.strictObject({
   url: HttpUrlSchema,
-  metadata: z
-    .strictObject({
-      companyName: NonBlankStringSchema.optional(),
-      companyWebsite: HttpUrlSchema.optional(),
-      provenance: DiscoveryProvenanceSchema.optional(),
-    })
-    .optional(),
+  metadata: DiscoveryMetadataSchema.optional(),
 });
 
 export const DiscoverManyBodySchema = z.strictObject({
   urls: z.array(HttpUrlSchema).min(1).max(250),
-  metadata: z
-    .strictObject({
-      companyName: NonBlankStringSchema.optional(),
-      companyWebsite: HttpUrlSchema.optional(),
-      provenance: DiscoveryProvenanceSchema.optional(),
-    })
-    .optional(),
+  metadata: DiscoveryMetadataSchema.optional(),
 });
 
 export const ImportCandidatesBodySchema = z.strictObject({

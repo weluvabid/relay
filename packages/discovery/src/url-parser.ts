@@ -1,13 +1,10 @@
 import type { ATSProvider } from '@relay/domain';
 
 import { DiscoveryCandidateSchema, ProviderBoardIdSchema } from './schemas.ts';
-import type { DiscoveryCandidate, DiscoverySource } from './schemas.ts';
+import type { DiscoveryCandidate, DiscoveryMetadataInput, DiscoverySource } from './schemas.ts';
 
-export interface DiscoveryMetadata {
+export interface DiscoveryMetadata extends DiscoveryMetadataInput {
   readonly source?: DiscoverySource;
-  readonly companyName?: string;
-  readonly companyWebsite?: string;
-  readonly provenance?: Readonly<Record<string, unknown>>;
 }
 
 export function parseCareerBoardUrl(
