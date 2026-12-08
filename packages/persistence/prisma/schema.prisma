@@ -91,6 +91,7 @@ enum EmploymentType {
 model Board {
   provider                 ATSProvider             @map("provider")
   boardId                  String                  @map("board_id")
+  providerBoardId          String                  @map("provider_board_id")
   careerSiteUrl            String?                 @map("career_site_url")
   companyName              String?                 @map("company_name")
   companyWebsite           String?                 @map("company_website")
@@ -107,12 +108,73 @@ model Board {
   consecutiveNotFound      Int                     @default(0) @map("consecutive_not_found")
   jobCount                 Int?                    @map("job_count")
   sourceUrls               BoardSourceUrl[]
+  verificationAttempts     BoardVerificationAttempt[]
   syncRuns                 SyncRun[]
   jobs                     Job[]
 
   @@id([provider, boardId])
   @@index([status, updatedAt(sort: Desc)])
   @@map("boards")
+}
+
+model BoardVerificationAttempt {
+  id             String                    @id
+  provider       ATSProvider
+  boardId        String                    @map("board_id")
+  status         BoardVerificationStatus
+  checkedAt      DateTime                  @db.Timestamptz(3) @map("checked_at")
+  jobCount       Int?                      @map("job_count")
+  failureMessage String?                   @map("failure_message")
+  board          Board                     @relation(fields: [provider, boardId], references: [provider, boardId], onDelete: Cascade)
+
+  @@index([provider, boardId, checkedAt(sort: Desc)])
+  @@map("board_verification_attempts")
+}
+
+model Company {
+  id              String      @id
+  canonicalDomain String      @unique @map("canonical_domain")
+  displayName     String      @map("display_name")
+  aliases         String[]    @default([])
+  provenance      Json        @default("{}")
+  createdAt       DateTime    @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt       DateTime    @default(now()) @db.Timestamptz(3) @map("updated_at")
+  sources         AtsSource[]
+
+  @@map("companies")
+}
+
+model AtsSource {
+  sourceKey       String       @id @map("source_key")
+  boardId         String       @map("board_id")
+  provider        ATSProvider
+  providerBoardId String       @map("provider_board_id")
+  companyId       String?      @map("company_id")
+  careerSiteUrl   String?      @map("career_site_url")
+  status          String       @default("candidate")
+  discoverySource DiscoverySource @map("discovery_source")
+  sourceUrls      AtsSourceUrl[]
+  provenance      Json         @default("{}")
+  discoveredAt    DateTime     @db.Timestamptz(3) @map("discovered_at")
+  lastVerifiedAt  DateTime?    @db.Timestamptz(3) @map("last_verified_at")
+  createdAt       DateTime     @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt       DateTime     @default(now()) @db.Timestamptz(3) @map("updated_at")
+  company         Company?     @relation(fields: [companyId], references: [id], onDelete: SetNull)
+
+  @@index([provider, status])
+  @@index([companyId])
+  @@map("ats_sources")
+}
+
+model AtsSourceUrl {
+  sourceKey String   @map("source_key")
+  url       String
+  createdAt DateTime @default(now()) @db.Timestamptz(3) @map("created_at")
+  source    AtsSource @relation(fields: [sourceKey], references: [sourceKey], onDelete: Cascade)
+
+  @@id([sourceKey, url])
+  @@index([sourceKey, createdAt])
+  @@map("ats_source_urls")
 }
 
 model BoardSourceUrl {

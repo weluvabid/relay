@@ -1,6 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import process from 'node:process';
+import ts from 'typescript';
 
 const ROOTS = ['apps', 'packages', 'adapters'];
 const ALLOWED_DEPENDENCIES = new Map([
@@ -10,7 +11,7 @@ const ALLOWED_DEPENDENCIES = new Map([
   ['@relay/async', []],
   ['@relay/observability', []],
   ['@relay/events', ['@relay/domain']],
-  ['@relay/discovery', ['@relay/adapter-sdk', '@relay/domain']],
+  ['@relay/discovery', ['@relay/adapter-sdk', '@relay/async', '@relay/domain']],
   ['@relay/ingestion', ['@relay/adapter-sdk', '@relay/async', '@relay/discovery', '@relay/domain']],
   [
     '@relay/application',
@@ -163,7 +164,7 @@ async function walk(directory) {
 
     if (entry.isDirectory()) {
       files.push(...(await walk(path)));
-    } else if (/\.(?:[cm]?js|[cm]?ts)$/u.test(entry.name)) {
+    } else if (/\.(?:[cm]?js|[cm]?ts)x?$/u.test(entry.name)) {
       files.push(path);
     }
   }
@@ -232,9 +233,43 @@ for (const [name, entry] of manifests) {
 
   for (const file of await walk(entry.directory)) {
     const source = await readFile(file, 'utf8');
-    const imports = new Set(
-      [...source.matchAll(/['"](@relay\/[^'"]+)['"]/gu)].map((match) => match[1]),
-    );
+    const scriptKind = file.endsWith('.tsx')
+      ? ts.ScriptKind.TSX
+      : file.endsWith('.jsx')
+        ? ts.ScriptKind.JSX
+        : /\.[cm]?ts$/u.test(file)
+          ? ts.ScriptKind.TS
+          : ts.ScriptKind.JS;
+    const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKind);
+    const imports = new Set();
+
+    function addModuleSpecifier(node) {
+      if (node !== undefined && ts.isStringLiteralLike(node) && node.text.startsWith('@relay/')) {
+        imports.add(node.text);
+      }
+    }
+
+    function visit(node) {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        addModuleSpecifier(node.moduleSpecifier);
+      } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+        addModuleSpecifier(node.argument.literal);
+      } else if (
+        ts.isCallExpression(node) &&
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+          (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
+      ) {
+        const specifier = node.arguments[0];
+
+        if (specifier !== undefined) {
+          addModuleSpecifier(specifier);
+        }
+      }
+
+      ts.forEachChild(node, visit);
+    }
+
+    visit(sourceFile);
 
     for (const imported of imports) {
       if (!manifests.has(imported)) {

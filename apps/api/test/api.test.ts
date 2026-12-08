@@ -126,6 +126,115 @@ await test('API bearer authentication protects application and metrics routes wh
   }
 });
 
+await test('source catalog endpoint exposes normalized company and ATS source identities', async () => {
+  const { application, server } = await createTestServer();
+
+  try {
+    await application.boards.discoverUrl('https://jobs.ashbyhq.com/acme', {
+      companyName: 'Acme',
+      companyWebsite: 'https://www.acme.example',
+      provenance: { dataset: 'fixture', row: 4 },
+    });
+
+    const response = await server.inject({ method: 'GET', url: '/v1/sources' });
+
+    assert.equal(response.statusCode, 200);
+    const payload = response.json() as {
+      data: Array<{
+        schemaVersion: number;
+        sourceKey: string;
+        company?: { canonicalDomain: string };
+        provenance: { latestDiscovery?: { evidence?: object } };
+      }>;
+    };
+
+    assert.equal(payload.data.length, 1);
+    assert.equal(payload.data[0]?.schemaVersion, 1);
+    assert.equal(payload.data[0]?.sourceKey, 'ashby:acme');
+    assert.equal(payload.data[0]?.company?.canonicalDomain, 'acme.example');
+    assert.deepEqual(payload.data[0]?.provenance.latestDiscovery?.evidence, {
+      dataset: 'fixture',
+      row: 4,
+    });
+  } finally {
+    await server.close();
+  }
+});
+
+await test('board verification history endpoint returns persisted attempts newest first', async () => {
+  const { application, server } = await createTestServer();
+
+  try {
+    const board = await application.boards.discoverUrl('https://jobs.ashbyhq.com/acme');
+
+    assert.ok(board);
+    await application.boards.verifyBoard('ashby', board.boardId, {
+      signal: new AbortController().signal,
+      requestId: 'verification-history-test',
+    });
+
+    const response = await server.inject({
+      method: 'GET',
+      url: `/v1/boards/ashby/${board.boardId}/verifications`,
+    });
+
+    assert.equal(response.statusCode, 200);
+    const payload = response.json() as {
+      data: Array<{ provider: string; boardId: string; status: string }>;
+      page: { hasMore: boolean };
+    };
+
+    assert.equal(payload.data.length, 1);
+    assert.equal(payload.data[0]?.provider, 'ashby');
+    assert.equal(payload.data[0]?.boardId, board.boardId);
+    assert.equal(payload.data[0]?.status, 'verified');
+    assert.equal(payload.page.hasMore, false);
+  } finally {
+    await server.close();
+  }
+});
+
+await test('GraphQL source catalog query exposes canonical source identity', async () => {
+  const { application, server } = await createTestServer();
+
+  try {
+    await application.boards.discoverUrl('https://jobs.ashbyhq.com/acme', {
+      companyName: 'Acme',
+      companyWebsite: 'https://acme.example',
+    });
+
+    const response = await server.inject({
+      method: 'POST',
+      url: '/graphql',
+      payload: {
+        query:
+          '{ sources { data { schemaVersion sourceKey provider boardId providerBoardId company { canonicalDomain } } page { limit offset hasMore } } }',
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    const payload = response.json() as {
+      data?: {
+        sources?: {
+          data: Array<{
+            schemaVersion: number;
+            sourceKey: string;
+            company?: { canonicalDomain: string };
+          }>;
+        };
+      };
+      errors?: unknown[];
+    };
+
+    assert.equal(payload.errors, undefined);
+    assert.equal(payload.data?.sources?.data[0]?.schemaVersion, 1);
+    assert.equal(payload.data?.sources?.data[0]?.sourceKey, 'ashby:acme');
+    assert.equal(payload.data?.sources?.data[0]?.company?.canonicalDomain, 'acme.example');
+  } finally {
+    await server.close();
+  }
+});
+
 await test('health endpoint responds without touching application services', async () => {
   const { server } = await createTestServer();
 

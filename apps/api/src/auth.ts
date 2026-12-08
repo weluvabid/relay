@@ -12,6 +12,32 @@ export function isLoopbackHost(host: string): boolean {
   return normalized === 'localhost' || normalized === '::1' || normalized.startsWith('127.');
 }
 
+export type ApiAuthMode = 'auto' | 'disabled';
+
+/**
+ * Resolve API authentication for the selected deployment mode.
+ * `disabled` is intended for local development stacks whose published port is
+ * explicitly bound to loopback. Non-loopback deployments default to requiring
+ * a bearer token unless the operator explicitly selects the local-only mode.
+ */
+export function resolveApiAuthToken(
+  host: string,
+  mode: ApiAuthMode,
+  token: string | undefined,
+): string | undefined {
+  if (mode === 'disabled') {
+    return undefined;
+  }
+
+  if (!isLoopbackHost(host) && token === undefined) {
+    throw new Error(
+      'API_AUTH_TOKEN (at least 32 characters) is required when API HOST is not loopback',
+    );
+  }
+
+  return token;
+}
+
 export function isValidBearerToken(
   authorization: string | undefined,
   expectedToken: string,

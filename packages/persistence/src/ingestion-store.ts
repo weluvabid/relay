@@ -8,7 +8,7 @@ import {
   normalizeSearchLimit,
   normalizeSearchQuery,
 } from '@relay/domain';
-import type { ATSProvider, JobDraft } from '@relay/domain';
+import type { JobDraft } from '@relay/domain';
 import { SyncRunSchema } from '@relay/ingestion';
 import {
   createJobCreatedEvent,
@@ -34,6 +34,7 @@ import type {
 
 import { Prisma } from '../generated/prisma/client.ts';
 import type { PrismaClient } from '../generated/prisma/client.ts';
+import { jobAggregateId } from './aggregate-id.ts';
 import { createSearchCursorCodec, fingerprintSearchInput } from './search-cursor.ts';
 import type { SearchCursorCodec, SearchCursorPosition } from './search-cursor.ts';
 
@@ -857,14 +858,6 @@ export class PostgresIngestionStore implements IngestionStore {
 
     return jobs.map(toJobDraft);
   }
-}
-
-function jobAggregateId(provider: ATSProvider, boardId: string, externalId: string): string {
-  if (!boardId.includes(':') && !externalId.includes(':')) {
-    return `${provider}:${boardId}:${externalId}`;
-  }
-
-  return JSON.stringify([provider, boardId, externalId]);
 }
 
 function buildSearchCursorPredicate(position: SearchCursorPosition): Prisma.Sql {

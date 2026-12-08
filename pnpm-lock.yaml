@@ -629,6 +629,9 @@ importers:
       '@relay/adapter-sdk':
         specifier: workspace:*
         version: link:../adapter-sdk
+      '@relay/async':
+        specifier: workspace:*
+        version: link:../async
       '@relay/domain':
         specifier: workspace:*
         version: link:../domain

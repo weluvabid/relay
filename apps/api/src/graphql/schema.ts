@@ -20,6 +20,13 @@ export const typeDefs = /* GraphQL */ `
     quarantined
   }
 
+  enum SourceCatalogStatus {
+    candidate
+    needs_review
+    verified
+    rejected
+  }
+
   enum DiscoverySource {
     manual
     seed
@@ -91,6 +98,7 @@ export const typeDefs = /* GraphQL */ `
   type Board {
     provider: ATSProvider!
     boardId: String!
+    providerBoardId: String!
     careerSiteUrl: String
     companyName: String
     companyWebsite: String
@@ -117,6 +125,33 @@ export const typeDefs = /* GraphQL */ `
 
   type BoardPage {
     data: [Board!]!
+    page: PageInfo!
+  }
+
+  type CatalogCompany {
+    id: String!
+    canonicalDomain: String!
+    displayName: String!
+    aliases: [String!]!
+  }
+
+  type AtsSource {
+    schemaVersion: Int!
+    sourceKey: String!
+    provider: ATSProvider!
+    boardId: String!
+    providerBoardId: String!
+    careerSiteUrl: String
+    status: SourceCatalogStatus!
+    source: DiscoverySource!
+    sourceUrls: [String!]!
+    discoveredAt: String!
+    lastVerifiedAt: String
+    company: CatalogCompany
+  }
+
+  type SourceCatalogPage {
+    data: [AtsSource!]!
     page: PageInfo!
   }
 
@@ -228,6 +263,7 @@ export const typeDefs = /* GraphQL */ `
   input DiscoveryCandidateInput {
     provider: ATSProvider!
     boardId: String!
+    providerBoardId: String
     sourceUrl: String!
     careerSiteUrl: String
     companyName: String
@@ -320,6 +356,7 @@ export const typeDefs = /* GraphQL */ `
     health: Health!
     board(provider: ATSProvider!, boardId: String!): Board
     boards(provider: ATSProvider, status: BoardStatus, limit: Int = ${DEFAULT_PAGE_SIZE}, offset: Int = 0): BoardPage!
+    sources(provider: ATSProvider, limit: Int = ${DEFAULT_PAGE_SIZE}, offset: Int = 0): SourceCatalogPage!
     jobs(provider: ATSProvider, boardId: String, limit: Int = ${DEFAULT_PAGE_SIZE}, offset: Int = 0): JobPage!
     searchJobs(input: JobSearchInput!): JobSearchResult!
     syncRun(runId: String!): SyncRun

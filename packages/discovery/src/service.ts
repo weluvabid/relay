@@ -1,4 +1,5 @@
 import { AdapterError } from '@relay/adapter-sdk';
+import { mapWithConcurrency } from '@relay/async';
 import type {
   ATSAdapter,
   AdapterExecutionContext,
@@ -11,8 +12,8 @@ import { DEFAULT_VERIFICATION_POLICY, createBoardKey } from './registry.ts';
 import type { BoardRegistry, VerificationPolicy } from './registry.ts';
 import { parseCareerBoardUrl } from './url-parser.ts';
 import type { DiscoveryMetadata } from './url-parser.ts';
-import { DiscoveryCandidateSchema } from './schemas.ts';
-import type { BoardRecord } from './schemas.ts';
+import { normalizeDiscoveryCandidate } from './schemas.ts';
+import type { BoardRecord, DiscoveryCandidate } from './schemas.ts';
 
 export class BoardDiscoveryService {
   private readonly registry: BoardRegistry;
@@ -43,34 +44,49 @@ export class BoardDiscoveryService {
     urls: readonly string[],
     metadata: DiscoveryMetadata = {},
   ): Promise<readonly BoardRecord[]> {
-    const records = new Map<string, BoardRecord>();
-
-    for (const rawUrl of urls) {
+    const candidates = urls.flatMap((rawUrl) => {
       const candidate = parseCareerBoardUrl(rawUrl, metadata);
 
-      if (candidate === undefined) {
-        continue;
-      }
+      return candidate === undefined ? [] : [candidate];
+    });
 
-      const record = await this.registry.upsertCandidate(candidate);
-
-      records.set(createBoardKey(record.provider, record.boardId), record);
-    }
-
-    return [...records.values()];
+    return this.persistCandidates(candidates);
   }
 
   async importCandidates(candidates: readonly unknown[]): Promise<readonly BoardRecord[]> {
-    const records = new Map<string, BoardRecord>();
+    const parsedCandidates = candidates.map(normalizeDiscoveryCandidate);
+
+    return this.persistCandidates(parsedCandidates);
+  }
+
+  private async persistCandidates(
+    candidates: readonly DiscoveryCandidate[],
+  ): Promise<readonly BoardRecord[]> {
+    const grouped = new Map<string, DiscoveryCandidate[]>();
 
     for (const candidate of candidates) {
-      const parsedCandidate = DiscoveryCandidateSchema.parse(candidate);
-      const record = await this.registry.upsertCandidate(parsedCandidate);
+      const key = createBoardKey(candidate.provider, candidate.boardId);
+      const group = grouped.get(key) ?? [];
 
-      records.set(createBoardKey(record.provider, record.boardId), record);
+      group.push(candidate);
+      grouped.set(key, group);
     }
 
-    return [...records.values()];
+    return mapWithConcurrency([...grouped.values()], 8, async (group) => {
+      let record: BoardRecord | undefined;
+
+      // Keep same-source writes ordered so concurrent discoveries cannot lose URLs
+      // or race their source-catalog upserts.
+      for (const candidate of group) {
+        record = await this.registry.upsertCandidate(candidate);
+      }
+
+      if (record === undefined) {
+        throw new Error('Discovery candidate group unexpectedly contained no records');
+      }
+
+      return record;
+    });
   }
 
   async verifyBoard(
@@ -95,7 +111,7 @@ export class BoardDiscoveryService {
     }
 
     const input: BoardInput = {
-      boardId: record.boardId,
+      boardId: record.providerBoardId,
       ...(record.companyName === undefined ? {} : { companyName: record.companyName }),
       ...(record.careerSiteUrl === undefined ? {} : { careerSiteUrl: record.careerSiteUrl }),
     };
@@ -115,16 +131,25 @@ export class BoardDiscoveryService {
 
       verification = {
         provider,
-        boardId,
+        boardId: record.providerBoardId,
         status: verificationStatusFromError(error),
         checkedAt: new Date().toISOString(),
       };
     }
 
+    if (verification.provider !== provider || verification.boardId !== record.providerBoardId) {
+      throw new AdapterError(
+        provider,
+        'verify-board',
+        'INVALID_RESPONSE',
+        'Adapter verification result does not match the provider-native board identity',
+      );
+    }
+
     return this.registry.recordVerification(
       provider,
       boardId,
-      verification,
+      { ...verification, boardId: record.boardId },
       this.verificationPolicy,
     );
   }

@@ -12,14 +12,50 @@ export const DiscoverySourceSchema = z.enum(['manual', 'seed', 'crawl', 'import'
 
 export const BoardStatusSchema = z.enum(['candidate', 'verified', 'inactive', 'quarantined']);
 
+const CanonicalBoardIdSchema = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine(
+    (value) =>
+      !Array.from(value).some((character) => {
+        const codePoint = character.charCodeAt(0);
+
+        return codePoint <= 0x1f || codePoint === 0x7f;
+      }),
+    { error: 'Board ID contains control characters' },
+  );
+
+export const ProviderBoardIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u, {
+  error: 'Provider board ID contains unsupported characters',
+});
+
+function boundedJsonRecord(maxBytes: number, label: string) {
+  return z.record(z.string(), z.json()).superRefine((value, context) => {
+    const size = new TextEncoder().encode(JSON.stringify(value)).byteLength;
+
+    if (size > maxBytes) {
+      context.addIssue({
+        code: 'custom',
+        message: `${label} must not exceed ${maxBytes / 1_024} KiB`,
+      });
+    }
+  });
+}
+
+export const DiscoveryProvenanceSchema = boundedJsonRecord(32_768, 'Discovery provenance');
+const StoredSourceProvenanceSchema = boundedJsonRecord(65_536, 'Stored source provenance');
+
 export const DiscoveryCandidateSchema = z
   .strictObject({
     provider: ATSProviderSchema,
-    boardId: NonBlankStringSchema,
+    boardId: CanonicalBoardIdSchema,
+    providerBoardId: ProviderBoardIdSchema.optional(),
     sourceUrl: HttpUrlSchema,
     careerSiteUrl: HttpUrlSchema.optional(),
     companyName: NonBlankStringSchema.optional(),
     companyWebsite: HttpUrlSchema.optional(),
+    provenance: DiscoveryProvenanceSchema.optional(),
     source: DiscoverySourceSchema,
     discoveredAt: ISODateTimeSchema,
   })
@@ -28,7 +64,8 @@ export const DiscoveryCandidateSchema = z
 export const BoardRecordSchema = z
   .strictObject({
     provider: ATSProviderSchema,
-    boardId: NonBlankStringSchema,
+    boardId: CanonicalBoardIdSchema,
+    providerBoardId: ProviderBoardIdSchema,
     careerSiteUrl: HttpUrlSchema.optional(),
     companyName: NonBlankStringSchema.optional(),
     companyWebsite: HttpUrlSchema.optional(),
@@ -48,7 +85,127 @@ export const BoardRecordSchema = z
   })
   .readonly();
 
+export const BoardVerificationAttemptSchema = z
+  .strictObject({
+    id: NonBlankStringSchema,
+    provider: ATSProviderSchema,
+    boardId: CanonicalBoardIdSchema,
+    status: BoardVerificationStatusSchema,
+    checkedAt: ISODateTimeSchema,
+    jobCount: z.number().int().nonnegative().optional(),
+    failureMessage: NonBlankStringSchema.optional(),
+  })
+  .readonly();
+
+export const SOURCE_REGISTRY_SCHEMA_VERSION = 1 as const;
+
+export const SourceCatalogStatusSchema = z.enum([
+  'candidate',
+  'needs_review',
+  'verified',
+  'rejected',
+]);
+
+export const SourceCatalogRecordSchema = z
+  .strictObject({
+    schemaVersion: z.literal(SOURCE_REGISTRY_SCHEMA_VERSION),
+    sourceKey: NonBlankStringSchema,
+    provider: ATSProviderSchema,
+    boardId: CanonicalBoardIdSchema,
+    providerBoardId: ProviderBoardIdSchema,
+    careerSiteUrl: HttpUrlSchema.optional(),
+    status: SourceCatalogStatusSchema,
+    source: DiscoverySourceSchema,
+    sourceUrls: z.array(HttpUrlSchema).readonly(),
+    discoveredAt: ISODateTimeSchema,
+    lastVerifiedAt: ISODateTimeSchema.optional(),
+    company: z
+      .strictObject({
+        id: NonBlankStringSchema,
+        canonicalDomain: NonBlankStringSchema,
+        displayName: NonBlankStringSchema,
+        aliases: z.array(NonBlankStringSchema).readonly(),
+      })
+      .optional(),
+    provenance: StoredSourceProvenanceSchema.readonly(),
+  })
+  .readonly();
+
+/**
+ * Normalize provider-native identifiers into Relay's stable source identity.
+ * Workday site IDs are tenant-scoped; every other supported provider currently
+ * exposes a globally scoped board slug or tenant host in its parsed boardId.
+ */
+export function normalizeDiscoveryCandidate(candidate: unknown): DiscoveryCandidate {
+  const parsed = DiscoveryCandidateSchema.parse(candidate);
+
+  if (new URL(parsed.sourceUrl).protocol !== 'https:') {
+    throw new Error('Discovery sourceUrl must use HTTPS');
+  }
+
+  if (parsed.careerSiteUrl !== undefined && new URL(parsed.careerSiteUrl).protocol !== 'https:') {
+    throw new Error('Career site URL must use HTTPS');
+  }
+
+  if (parsed.provider !== 'workday') {
+    const providerBoardId = parsed.providerBoardId ?? parsed.boardId;
+
+    if (providerBoardId !== parsed.boardId) {
+      throw new Error(`${parsed.provider} providerBoardId must match boardId`);
+    }
+
+    return DiscoveryCandidateSchema.parse({ ...parsed, providerBoardId });
+  }
+
+  if (parsed.careerSiteUrl === undefined) {
+    throw new Error('Workday discovery candidates require careerSiteUrl for tenant identity');
+  }
+
+  const url = new URL(parsed.careerSiteUrl);
+  const hostMatch = /^(?<tenant>[a-z0-9-]+)\.wd[0-9]+\.myworkdayjobs\.com$/u.exec(
+    url.hostname.toLowerCase(),
+  );
+  let site: string | undefined;
+
+  try {
+    const encodedSite = url.pathname.split('/').filter(Boolean).at(-1);
+
+    site = encodedSite === undefined ? undefined : decodeURIComponent(encodedSite);
+  } catch {
+    throw new Error('Workday careerSiteUrl contains invalid site URL encoding');
+  }
+
+  const tenant = hostMatch?.groups?.tenant;
+
+  if (tenant === undefined || site === undefined || url.search.length > 0 || url.hash.length > 0) {
+    throw new Error('Workday careerSiteUrl must identify a Workday tenant and site');
+  }
+
+  const providerBoardId = parsed.providerBoardId ?? site;
+
+  if (providerBoardId !== site) {
+    throw new Error('Workday providerBoardId must match the site identifier in careerSiteUrl');
+  }
+
+  const canonicalBoardId = `workday~${tenant}~${site}`;
+
+  if (parsed.boardId !== site && parsed.boardId !== canonicalBoardId) {
+    throw new Error(
+      'Workday boardId must be the site identifier or its canonical tenant-scoped ID',
+    );
+  }
+
+  return DiscoveryCandidateSchema.parse({
+    ...parsed,
+    boardId: canonicalBoardId,
+    providerBoardId,
+  });
+}
+
 export type DiscoverySource = z.infer<typeof DiscoverySourceSchema>;
 export type BoardStatus = z.infer<typeof BoardStatusSchema>;
 export type DiscoveryCandidate = z.infer<typeof DiscoveryCandidateSchema>;
 export type BoardRecord = z.infer<typeof BoardRecordSchema>;
+export type BoardVerificationAttempt = z.infer<typeof BoardVerificationAttemptSchema>;
+export type SourceCatalogStatus = z.infer<typeof SourceCatalogStatusSchema>;
+export type SourceCatalogRecord = z.infer<typeof SourceCatalogRecordSchema>;

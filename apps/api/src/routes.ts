@@ -10,6 +10,8 @@ import {
   BoardListResponseSchema,
   BoardParamsSchema,
   BoardRecordResponseSchema,
+  BoardVerificationAttemptListQuerySchema,
+  BoardVerificationAttemptListResponseSchema,
   DiscoverBodySchema,
   DiscoverManyBodySchema,
   HealthResponseSchema,
@@ -24,6 +26,8 @@ import {
   SyncRunListQuerySchema,
   SyncRunListResponseSchema,
   SyncRunResponseSchema,
+  SourceListQuerySchema,
+  SourceListResponseSchema,
 } from './schemas.ts';
 
 type ApiServer = FastifyInstance;
@@ -123,6 +127,47 @@ export function registerApiRoutes(
       });
 
       return pageResponse(boards, limit, offset);
+    },
+  );
+
+  api.get(
+    '/v1/sources',
+    {
+      schema: {
+        querystring: SourceListQuerySchema,
+        response: { 200: SourceListResponseSchema },
+      },
+    },
+    async (request) => {
+      const { limit, offset, provider } = request.query;
+      const sources = await application.boards.listSources({
+        ...(provider === undefined ? {} : { provider }),
+        limit: limit + 1,
+        offset,
+      });
+
+      return pageResponse(sources, limit, offset);
+    },
+  );
+
+  api.get(
+    '/v1/boards/:provider/:boardId/verifications',
+    {
+      schema: {
+        params: BoardParamsSchema,
+        querystring: BoardVerificationAttemptListQuerySchema,
+        response: { 200: BoardVerificationAttemptListResponseSchema },
+      },
+    },
+    async (request) => {
+      const { provider, boardId } = request.params;
+      const { limit, offset } = request.query;
+      const attempts = await application.boards.listVerificationAttempts(provider, boardId, {
+        limit: limit + 1,
+        offset,
+      });
+
+      return pageResponse(attempts, limit, offset);
     },
   );
 
@@ -341,6 +386,7 @@ function normalizeDiscoveryMetadata(
     | {
         companyName?: string | undefined;
         companyWebsite?: string | undefined;
+        provenance?: Readonly<Record<string, unknown>> | undefined;
       }
     | undefined,
 ) {
@@ -351,5 +397,6 @@ function normalizeDiscoveryMetadata(
   return {
     ...(metadata.companyName === undefined ? {} : { companyName: metadata.companyName }),
     ...(metadata.companyWebsite === undefined ? {} : { companyWebsite: metadata.companyWebsite }),
+    ...(metadata.provenance === undefined ? {} : { provenance: metadata.provenance }),
   };
 }

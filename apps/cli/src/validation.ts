@@ -48,6 +48,27 @@ export function validateInvocation(invocation: CliInvocation): void {
     return;
   }
 
+  if (command === 'sources' && subcommand === 'export') {
+    requiredPositionals(invocation, 0);
+
+    if (invocation.file === undefined) {
+      throw new CliError('sources export requires --file <path>', 'INVALID_ARGUMENTS', 2);
+    }
+
+    parseOptionalProvider(invocation.provider);
+
+    return;
+  }
+
+  if (command === 'sources' && subcommand === 'list') {
+    requiredPositionals(invocation, 0);
+    parseOptionalProvider(invocation.provider);
+    parseLimit(invocation);
+    parseOffset(invocation);
+
+    return;
+  }
+
   if (command === 'boards' && subcommand === 'list') {
     requiredPositionals(invocation, 0);
     parseOptionalProvider(invocation.provider);
@@ -59,11 +80,17 @@ export function validateInvocation(invocation: CliInvocation): void {
   }
 
   if (
-    (command === 'boards' && (subcommand === 'get' || subcommand === 'verify')) ||
+    (command === 'boards' &&
+      (subcommand === 'get' || subcommand === 'verify' || subcommand === 'verifications')) ||
     (command === 'sync' && subcommand === 'board')
   ) {
     requiredPositionals(invocation, 2);
     parseProvider(positional(invocation, 0));
+
+    if (subcommand === 'verifications') {
+      parseLimit(invocation);
+      parseOffset(invocation);
+    }
 
     return;
   }

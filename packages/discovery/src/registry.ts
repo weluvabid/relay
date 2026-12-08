@@ -3,12 +3,30 @@ import type { BoardVerification } from '@relay/adapter-sdk';
 import { ATS_PROVIDERS } from '@relay/domain';
 import type { ATSProvider } from '@relay/domain';
 
-import { BoardRecordSchema, DiscoveryCandidateSchema } from './schemas.ts';
-import type { BoardRecord, BoardStatus, DiscoveryCandidate } from './schemas.ts';
+import {
+  BoardRecordSchema,
+  BoardVerificationAttemptSchema,
+  normalizeDiscoveryCandidate,
+  SourceCatalogRecordSchema,
+  SOURCE_REGISTRY_SCHEMA_VERSION,
+} from './schemas.ts';
+import type {
+  BoardRecord,
+  BoardVerificationAttempt,
+  BoardStatus,
+  DiscoveryCandidate,
+  SourceCatalogRecord,
+} from './schemas.ts';
 
 export interface BoardRegistryFilter {
   readonly provider?: ATSProvider;
   readonly status?: BoardStatus;
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
+export interface SourceCatalogFilter {
+  readonly provider?: ATSProvider;
   readonly limit?: number;
   readonly offset?: number;
 }
@@ -21,6 +39,12 @@ export interface BoardRegistry {
   upsertCandidate(candidate: DiscoveryCandidate): Promise<BoardRecord>;
   get(provider: ATSProvider, boardId: string): Promise<BoardRecord | undefined>;
   list(filter?: BoardRegistryFilter): Promise<readonly BoardRecord[]>;
+  listSources(filter?: SourceCatalogFilter): Promise<readonly SourceCatalogRecord[]>;
+  listVerificationAttempts(
+    provider: ATSProvider,
+    boardId: string,
+    filter?: Pick<SourceCatalogFilter, 'limit' | 'offset'>,
+  ): Promise<readonly BoardVerificationAttempt[]>;
   recordVerification(
     provider: ATSProvider,
     boardId: string,
@@ -41,15 +65,49 @@ export const DEFAULT_VERIFICATION_POLICY: VerificationPolicy = {
 
 export class InMemoryBoardRegistry implements BoardRegistry {
   private readonly records = new Map<string, BoardRecord>();
+  private readonly sourceProvenance = new Map<string, Record<string, unknown>>();
+  private readonly sourceDiscoveredAt = new Map<string, string>();
+  private readonly verificationHistory = new Map<string, BoardVerificationAttempt[]>();
+  private verificationAttemptSequence = 0;
 
   async upsertCandidate(candidate: DiscoveryCandidate): Promise<BoardRecord> {
-    const parsedCandidate = DiscoveryCandidateSchema.parse(candidate);
+    const parsedCandidate = normalizeDiscoveryCandidate(candidate);
     const key = createBoardKey(parsedCandidate.provider, parsedCandidate.boardId);
     const existing = this.records.get(key);
     const now = new Date().toISOString();
     const sourceUrls = new Set(existing?.sourceUrls ?? []);
 
     sourceUrls.add(parsedCandidate.sourceUrl);
+
+    const providerBoardId = parsedCandidate.providerBoardId ?? parsedCandidate.boardId;
+
+    if (existing !== undefined && existing.providerBoardId !== providerBoardId) {
+      throw new Error(`Conflicting provider board identifiers for ${key}`);
+    }
+
+    const existingProvenance = this.sourceProvenance.get(key);
+    const existingDiscoveryAt = latestDiscoveryTimestamp(existingProvenance);
+    const shouldReplaceDiscovery =
+      existingDiscoveryAt === undefined ||
+      Date.parse(parsedCandidate.discoveredAt) >= Date.parse(existingDiscoveryAt);
+    const latestDiscovery = shouldReplaceDiscovery
+      ? {
+          source: parsedCandidate.source,
+          sourceUrl: parsedCandidate.sourceUrl,
+          discoveredAt: parsedCandidate.discoveredAt,
+          ...(parsedCandidate.provenance === undefined
+            ? {}
+            : { evidence: parsedCandidate.provenance }),
+        }
+      : existingProvenance?.latestDiscovery;
+    const provenance = {
+      ...existingProvenance,
+      ...(latestDiscovery === undefined ? {} : { latestDiscovery }),
+    };
+
+    if (Object.keys(provenance).length > 0) {
+      this.sourceProvenance.set(key, provenance);
+    }
 
     const careerSiteUrl = parsedCandidate.careerSiteUrl ?? existing?.careerSiteUrl;
     const companyName = parsedCandidate.companyName ?? existing?.companyName;
@@ -62,6 +120,7 @@ export class InMemoryBoardRegistry implements BoardRegistry {
     const record: BoardRecord = {
       provider: parsedCandidate.provider,
       boardId: parsedCandidate.boardId,
+      providerBoardId: parsedCandidate.providerBoardId ?? parsedCandidate.boardId,
       source: existing?.source ?? parsedCandidate.source,
       sourceUrls: [...sourceUrls],
       status,
@@ -113,6 +172,71 @@ export class InMemoryBoardRegistry implements BoardRegistry {
       .slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? Number.POSITIVE_INFINITY));
   }
 
+  async listSources(filter: SourceCatalogFilter = {}): Promise<readonly SourceCatalogRecord[]> {
+    return [...this.records.values()]
+      .filter((record) => filter.provider === undefined || record.provider === filter.provider)
+      .sort(
+        (left, right) =>
+          left.provider.localeCompare(right.provider) || left.boardId.localeCompare(right.boardId),
+      )
+      .slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? Number.POSITIVE_INFINITY))
+      .map((record) => {
+        const canonicalDomain =
+          record.companyWebsite === undefined
+            ? undefined
+            : new URL(record.companyWebsite).hostname
+                .toLowerCase()
+                .replace(/^www\./u, '')
+                .replace(/\.$/u, '');
+
+        return SourceCatalogRecordSchema.parse({
+          schemaVersion: SOURCE_REGISTRY_SCHEMA_VERSION,
+          sourceKey: createBoardKey(record.provider, record.boardId),
+          provider: record.provider,
+          boardId: record.boardId,
+          providerBoardId: record.providerBoardId,
+          ...(record.careerSiteUrl === undefined ? {} : { careerSiteUrl: record.careerSiteUrl }),
+          status: record.lastVerifiedAt === undefined ? 'candidate' : 'verified',
+          source: record.source,
+          sourceUrls: record.sourceUrls,
+          discoveredAt:
+            this.sourceDiscoveredAt.get(createBoardKey(record.provider, record.boardId)) ??
+            record.createdAt,
+          ...(record.lastVerifiedAt === undefined ? {} : { lastVerifiedAt: record.lastVerifiedAt }),
+          ...(record.companyName === undefined || canonicalDomain === undefined
+            ? {}
+            : {
+                company: {
+                  id: `company:${canonicalDomain}`,
+                  canonicalDomain,
+                  displayName: record.companyName,
+                  aliases: [],
+                },
+              }),
+          provenance:
+            this.sourceProvenance.get(createBoardKey(record.provider, record.boardId)) ?? {},
+        });
+      });
+  }
+
+  async listVerificationAttempts(
+    provider: ATSProvider,
+    boardId: string,
+    filter: Pick<SourceCatalogFilter, 'limit' | 'offset'> = {},
+  ): Promise<readonly BoardVerificationAttempt[]> {
+    const attempts = this.verificationHistory.get(createBoardKey(provider, boardId)) ?? [];
+    const start = filter.offset ?? 0;
+    const end = filter.limit === undefined ? undefined : start + filter.limit;
+
+    return [...attempts]
+      .sort(
+        (left, right) =>
+          Date.parse(right.checkedAt) - Date.parse(left.checkedAt) ||
+          right.id.localeCompare(left.id),
+      )
+      .slice(start, end);
+  }
+
   async recordVerification(
     provider: ATSProvider,
     boardId: string,
@@ -126,7 +250,27 @@ export class InMemoryBoardRegistry implements BoardRegistry {
       throw new Error(`Cannot verify unknown board ${key}`);
     }
 
-    const next = applyBoardVerification(existing, verification, policy);
+    const parsedVerification = BoardVerificationSchema.parse(verification);
+    const next = applyBoardVerification(existing, parsedVerification, policy);
+
+    this.verificationAttemptSequence += 1;
+    const attempt = BoardVerificationAttemptSchema.parse({
+      id: `verification:${key}:${this.verificationAttemptSequence}`,
+      provider,
+      boardId,
+      status: parsedVerification.status,
+      checkedAt: parsedVerification.checkedAt,
+      ...(parsedVerification.jobCount === undefined
+        ? {}
+        : { jobCount: parsedVerification.jobCount }),
+      ...(parsedVerification.status === 'verified'
+        ? {}
+        : { failureMessage: verificationFailureMessage(parsedVerification.status) }),
+    });
+    const history = this.verificationHistory.get(key) ?? [];
+
+    history.push(attempt);
+    this.verificationHistory.set(key, history);
 
     this.records.set(key, next);
 
@@ -168,6 +312,39 @@ export class InMemoryBoardRegistry implements BoardRegistry {
     this.records.set(key, next);
 
     return next;
+  }
+}
+
+function latestDiscoveryTimestamp(
+  provenance: Record<string, unknown> | undefined,
+): string | undefined {
+  const latestDiscovery = provenance?.latestDiscovery;
+
+  if (
+    latestDiscovery === null ||
+    typeof latestDiscovery !== 'object' ||
+    Array.isArray(latestDiscovery)
+  ) {
+    return undefined;
+  }
+
+  const discoveredAt = (latestDiscovery as Record<string, unknown>).discoveredAt;
+
+  return typeof discoveredAt === 'string' ? discoveredAt : undefined;
+}
+
+function verificationFailureMessage(status: BoardVerification['status']): string {
+  switch (status) {
+    case 'not-found':
+      return 'Provider returned not found for this board';
+    case 'authentication-required':
+      return 'Provider requires credentials to verify this board';
+    case 'unsupported':
+      return 'Provider does not support this board operation';
+    case 'unavailable':
+      return 'Provider could not be reached during verification';
+    case 'verified':
+      return 'Verification succeeded';
   }
 }
 

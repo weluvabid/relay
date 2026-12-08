@@ -58,3 +58,33 @@ await test('jobs search rejects invalid enum, country, date, and page-size filte
     );
   }
 });
+
+await test('source catalog listing accepts provider and pagination filters', () => {
+  const invocation = parseInvocation(['sources', 'list', '--provider', 'workday', '--limit', '20']);
+
+  assert.doesNotThrow(() => validateInvocation(invocation));
+});
+
+await test('board verification history accepts provider, board ID, and pagination', () => {
+  const invocation = parseInvocation([
+    'boards',
+    'verifications',
+    'workday',
+    'workday~acme~Careers',
+  ]);
+
+  assert.doesNotThrow(() => validateInvocation(invocation));
+});
+
+await test('source catalog export requires a file and accepts provider filters', () => {
+  const invocation = parseInvocation([
+    'sources',
+    'export',
+    '--file',
+    'registry.jsonl',
+    '--provider',
+    'ashby',
+  ]);
+
+  assert.doesNotThrow(() => validateInvocation(invocation));
+});

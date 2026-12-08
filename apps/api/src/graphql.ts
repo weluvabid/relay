@@ -35,6 +35,10 @@ interface PaginationArgs {
   readonly offset?: number | null;
 }
 
+interface SourceFilterArgs extends PaginationArgs {
+  readonly provider?: ATSProvider | null;
+}
+
 interface BoardFilterArgs extends PaginationArgs {
   readonly provider?: ATSProvider | null;
   readonly status?: BoardStatus | null;
@@ -144,6 +148,17 @@ export function createGraphQLHandler(
           const rows = await context.application.boards.listBoards({
             ...(isNullish(args.provider) ? {} : { provider: args.provider }),
             ...(isNullish(args.status) ? {} : { status: args.status }),
+            limit: limit + 1,
+            offset,
+          });
+
+          return pageResponse(rows, limit, offset);
+        },
+        sources: async (_parent: unknown, args: SourceFilterArgs, context: GraphQLContext) => {
+          const limit = normalizeLimit(args.limit);
+          const offset = normalizeOffset(args.offset);
+          const rows = await context.application.boards.listSources({
+            ...(isNullish(args.provider) ? {} : { provider: args.provider }),
             limit: limit + 1,
             offset,
           });

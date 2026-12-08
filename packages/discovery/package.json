@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@relay/async": "workspace:*",
     "@relay/adapter-sdk": "workspace:*",
     "@relay/domain": "workspace:*",
     "zod": "4.6.7"

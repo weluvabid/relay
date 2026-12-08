@@ -12,6 +12,7 @@ import type {
 import type { ATSProvider } from '@relay/domain';
 
 import {
+  applyBoardVerification,
   BoardDiscoveryService,
   InMemoryBoardRegistry,
   createBoardKey,
@@ -23,6 +24,10 @@ const context: AdapterExecutionContext = {
 };
 
 const checkedAt = '2026-12-06T10:00:00.000Z';
+
+await test('exports the board verification transition for persistence adapters', () => {
+  assert.equal(typeof applyBoardVerification, 'function');
+});
 
 await test('career URL parsing identifies all nine ATS providers', async () => {
   const cases: readonly {
@@ -53,7 +58,7 @@ await test('career URL parsing identifies all nine ATS providers', async () => {
     {
       url: 'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/job/123',
       provider: 'workday',
-      boardId: 'NVIDIAExternalCareerSite',
+      boardId: 'workday~nvidia~NVIDIAExternalCareerSite',
     },
     {
       url: 'https://careers.smartrecruiters.com/acme',
@@ -96,11 +101,49 @@ await test('Workday discovery keeps the tenant career-site base URL', async () =
   );
 
   assert.equal(candidate?.provider, 'workday');
-  assert.equal(candidate?.boardId, 'NVIDIAExternalCareerSite');
+  assert.equal(candidate?.boardId, 'workday~nvidia~NVIDIAExternalCareerSite');
+  assert.equal(candidate?.providerBoardId, 'NVIDIAExternalCareerSite');
   assert.equal(
     candidate?.careerSiteUrl,
     'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite',
   );
+});
+
+await test('Workday site slugs containing hyphens are not mistaken for locale prefixes', async () => {
+  const candidate = parseCareerBoardUrl('https://acme.wd1.myworkdayjobs.com/Acme-Careers');
+
+  assert.equal(candidate?.providerBoardId, 'Acme-Careers');
+  assert.equal(candidate?.boardId, 'workday~acme~Acme-Careers');
+});
+
+await test('Workday board identity is tenant-scoped while provider IDs remain unchanged', async () => {
+  const first = parseCareerBoardUrl(
+    'https://nvidia.wd5.myworkdayjobs.com/en-US/ExternalCareerSite',
+  );
+  const second = parseCareerBoardUrl('https://acme.wd5.myworkdayjobs.com/en-US/ExternalCareerSite');
+
+  assert.equal(first?.providerBoardId, 'ExternalCareerSite');
+  assert.equal(second?.providerBoardId, 'ExternalCareerSite');
+  assert.notEqual(first?.boardId, second?.boardId);
+});
+
+await test('Workday tenants with the same site ID remain separate registry entries', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const discovery = new BoardDiscoveryService(registry);
+
+  const records = await discovery.discoverMany([
+    'https://nvidia.wd5.myworkdayjobs.com/en-US/ExternalCareerSite',
+    'https://acme.wd5.myworkdayjobs.com/en-US/ExternalCareerSite',
+  ]);
+
+  assert.equal(records.length, 2);
+  assert.notEqual(records[0]?.boardId, records[1]?.boardId);
+  assert.deepEqual(records.map((record) => record.providerBoardId).sort(), [
+    'ExternalCareerSite',
+    'ExternalCareerSite',
+  ]);
+  assert.equal((await registry.list()).length, 2);
+  assert.equal((await registry.listSources()).length, 2);
 });
 
 await test('URL discovery rejects unsupported hosts and insecure schemes', async () => {
@@ -109,6 +152,11 @@ await test('URL discovery rejects unsupported hosts and insecure schemes', async
   assert.equal(parseCareerBoardUrl('https://user:secret@jobs.ashbyhq.com/acme'), undefined);
   assert.equal(parseCareerBoardUrl('not-a-url'), undefined);
   assert.equal(parseCareerBoardUrl('https://api.na.teamtailor.com/v1/jobs'), undefined);
+  assert.equal(parseCareerBoardUrl('https://foo.bar.teamtailor.com/jobs'), undefined);
+  assert.equal(
+    parseCareerBoardUrl('https://boards.greenhouse.io/embed/job_board?for=acme%2Fother'),
+    undefined,
+  );
 });
 
 await test('discovery deduplicates boards while retaining every source URL', async () => {
@@ -164,6 +212,74 @@ await test('candidate imports validate and merge duplicate boards', async () => 
   assert.equal(records[0]?.source, 'import');
   assert.equal(records[0]?.sourceUrls.length, 2);
   assert.equal(createBoardKey('greenhouse', 'acme'), 'greenhouse:acme');
+});
+
+await test('verification history retains stale attempts and lists newest first', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const board = await registry.upsertCandidate({
+    provider: 'ashby',
+    boardId: 'acme',
+    sourceUrl: 'https://jobs.ashbyhq.com/acme',
+    source: 'manual',
+    discoveredAt: checkedAt,
+  });
+
+  await registry.recordVerification('ashby', board.boardId, {
+    provider: 'ashby',
+    boardId: board.boardId,
+    status: 'verified',
+    checkedAt,
+    jobCount: 3,
+  });
+  await registry.recordVerification('ashby', board.boardId, {
+    provider: 'ashby',
+    boardId: board.boardId,
+    status: 'unavailable',
+    checkedAt: '2026-12-06T09:00:00.000Z',
+  });
+
+  const attempts = await registry.listVerificationAttempts('ashby', board.boardId);
+
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0]?.status, 'verified');
+  assert.equal(attempts[0]?.jobCount, 3);
+  assert.equal(attempts[1]?.status, 'unavailable');
+});
+
+await test('Workday verification uses the provider site ID and stores canonical identity', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const discovery = new BoardDiscoveryService(registry);
+  const discovered = await discovery.discoverUrl(
+    'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite',
+  );
+
+  assert.ok(discovered);
+
+  let receivedBoardId: string | undefined;
+  let receivedCareerSiteUrl: string | undefined;
+  const adapter = createAdapter('workday', async (board) => {
+    receivedBoardId = board.boardId;
+    receivedCareerSiteUrl = board.careerSiteUrl;
+
+    return {
+      provider: 'workday',
+      boardId: board.boardId,
+      status: 'verified',
+      checkedAt,
+      jobCount: 0,
+    };
+  });
+
+  const verified = await discovery.verifyBoard('workday', discovered.boardId, adapter, context);
+
+  assert.equal(receivedBoardId, 'NVIDIAExternalCareerSite');
+  assert.equal(
+    receivedCareerSiteUrl,
+    'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite',
+  );
+  assert.equal(verified.boardId, discovered.boardId);
+  assert.equal(verified.providerBoardId, 'NVIDIAExternalCareerSite');
+  assert.equal(verified.status, 'verified');
 });
 
 await test('a board becomes inactive only after repeated not-found verification', async () => {

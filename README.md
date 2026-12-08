@@ -49,11 +49,15 @@ This starts PostgreSQL, applies migrations, and starts the API and worker. API r
 pnpm relay --help
 pnpm relay boards discover https://jobs.ashbyhq.com/acme
 pnpm relay boards list --provider greenhouse --status verified
+pnpm relay sources list --provider workday --limit 100
+pnpm relay sources export --file registry.jsonl
+pnpm relay boards import --file candidates.jsonl
 pnpm relay sync verified --json
 ```
 
 The CLI delegates to the shared application layer. Use `--json` for machine-readable output and stable process exit codes for automation. See [Local development and operations](docs/local-development.md) for the full command reference, database setup, Compose lifecycle and environment configuration.
 See [Adapter compatibility and provider constraints](docs/adapter-compatibility.md) for endpoint contracts, authentication transitions and known completeness boundaries.
+See [Source registry](docs/source-registry.md) for canonical company/source identities, provenance, verification history and replay-safe bulk imports.
 
 ## Quality checks
 

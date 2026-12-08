@@ -2,7 +2,7 @@
 
 ## Current capability
 
-Relay supports provider/board filtering and offset pagination through REST and GraphQL. It does not currently support text queries over job title or description. The CLI also has no query-based job search.
+Relay implements provider/board filtering, PostgreSQL full-text and trigram search, structured filters, and signed keyset pagination through REST, GraphQL and CLI. `listJobs` retains offset pagination; `searchJobsPage` is a separate relevance-ranked operation.
 
 ## Goals
 
@@ -57,7 +57,7 @@ The PostgreSQL index migration and persistence search operation are implemented.
 - Trigram similarity threshold is set transaction-locally for each search, avoiding pooled-connection configuration leakage.
 - Results use deterministic tie-breakers after relevance: publication time descending with nulls last, then provider, board, and external job identity ascending.
 
-The persistence layer now exposes a separate `searchJobsPage` operation with signed keyset continuation. The legacy `searchJobs` first-page method remains available, and `listJobs` retains its offset-pagination contract. REST `GET /v1/jobs/search` is now exposed with the dedicated cursor response contract. GraphQL `searchJobs(input)` remains the next API increment; do not expose offset pagination as a substitute for that contract.
+The persistence layer now exposes a separate `searchJobsPage` operation with signed keyset continuation. The legacy `searchJobs` first-page method remains available, and `listJobs` retains its offset-pagination contract. REST `GET /v1/jobs/search` is now exposed with the dedicated cursor response contract. GraphQL `searchJobs(input)` exposes the same normalized filter and signed cursor-page contract; do not expose offset pagination as a substitute for that contract.
 
 ### Signed keyset pagination
 

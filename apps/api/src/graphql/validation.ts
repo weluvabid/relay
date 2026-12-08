@@ -22,6 +22,7 @@ export interface DiscoveryMetadataInput {
 export interface DiscoveryCandidateInput {
   readonly provider: ATSProvider;
   readonly boardId: string;
+  readonly providerBoardId?: string | null;
   readonly sourceUrl: string;
   readonly careerSiteUrl?: string | null;
   readonly companyName?: string | null;
@@ -152,6 +153,7 @@ export function normalizeCandidate(candidate: DiscoveryCandidateInput): Discover
   return {
     provider: candidate.provider,
     boardId: candidate.boardId,
+    ...(isNullish(candidate.providerBoardId) ? {} : { providerBoardId: candidate.providerBoardId }),
     sourceUrl: candidate.sourceUrl,
     ...(isNullish(candidate.careerSiteUrl) ? {} : { careerSiteUrl: candidate.careerSiteUrl }),
     ...(isNullish(candidate.companyName) ? {} : { companyName: candidate.companyName }),

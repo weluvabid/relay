@@ -4,16 +4,22 @@ import { BoardVerificationSchema } from '@relay/adapter-sdk';
 import type { BoardVerification, BoardVerificationStatus } from '@relay/adapter-sdk';
 import {
   BoardRecordSchema,
-  DiscoveryCandidateSchema,
+  BoardVerificationAttemptSchema,
+  normalizeDiscoveryCandidate,
   applyBoardVerification,
+  SourceCatalogRecordSchema,
+  SOURCE_REGISTRY_SCHEMA_VERSION,
 } from '@relay/discovery';
 import type {
   BoardRecord,
+  BoardVerificationAttempt,
   BoardRegistry,
   BoardRegistryFilter,
   BoardStatus,
   DiscoveryCandidate,
   VerificationPolicy,
+  SourceCatalogFilter,
+  SourceCatalogRecord,
 } from '@relay/discovery';
 import type { ATSProvider } from '@relay/domain';
 import {
@@ -43,7 +49,7 @@ export class PostgresBoardRegistry implements BoardRegistry {
   }
 
   async upsertCandidate(candidate: DiscoveryCandidate): Promise<BoardRecord> {
-    const parsed = DiscoveryCandidateSchema.parse(candidate);
+    const parsed = normalizeDiscoveryCandidate(candidate);
     const now = new Date();
 
     return this.prisma.$transaction(async (tx) => {
@@ -51,6 +57,14 @@ export class PostgresBoardRegistry implements BoardRegistry {
         provider_boardId: { provider: parsed.provider, boardId: parsed.boardId },
       };
       const existing = await tx.board.findUnique({ where });
+      const providerBoardId = parsed.providerBoardId ?? parsed.boardId;
+
+      if (existing !== null && existing.providerBoardId !== providerBoardId) {
+        throw new Error(
+          `Conflicting provider board identifiers for ${parsed.provider}:${parsed.boardId}`,
+        );
+      }
+
       const status: BoardStatus =
         existing?.status === 'inactive' ? 'candidate' : (existing?.status ?? 'candidate');
 
@@ -59,6 +73,7 @@ export class PostgresBoardRegistry implements BoardRegistry {
         create: {
           provider: parsed.provider,
           boardId: parsed.boardId,
+          providerBoardId,
           careerSiteUrl: parsed.careerSiteUrl ?? null,
           companyName: parsed.companyName ?? null,
           companyWebsite: parsed.companyWebsite ?? null,
@@ -71,6 +86,7 @@ export class PostgresBoardRegistry implements BoardRegistry {
             existing?.status === 'inactive' ? 0 : (existing?.consecutiveNotFound ?? 0),
         },
         update: {
+          providerBoardId,
           careerSiteUrl: parsed.careerSiteUrl ?? existing?.careerSiteUrl ?? null,
           companyName: parsed.companyName ?? existing?.companyName ?? null,
           companyWebsite: parsed.companyWebsite ?? existing?.companyWebsite ?? null,
@@ -83,6 +99,88 @@ export class PostgresBoardRegistry implements BoardRegistry {
 
       await tx.boardSourceUrl.createMany({
         data: [{ provider: parsed.provider, boardId: parsed.boardId, url: parsed.sourceUrl }],
+        skipDuplicates: true,
+      });
+
+      const sourceKey = `${parsed.provider}:${parsed.boardId}`;
+      const existingSource = await tx.atsSource.findUnique({ where: { sourceKey } });
+      const companyDomain = canonicalCompanyDomain(parsed.companyWebsite);
+      const existingCompany =
+        companyDomain === undefined
+          ? null
+          : await tx.company.findUnique({ where: { canonicalDomain: companyDomain } });
+      const company =
+        companyDomain === undefined
+          ? undefined
+          : await tx.company.upsert({
+              where: { canonicalDomain: companyDomain },
+              create: {
+                id: `company:${companyDomain}`,
+                canonicalDomain: companyDomain,
+                displayName: parsed.companyName ?? companyDomain,
+                aliases: [],
+                provenance: {
+                  source: parsed.source,
+                  sourceUrl: parsed.sourceUrl,
+                  ...(parsed.provenance === undefined
+                    ? {}
+                    : { evidence: toInputJsonObject(parsed.provenance) }),
+                },
+              },
+              update: {
+                ...(existingCompany?.displayName === companyDomain &&
+                parsed.companyName !== undefined
+                  ? { displayName: parsed.companyName }
+                  : {}),
+                updatedAt: now,
+              },
+            });
+      const existingProvenance = asJsonObject(existingSource?.provenance);
+      const existingDiscoveryAt = latestDiscoveryTimestamp(existingProvenance);
+      const shouldReplaceDiscovery =
+        existingDiscoveryAt === undefined ||
+        Date.parse(parsed.discoveredAt) >= Date.parse(existingDiscoveryAt);
+      const provenance: Prisma.InputJsonObject = {
+        ...existingProvenance,
+        ...(shouldReplaceDiscovery
+          ? {
+              latestDiscovery: {
+                source: parsed.source,
+                sourceUrl: parsed.sourceUrl,
+                discoveredAt: parsed.discoveredAt,
+                ...(parsed.provenance === undefined
+                  ? {}
+                  : { evidence: toInputJsonObject(parsed.provenance) }),
+              },
+            }
+          : {}),
+      };
+
+      await tx.atsSource.upsert({
+        where: { sourceKey },
+        create: {
+          sourceKey,
+          boardId: parsed.boardId,
+          provider: parsed.provider,
+          providerBoardId,
+          companyId: company?.id ?? null,
+          careerSiteUrl: parsed.careerSiteUrl ?? null,
+          status: 'candidate',
+          discoverySource: parsed.source,
+          provenance,
+          discoveredAt: new Date(parsed.discoveredAt),
+        },
+        update: {
+          providerBoardId,
+          ...(company === undefined ? {} : { companyId: company.id }),
+          careerSiteUrl: parsed.careerSiteUrl ?? existingSource?.careerSiteUrl ?? null,
+          provenance,
+          updatedAt: now,
+        },
+      });
+
+      await tx.atsSourceUrl.createMany({
+        data: [{ sourceKey, url: parsed.sourceUrl }],
         skipDuplicates: true,
       });
 
@@ -122,6 +220,75 @@ export class PostgresBoardRegistry implements BoardRegistry {
     return records.map(toBoardRecord);
   }
 
+  async listSources(filter: SourceCatalogFilter = {}): Promise<readonly SourceCatalogRecord[]> {
+    const records = await this.prisma.atsSource.findMany({
+      where: filter.provider === undefined ? {} : { provider: filter.provider },
+      include: {
+        company: true,
+        sourceUrls: { orderBy: [{ createdAt: 'asc' as const }, { url: 'asc' as const }] },
+      },
+      orderBy: [{ provider: 'asc' }, { boardId: 'asc' }],
+      ...(filter.offset === undefined ? {} : { skip: filter.offset }),
+      ...(filter.limit === undefined ? {} : { take: filter.limit }),
+    });
+
+    return records.map((record) =>
+      SourceCatalogRecordSchema.parse({
+        schemaVersion: SOURCE_REGISTRY_SCHEMA_VERSION,
+        sourceKey: record.sourceKey,
+        provider: record.provider,
+        boardId: record.boardId,
+        providerBoardId: record.providerBoardId,
+        ...(record.careerSiteUrl === null ? {} : { careerSiteUrl: record.careerSiteUrl }),
+        status: record.status,
+        source: record.discoverySource,
+        sourceUrls: record.sourceUrls.map(({ url }) => url),
+        discoveredAt: record.discoveredAt.toISOString(),
+        ...(record.lastVerifiedAt === null
+          ? {}
+          : { lastVerifiedAt: record.lastVerifiedAt.toISOString() }),
+        ...(record.company === null
+          ? {}
+          : {
+              company: {
+                id: record.company.id,
+                canonicalDomain: record.company.canonicalDomain,
+                displayName: record.company.displayName,
+                aliases: record.company.aliases,
+              },
+            }),
+        provenance: asJsonObject(record.provenance),
+      }),
+    );
+  }
+
+  async listVerificationAttempts(
+    provider: ATSProvider,
+    boardId: string,
+    filter: Pick<SourceCatalogFilter, 'limit' | 'offset'> = {},
+  ): Promise<readonly BoardVerificationAttempt[]> {
+    const records = await this.prisma.boardVerificationAttempt.findMany({
+      where: { provider, boardId },
+      orderBy: [{ checkedAt: 'desc' }, { id: 'desc' }],
+      ...(filter.offset === undefined ? {} : { skip: filter.offset }),
+      ...(filter.limit === undefined ? {} : { take: filter.limit }),
+    });
+
+    return records.map((record) =>
+      BoardVerificationAttemptSchema.parse({
+        id: record.id,
+        provider: record.provider,
+        boardId: record.boardId,
+        status: fromPrismaVerificationStatus(record.status),
+        checkedAt: record.checkedAt.toISOString(),
+        ...(record.jobCount === null ? {} : { jobCount: record.jobCount }),
+        ...(record.failureMessage === null || record.failureMessage.length === 0
+          ? {}
+          : { failureMessage: record.failureMessage }),
+      }),
+    );
+  }
+
   async recordVerification(
     provider: ATSProvider,
     boardId: string,
@@ -140,6 +307,44 @@ export class PostgresBoardRegistry implements BoardRegistry {
         }
 
         const existing = toBoardRecord(row);
+        const verificationStatus = toPrismaVerificationStatus(parsedVerification.status);
+
+        if (verificationStatus === null) {
+          throw new Error('Verification status is required for an attempt record');
+        }
+
+        await tx.boardVerificationAttempt.create({
+          data: {
+            id: randomUUID(),
+            provider,
+            boardId,
+            status: verificationStatus,
+            checkedAt: new Date(parsedVerification.checkedAt),
+            jobCount: parsedVerification.jobCount ?? null,
+            failureMessage:
+              parsedVerification.status === 'verified'
+                ? null
+                : verificationFailureMessage(parsedVerification.status),
+          },
+        });
+
+        if (parsedVerification.status === 'verified') {
+          const sourceKey = `${provider}:${boardId}`;
+          const checkedAt = new Date(parsedVerification.checkedAt);
+
+          await tx.atsSource.updateMany({
+            where: { sourceKey, status: { not: 'rejected' } },
+            data: { status: 'verified', updatedAt: checkedAt },
+          });
+          await tx.atsSource.updateMany({
+            where: {
+              sourceKey,
+              OR: [{ lastVerifiedAt: null }, { lastVerifiedAt: { lt: checkedAt } }],
+            },
+            data: { lastVerifiedAt: checkedAt },
+          });
+        }
+
         const next = applyBoardVerification(existing, parsedVerification, policy);
 
         if (next === existing) {
@@ -253,8 +458,70 @@ export class PostgresBoardRegistry implements BoardRegistry {
   }
 }
 
+function canonicalCompanyDomain(website: string | undefined): string | undefined {
+  if (website === undefined) {
+    return undefined;
+  }
+
+  try {
+    const hostname = new URL(website).hostname
+      .toLowerCase()
+      .replace(/^www\./u, '')
+      .replace(/\.$/u, '');
+
+    return hostname.length === 0 ? undefined : hostname;
+  } catch {
+    return undefined;
+  }
+}
+
+function latestDiscoveryTimestamp(provenance: Prisma.InputJsonObject): string | undefined {
+  const latestDiscovery = provenance.latestDiscovery;
+
+  if (
+    latestDiscovery === null ||
+    typeof latestDiscovery !== 'object' ||
+    Array.isArray(latestDiscovery) ||
+    !('discoveredAt' in latestDiscovery)
+  ) {
+    return undefined;
+  }
+
+  const discoveredAt = latestDiscovery.discoveredAt;
+
+  return typeof discoveredAt === 'string' ? discoveredAt : undefined;
+}
+
+function toInputJsonObject(value: Record<string, unknown>): Prisma.InputJsonObject {
+  return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonObject;
+}
+
+function asJsonObject(value: Prisma.JsonValue | undefined): Prisma.InputJsonObject {
+  if (value === undefined || value === null || Array.isArray(value) || typeof value !== 'object') {
+    return {};
+  }
+
+  return value as Prisma.InputJsonObject;
+}
+
+function verificationFailureMessage(status: BoardVerification['status']): string {
+  switch (status) {
+    case 'not-found':
+      return 'Provider returned not found for this board';
+    case 'authentication-required':
+      return 'Provider requires credentials to verify this board';
+    case 'unsupported':
+      return 'Provider does not support this board operation';
+    case 'unavailable':
+      return 'Provider could not be reached during verification';
+    case 'verified':
+      return 'Verification succeeded';
+  }
+}
+
 function boardRecordUpdate(record: BoardRecord): Prisma.BoardUpdateInput {
   return {
+    providerBoardId: record.providerBoardId,
     careerSiteUrl: record.careerSiteUrl ?? null,
     companyName: record.companyName ?? null,
     companyWebsite: record.companyWebsite ?? null,
@@ -277,6 +544,7 @@ function toBoardRecord(row: BoardWithSources): BoardRecord {
   return BoardRecordSchema.parse({
     provider: row.provider,
     boardId: row.boardId,
+    providerBoardId: row.providerBoardId,
     ...(row.careerSiteUrl === null ? {} : { careerSiteUrl: row.careerSiteUrl }),
     ...(row.companyName === null ? {} : { companyName: row.companyName }),
     ...(row.companyWebsite === null ? {} : { companyWebsite: row.companyWebsite }),
@@ -301,6 +569,17 @@ function toBoardRecord(row: BoardWithSources): BoardRecord {
 }
 
 function toDomainVerificationStatus(status: PrismaVerificationStatus): BoardVerificationStatus {
+  switch (status) {
+    case 'not_found':
+      return 'not-found';
+    case 'authentication_required':
+      return 'authentication-required';
+    default:
+      return status;
+  }
+}
+
+function fromPrismaVerificationStatus(status: PrismaVerificationStatus): BoardVerificationStatus {
   switch (status) {
     case 'not_found':
       return 'not-found';

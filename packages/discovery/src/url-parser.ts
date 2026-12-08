@@ -1,12 +1,13 @@
 import type { ATSProvider } from '@relay/domain';
 
-import { DiscoveryCandidateSchema } from './schemas.ts';
+import { DiscoveryCandidateSchema, ProviderBoardIdSchema } from './schemas.ts';
 import type { DiscoveryCandidate, DiscoverySource } from './schemas.ts';
 
 export interface DiscoveryMetadata {
   readonly source?: DiscoverySource;
   readonly companyName?: string;
   readonly companyWebsite?: string;
+  readonly provenance?: Readonly<Record<string, unknown>>;
 }
 
 export function parseCareerBoardUrl(
@@ -40,6 +41,7 @@ export function parseCareerBoardUrl(
 
   let provider: ATSProvider | undefined;
   let boardId: string | undefined;
+  let providerBoardId: string | undefined;
   let careerSiteUrl: string | undefined;
 
   if (hostname === 'jobs.ashbyhq.com') {
@@ -54,11 +56,12 @@ export function parseCareerBoardUrl(
     provider = 'lever';
     boardId = segments[0];
     careerSiteUrl = boardUrl(url, boardId);
-  } else if (hostname.endsWith('.myworkdayjobs.com')) {
+  } else if (/^[a-z0-9-]+\.wd[0-9]+\.myworkdayjobs\.com$/u.test(hostname)) {
     provider = 'workday';
     const siteDetails = parseWorkdaySite(url, segments);
 
     boardId = siteDetails?.boardId;
+    providerBoardId = siteDetails?.providerBoardId;
     careerSiteUrl = siteDetails?.careerSiteUrl;
   } else if (
     hostname === 'careers.smartrecruiters.com' ||
@@ -71,36 +74,45 @@ export function parseCareerBoardUrl(
     provider = 'workable';
     boardId = segments[0];
     careerSiteUrl = boardUrl(url, boardId);
-  } else if (isTenantHost(hostname, 'recruitee.com') && !hostname.startsWith('api.')) {
+  } else if (/^[^.]+\.recruitee\.com$/u.test(hostname) && !hostname.startsWith('api.')) {
     provider = 'recruitee';
     boardId = firstHostnameLabel(hostname);
     careerSiteUrl = `${url.origin}/`;
-  } else if (isTenantHost(hostname, 'teamtailor.com') && !hostname.startsWith('api.')) {
+  } else if (/^[^.]+\.teamtailor\.com$/u.test(hostname) && !hostname.startsWith('api.')) {
     provider = 'teamtailor';
     boardId = firstHostnameLabel(hostname);
     careerSiteUrl = `${url.origin}/`;
-  } else if (isTenantHost(hostname, 'pinpointhq.com') && !hostname.startsWith('api.')) {
+  } else if (/^[^.]+\.pinpointhq\.com$/u.test(hostname) && !hostname.startsWith('api.')) {
     provider = 'pinpoint';
     boardId = firstHostnameLabel(hostname);
     careerSiteUrl = `${url.origin}/`;
   }
 
-  if (provider === undefined || boardId === undefined || boardId.length === 0) {
+  const providerId = providerBoardId ?? boardId;
+
+  if (
+    provider === undefined ||
+    boardId === undefined ||
+    !ProviderBoardIdSchema.safeParse(providerId).success
+  ) {
     return undefined;
   }
 
   const candidate: {
     provider: ATSProvider;
     boardId: string;
+    providerBoardId?: string;
     sourceUrl: string;
     source: DiscoverySource;
     discoveredAt: string;
     careerSiteUrl?: string;
     companyName?: string;
     companyWebsite?: string;
+    provenance?: Readonly<Record<string, unknown>>;
   } = {
     provider,
     boardId,
+    ...(providerBoardId === undefined ? {} : { providerBoardId }),
     sourceUrl: url.toString(),
     source: metadata.source ?? 'manual',
     discoveredAt: new Date().toISOString(),
@@ -116,6 +128,10 @@ export function parseCareerBoardUrl(
 
   if (metadata.companyWebsite !== undefined) {
     candidate.companyWebsite = metadata.companyWebsite;
+  }
+
+  if (metadata.provenance !== undefined) {
+    candidate.provenance = metadata.provenance;
   }
 
   return DiscoveryCandidateSchema.parse(candidate);
@@ -136,10 +152,6 @@ function boardUrl(url: URL, boardId: string | undefined): string | undefined {
   return new URL(`/${encodeURIComponent(boardId)}`, url.origin).toString();
 }
 
-function isTenantHost(hostname: string, domain: string): boolean {
-  return hostname.endsWith(`.${domain}`) && hostname !== domain;
-}
-
 function firstHostnameLabel(hostname: string): string | undefined {
   return hostname.split('.')[0];
 }
@@ -147,7 +159,13 @@ function firstHostnameLabel(hostname: string): string | undefined {
 function parseWorkdaySite(
   url: URL,
   segments: readonly string[],
-): { readonly boardId: string; readonly careerSiteUrl: string } | undefined {
+):
+  | {
+      readonly boardId: string;
+      readonly providerBoardId: string;
+      readonly careerSiteUrl: string;
+    }
+  | undefined {
   if (segments.length === 0) {
     return undefined;
   }
@@ -158,7 +176,7 @@ function parseWorkdaySite(
     return undefined;
   }
 
-  const hasLocale = firstSegment.length === 2 || firstSegment.includes('-');
+  const hasLocale = /^[a-z]{2}(?:-[a-z]{2})?$/iu.test(firstSegment);
   const siteIndex = hasLocale ? 1 : 0;
   const boardId = segments[siteIndex];
 
@@ -169,8 +187,17 @@ function parseWorkdaySite(
   const siteSegments = segments.slice(0, siteIndex + 1);
   const careerSitePath = `/${siteSegments.map(encodeURIComponent).join('/')}`;
 
+  const tenant = url.hostname.split('.')[0];
+
+  if (tenant === undefined || tenant.length === 0) {
+    return undefined;
+  }
+
   return {
-    boardId,
+    // Keep the operational identity tenant-scoped while preserving the provider's
+    // case-sensitive site identifier separately for adapter requests.
+    boardId: `workday~${tenant}~${boardId}`,
+    providerBoardId: boardId,
     careerSiteUrl: new URL(careerSitePath, url.origin).toString(),
   };
 }

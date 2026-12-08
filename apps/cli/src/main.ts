@@ -5,7 +5,11 @@ import { randomUUID } from 'node:crypto';
 import { createDefaultAdapters } from '@relay/adapter-catalog';
 import { createRelayLogger } from '@relay/observability';
 import { RelayApplication } from '@relay/application';
-import { BoardStatusSchema, DiscoveryCandidateSchema } from '@relay/discovery';
+import {
+  BoardStatusSchema,
+  DiscoveryCandidateSchema,
+  normalizeDiscoveryCandidate,
+} from '@relay/discovery';
 import { EmploymentTypeSchema, normalizeSearchQuery, WorkplaceTypeSchema } from '@relay/domain';
 import type { DiscoveryCandidate } from '@relay/discovery';
 import { SyncRunStatusSchema } from '@relay/ingestion';
@@ -29,6 +33,8 @@ import {
   parseProvider,
   positional,
   readJsonFile,
+  readJsonLinesFile,
+  writeJsonLinesFile,
   requiredPositionals,
 } from './helpers.ts';
 import { validateInvocation } from './validation.ts';
@@ -48,13 +54,18 @@ const HELP = `Relay CLI
 Usage:
   pnpm relay [--json] <command> <subcommand> [options]
 
+Source catalog:
+  sources list [--provider <provider>] [--limit <n>] [--offset <n>]
+  sources export --file <registry.jsonl> [--provider <provider>]
+
 Boards:
   boards discover <url>
   boards discover-many <url> [url ...]
-  boards import --file <candidates.json>
+  boards import --file <candidates.json|candidates.jsonl>
   boards list [--provider <provider>] [--status <status>] [--limit <n>] [--offset <n>]
   boards get <provider> <board-id>
   boards verify <provider> <board-id>
+  boards verifications <provider> <board-id> [--limit <n>] [--offset <n>]
 
 Jobs and sync:
   jobs list [--provider <provider>] [--board-id <id>] [--limit <n>] [--offset <n>]
@@ -129,27 +140,39 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       throw new CliError('boards import requires --file <path>', 'INVALID_ARGUMENTS', 2);
     }
 
-    const parsed = await readJsonFile(file);
+    if (!file.endsWith('.jsonl') && !file.endsWith('.ndjson')) {
+      const parsed = await readJsonFile(file);
 
-    if (!Array.isArray(parsed)) {
-      throw new CliError(
-        'Import file must contain a JSON array of discovery candidates',
-        'INVALID_JSON',
-        2,
-      );
+      if (!Array.isArray(parsed)) {
+        throw new CliError(
+          'Import file must contain a JSON array of discovery candidates',
+          'INVALID_JSON',
+          2,
+        );
+      }
+
+      const candidateResult = z.array(DiscoveryCandidateSchema).safeParse(parsed);
+
+      if (!candidateResult.success) {
+        throw new CliError(
+          `Import file contains invalid discovery candidates: ${candidateResult.error.message}`,
+          'INVALID_JSON',
+          2,
+        );
+      }
+
+      importCandidates = candidateResult.data.map((candidate, index) => {
+        try {
+          return normalizeDiscoveryCandidate(candidate);
+        } catch (error) {
+          throw new CliError(
+            `Invalid discovery candidate at index ${index}: ${error instanceof Error ? error.message : 'invalid candidate'}`,
+            'INVALID_JSON',
+            2,
+          );
+        }
+      });
     }
-
-    const candidateResult = z.array(DiscoveryCandidateSchema).safeParse(parsed);
-
-    if (!candidateResult.success) {
-      throw new CliError(
-        `Import file contains invalid discovery candidates: ${candidateResult.error.message}`,
-        'INVALID_JSON',
-        2,
-      );
-    }
-
-    importCandidates = candidateResult.data;
   }
 
   const prisma = createPrismaClient();
@@ -213,6 +236,51 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
     }
 
     if (command === 'boards' && subcommand === 'import') {
+      const file = invocation.file;
+
+      if (file !== undefined && (file.endsWith('.jsonl') || file.endsWith('.ndjson'))) {
+        const batch: DiscoveryCandidate[] = [];
+        let imported = 0;
+        let batches = 0;
+
+        for await (const item of readJsonLinesFile(file)) {
+          const candidate = DiscoveryCandidateSchema.safeParse(item.value);
+
+          if (!candidate.success) {
+            throw new CliError(
+              `Invalid discovery candidate at ${file}:${item.line}: ${candidate.error.message}`,
+              'INVALID_JSON',
+              2,
+            );
+          }
+
+          try {
+            batch.push(normalizeDiscoveryCandidate(candidate.data));
+          } catch (error) {
+            throw new CliError(
+              `Invalid discovery candidate at ${file}:${item.line}: ${error instanceof Error ? error.message : 'invalid candidate'}`,
+              'INVALID_JSON',
+              2,
+            );
+          }
+
+          if (batch.length === 500) {
+            await application.boards.importCandidates(batch);
+            imported += batch.length;
+            batches += 1;
+            batch.length = 0;
+          }
+        }
+
+        if (batch.length > 0) {
+          await application.boards.importCandidates(batch);
+          imported += batch.length;
+          batches += 1;
+        }
+
+        return { importedCandidates: imported, batches, format: 'jsonl', replaySafe: true };
+      }
+
       return application.boards.importCandidates(importCandidates ?? []);
     }
 
@@ -237,6 +305,53 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       });
     }
 
+    if (command === 'sources' && subcommand === 'export') {
+      const file = invocation.file;
+
+      if (file === undefined) {
+        throw new CliError('sources export requires --file <path>', 'INVALID_ARGUMENTS', 2);
+      }
+
+      const provider = parseOptionalProvider(invocation.provider);
+      const records = await application.boards.listSources({
+        ...(provider === undefined ? {} : { provider }),
+        limit: 100_001,
+        offset: 0,
+      });
+
+      if (records.length > 100_000) {
+        throw new CliError(
+          'Source export exceeded the 100,000-record safety limit; export one provider at a time',
+          'EXPORT_LIMIT_EXCEEDED',
+          2,
+        );
+      }
+
+      const result = await writeJsonLinesFile(
+        file,
+        (async function* () {
+          yield* records;
+        })(),
+      );
+
+      return {
+        file,
+        schemaVersion: 1,
+        generatedAt: new Date().toISOString(),
+        ...result,
+      };
+    }
+
+    if (command === 'sources' && subcommand === 'list') {
+      const provider = parseOptionalProvider(invocation.provider);
+
+      return application.boards.listSources({
+        ...(provider === undefined ? {} : { provider }),
+        limit: parseLimit(invocation),
+        offset: parseOffset(invocation),
+      });
+    }
+
     if (command === 'boards' && subcommand === 'get') {
       requiredPositionals(invocation, 2);
       const providerValue = positional(invocation, 0);
@@ -248,6 +363,17 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       }
 
       return board;
+    }
+
+    if (command === 'boards' && subcommand === 'verifications') {
+      requiredPositionals(invocation, 2);
+      const provider = parseProvider(positional(invocation, 0));
+      const boardId = positional(invocation, 1);
+
+      return application.boards.listVerificationAttempts(provider, boardId, {
+        limit: parseLimit(invocation),
+        offset: parseOffset(invocation),
+      });
     }
 
     if (command === 'boards' && subcommand === 'verify') {

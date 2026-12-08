@@ -291,6 +291,9 @@ async function main() {
     );
   }
 
+  process.stdout.write('Generating Prisma Client from the current schema...\n');
+  run('pnpm', ['db:generate'], testEnvironment);
+
   process.stdout.write(
     `Applying migrations to isolated test database ` +
       `${testDatabase.url.hostname}/${testDatabase.databaseName}...\n`,

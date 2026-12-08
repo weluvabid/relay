@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 
+import { parseCareerBoardUrl } from '@relay/discovery';
+import { jobAggregateId } from '../src/aggregate-id.ts';
 import type { ATSProvider, JobDraft } from '@relay/domain';
 import type { Prisma } from '../generated/prisma/client.ts';
 
@@ -30,9 +32,13 @@ await test(
     const provider: ATSProvider = 'lever';
     const boardId = `relay-test-${randomUUID()}`;
     const collisionBase = `relay-collision-${randomUUID()}`;
-    const collisionBoardA = `${collisionBase}:team`;
+    const collisionBoardA = `${collisionBase}-team`;
     const collisionBoardB = collisionBase;
     const cleanupBoardIds = [boardId, collisionBoardA, collisionBoardB];
+    const workdayBoardIds = [
+      'workday~tenant-a~SharedCareerSite',
+      'workday~tenant-b~SharedCareerSite',
+    ];
     const timestamp = new Date().toISOString();
     let webhookSubscriptionId: string | undefined;
 
@@ -55,6 +61,7 @@ await test(
         sourceUrl: `https://${boardId}.example/careers`,
         source: 'manual',
         companyName: 'Relay Search Systems',
+        companyWebsite: `https://${boardId}.example`,
         discoveredAt: timestamp,
       });
 
@@ -70,6 +77,49 @@ await test(
 
       assert.equal(boardEvents.length, 1);
       assert.equal(boardEvents[0]?.eventType, 'board.verified');
+
+      const sourceCatalog = await registry.listSources({ provider, limit: 500 });
+      const sourceRecord = sourceCatalog.find(
+        (source) => source.sourceKey === `${provider}:${boardId}`,
+      );
+
+      assert.ok(sourceRecord);
+      assert.equal(sourceRecord.schemaVersion, 1);
+      assert.equal(sourceRecord.company?.canonicalDomain, `${boardId}.example`);
+      assert.equal(sourceRecord.status, 'verified');
+      assert.deepEqual(sourceRecord.sourceUrls, [`https://${boardId}.example/careers`]);
+      assert.equal(
+        await prisma.boardVerificationAttempt.count({ where: { provider, boardId } }),
+        1,
+      );
+      const verificationHistory = await registry.listVerificationAttempts(provider, boardId);
+
+      assert.equal(verificationHistory.length, 1);
+      assert.equal(verificationHistory[0]?.status, 'verified');
+
+      const workdayCandidateA = parseCareerBoardUrl(
+        'https://tenant-a.wd5.myworkdayjobs.com/en-US/SharedCareerSite',
+      );
+      const workdayCandidateB = parseCareerBoardUrl(
+        'https://tenant-b.wd5.myworkdayjobs.com/en-US/SharedCareerSite',
+      );
+
+      assert.ok(workdayCandidateA);
+      assert.ok(workdayCandidateB);
+
+      const workdayRecords = await Promise.all([
+        registry.upsertCandidate(workdayCandidateA),
+        registry.upsertCandidate(workdayCandidateB),
+      ]);
+
+      assert.deepEqual(
+        workdayRecords.map(({ boardId: canonicalId }) => canonicalId).sort(),
+        [...workdayBoardIds].sort(),
+      );
+      assert.deepEqual(
+        workdayRecords.map(({ providerBoardId }) => providerBoardId),
+        ['SharedCareerSite', 'SharedCareerSite'],
+      );
 
       const run = await store.createRun({ provider, boardId, startedAt: timestamp });
       const firstJob = makeJob('one');
@@ -647,7 +697,7 @@ await test(
         source: {
           provider,
           boardId: collisionBoardB,
-          externalId: 'team:role',
+          externalId: 'team-role',
           canonicalUrl: `https://${collisionBase}.example/jobs/b`,
         },
         title: 'Collision B',
@@ -667,16 +717,12 @@ await test(
       });
       await store.finishRun(collisionRunB.id, { status: 'succeeded', completedAt: timestamp });
 
-      const collisionAggregateA = JSON.stringify([provider, collisionBoardA, 'role']);
-      const collisionAggregateB = JSON.stringify([provider, collisionBoardB, 'team:role']);
+      const collisionAggregateA = jobAggregateId(provider, collisionBoardA, 'role');
+      const collisionAggregateB = jobAggregateId(provider, collisionBoardB, 'team-role');
       const collisionEvents = await prisma.outboxEvent.findMany({
         where: { aggregateId: { in: [collisionAggregateA, collisionAggregateB] } },
       });
 
-      assert.equal(
-        `${provider}:${collisionBoardA}:role`,
-        `${provider}:${collisionBoardB}:team:role`,
-      );
       assert.notEqual(collisionAggregateA, collisionAggregateB);
       assert.equal(collisionEvents.length, 2);
 
@@ -773,8 +819,24 @@ await test(
         await prisma.job.deleteMany({
           where: { provider, boardId: { in: cleanupBoardIds } },
         });
+        await prisma.atsSource.deleteMany({
+          where: { sourceKey: { in: cleanupBoardIds.map((id) => `${provider}:${id}`) } },
+        });
+        await prisma.company.deleteMany({
+          where: { canonicalDomain: `${boardId}.example` },
+        });
         await prisma.board.deleteMany({
           where: { provider, boardId: { in: cleanupBoardIds } },
+        });
+        await prisma.atsSource.deleteMany({
+          where: {
+            sourceKey: {
+              in: workdayBoardIds.map((id) => `workday:${id}`),
+            },
+          },
+        });
+        await prisma.board.deleteMany({
+          where: { provider: 'workday', boardId: { in: workdayBoardIds } },
         });
       } finally {
         await prisma.$disconnect();

@@ -10,7 +10,7 @@ import type {
   BoardInput,
   BoardVerification,
 } from '@relay/adapter-sdk';
-import { InMemoryBoardRegistry } from '@relay/discovery';
+import { InMemoryBoardRegistry, parseCareerBoardUrl } from '@relay/discovery';
 import type { ATSProvider, JobDraft } from '@relay/domain';
 
 import { IngestionService, InMemoryIngestionStore } from '../src/index.ts';
@@ -103,6 +103,47 @@ function createService(
     ...overrides,
   });
 }
+
+await test('Workday adapter receives provider ID while jobs persist under tenant-scoped identity', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const store = new InMemoryIngestionStore();
+  const candidate = parseCareerBoardUrl(
+    'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite',
+  );
+
+  assert.ok(candidate);
+
+  const board = await registry.upsertCandidate(candidate);
+
+  await registry.recordVerification('workday', board.boardId, {
+    provider: 'workday',
+    boardId: board.boardId,
+    status: 'verified',
+    checkedAt: timestamp,
+    jobCount: 1,
+  });
+
+  let adapterBoardId: string | undefined;
+  let adapterCareerSiteUrl: string | undefined;
+  const workday = adapter('workday', async (input) => {
+    adapterBoardId = input.boardId;
+    adapterCareerSiteUrl = input.careerSiteUrl;
+
+    return { jobs: [job('workday', input.boardId, 'job-1')] };
+  });
+  const service = createService([workday], registry, store);
+  const result = await service.syncBoard({ provider: 'workday', boardId: board.boardId }, signal);
+  const storedJobs = await store.listJobs({ provider: 'workday', boardId: board.boardId });
+
+  assert.equal(result.status, 'succeeded');
+  assert.equal(adapterBoardId, 'NVIDIAExternalCareerSite');
+  assert.equal(
+    adapterCareerSiteUrl,
+    'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite',
+  );
+  assert.equal(storedJobs.length, 1);
+  assert.equal(storedJobs[0]?.source.boardId, board.boardId);
+});
 
 await test('syncs all pages sequentially and records successful board state', async () => {
   const registry = new InMemoryBoardRegistry();

@@ -1,6 +1,13 @@
 import * as z from 'zod';
 
-import { BoardRecordSchema, BoardStatusSchema, DiscoveryCandidateSchema } from '@relay/discovery';
+import {
+  BoardRecordSchema,
+  BoardVerificationAttemptSchema,
+  BoardStatusSchema,
+  DiscoveryCandidateSchema,
+  DiscoveryProvenanceSchema,
+  SourceCatalogRecordSchema,
+} from '@relay/discovery';
 import {
   ATSProviderSchema,
   CountryCodeSchema,
@@ -52,6 +59,12 @@ export const BoardListQuerySchema = PaginationQuerySchema.extend({
   provider: ATSProviderSchema.optional(),
   status: BoardStatusSchema.optional(),
 });
+
+export const SourceListQuerySchema = PaginationQuerySchema.extend({
+  provider: ATSProviderSchema.optional(),
+});
+
+export const BoardVerificationAttemptListQuerySchema = PaginationQuerySchema;
 
 export const JobListQuerySchema = PaginationQuerySchema.extend({
   provider: ATSProviderSchema.optional(),
@@ -109,6 +122,7 @@ export const DiscoverBodySchema = z.strictObject({
     .strictObject({
       companyName: NonBlankStringSchema.optional(),
       companyWebsite: HttpUrlSchema.optional(),
+      provenance: DiscoveryProvenanceSchema.optional(),
     })
     .optional(),
 });
@@ -119,6 +133,7 @@ export const DiscoverManyBodySchema = z.strictObject({
     .strictObject({
       companyName: NonBlankStringSchema.optional(),
       companyWebsite: HttpUrlSchema.optional(),
+      provenance: DiscoveryProvenanceSchema.optional(),
     })
     .optional(),
 });
@@ -129,6 +144,10 @@ export const ImportCandidatesBodySchema = z.strictObject({
 
 export const BoardRecordResponseSchema = BoardRecordSchema;
 export const BoardListResponseSchema = PageResponseSchema(BoardRecordSchema);
+export const SourceListResponseSchema = PageResponseSchema(SourceCatalogRecordSchema);
+export const BoardVerificationAttemptListResponseSchema = PageResponseSchema(
+  BoardVerificationAttemptSchema,
+);
 export const SyncRunResponseSchema = SyncRunSchema;
 export const SyncRunListResponseSchema = PageResponseSchema(SyncRunSchema);
 export const JobListResponseSchema = PageResponseSchema(JobDraftSchema);

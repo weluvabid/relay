@@ -15,11 +15,12 @@ import {
 } from '@relay/persistence';
 
 import { createApiServer } from './server.ts';
-import { isLoopbackHost } from './auth.ts';
+import { resolveApiAuthToken } from './auth.ts';
 
 const EnvironmentSchema = z.object({
   HOST: z.string().min(1).default('127.0.0.1'),
   API_AUTH_TOKEN: z.string().trim().min(32).optional(),
+  API_AUTH_MODE: z.enum(['auto', 'disabled']).default('auto'),
   WEBHOOK_SECRET_ENCRYPTION_KEY: z.string().trim().min(43),
   RELAY_SEARCH_CURSOR_SECRET: z.string().trim().min(32),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
@@ -33,11 +34,11 @@ const logger = createRelayLogger('api', {
 async function main(): Promise<void> {
   const environment = EnvironmentSchema.parse(process.env);
 
-  if (!isLoopbackHost(environment.HOST) && environment.API_AUTH_TOKEN === undefined) {
-    throw new Error(
-      'API_AUTH_TOKEN (at least 32 characters) is required when API HOST is not loopback',
-    );
-  }
+  const apiAuthToken = resolveApiAuthToken(
+    environment.HOST,
+    environment.API_AUTH_MODE,
+    environment.API_AUTH_TOKEN,
+  );
 
   const adapters = createDefaultAdapters();
   const prisma = createPrismaClient();
@@ -62,9 +63,7 @@ async function main(): Promise<void> {
     });
 
     server = createApiServer(application, {
-      ...(environment.API_AUTH_TOKEN === undefined
-        ? {}
-        : { authToken: environment.API_AUTH_TOKEN }),
+      ...(apiAuthToken === undefined ? {} : { authToken: apiAuthToken }),
       logger: {
         level: environment.LOG_LEVEL,
         redact: { paths: [...RELAY_FASTIFY_REDACTION_PATHS], censor: RELAY_REDACTION_CENSOR },

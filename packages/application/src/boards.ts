@@ -9,6 +9,9 @@ import type {
   DiscoveryCandidate,
   DiscoveryMetadata,
   VerificationPolicy,
+  SourceCatalogFilter,
+  SourceCatalogRecord,
+  BoardVerificationAttempt,
 } from '@relay/discovery';
 
 export interface BoardApplicationDependencies {
@@ -71,6 +74,18 @@ export class BoardApplicationService {
 
   listBoards(filter: BoardRegistryFilter = {}): Promise<readonly BoardRecord[]> {
     return this.registry.list(filter);
+  }
+
+  listSources(filter: SourceCatalogFilter = {}): Promise<readonly SourceCatalogRecord[]> {
+    return this.registry.listSources(filter);
+  }
+
+  listVerificationAttempts(
+    provider: ATSProvider,
+    boardId: string,
+    filter: Pick<SourceCatalogFilter, 'limit' | 'offset'> = {},
+  ): Promise<readonly BoardVerificationAttempt[]> {
+    return this.registry.listVerificationAttempts(provider, boardId, filter);
   }
 }
 

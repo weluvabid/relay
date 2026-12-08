@@ -162,6 +162,7 @@ export class IngestionService {
             {
               provider: board.provider,
               boardId: board.boardId,
+              providerBoardId: board.providerBoardId,
               ...(board.companyName === undefined ? {} : { companyName: board.companyName }),
               ...(board.careerSiteUrl === undefined ? {} : { careerSiteUrl: board.careerSiteUrl }),
             },
@@ -232,6 +233,7 @@ export class IngestionService {
     board: {
       readonly provider: ATSProvider;
       readonly boardId: string;
+      readonly providerBoardId: string;
       readonly companyName?: string;
       readonly careerSiteUrl?: string;
     },
@@ -257,7 +259,7 @@ export class IngestionService {
           adapter,
           {
             provider: board.provider,
-            boardId: board.boardId,
+            boardId: board.providerBoardId,
             ...(board.companyName === undefined ? {} : { companyName: board.companyName }),
             ...(board.careerSiteUrl === undefined ? {} : { careerSiteUrl: board.careerSiteUrl }),
           },
@@ -289,7 +291,10 @@ export class IngestionService {
 
         run = await this.store.commitPage(run.id, {
           ...(cursor === undefined ? {} : { cursor }),
-          jobs: page.jobs,
+          jobs: page.jobs.map((job) => ({
+            ...job,
+            source: { ...job.source, boardId: board.boardId },
+          })),
           ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
           committedAt: this.timestamp(),
         });

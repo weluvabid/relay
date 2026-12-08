@@ -16,7 +16,7 @@ openssl rand -base64 32
 pnpm check
 ```
 
-The API and worker require the same `WEBHOOK_SECRET_ENCRYPTION_KEY` to encrypt webhook signing secrets at rest and decrypt them for delivery. For the full Compose stack, also set `API_AUTH_TOKEN` to at least 32 random characters (for example, `openssl rand -hex 32`). Host-run API defaults to loopback and can be used without an API token; any non-loopback bind requires one. Send the token as `Authorization: Bearer $API_AUTH_TOKEN` for REST, GraphQL and API metrics requests.
+The API and worker require the same `WEBHOOK_SECRET_ENCRYPTION_KEY` to encrypt webhook signing secrets at rest and decrypt them for delivery. Host-run API defaults to loopback and does not require an API token. The local Compose stack also disables API bearer authentication and publishes the API only on `127.0.0.1`; it is intended for local development, not network-facing deployment. For any non-loopback deployment, keep `API_AUTH_MODE=auto` and configure `API_AUTH_TOKEN` with at least 32 random characters (for example, `openssl rand -hex 32`). Send it as `Authorization: Bearer $API_AUTH_TOKEN` for REST, GraphQL and API metrics requests.
 
 `pnpm check` runs unit tests, the adapter readiness suite, and PostgreSQL integration tests. The integration runner starts only the Compose PostgreSQL service, creates `relay_test` if it does not exist, applies migrations to that database, and runs the integration test. It does not use the development database or start the API/worker.
 
@@ -52,7 +52,7 @@ Copy `.env.example` to `.env`, then run:
 pnpm stack:up
 ```
 
-Compose starts PostgreSQL, runs the migrations as a one-shot service, then starts the API and worker. The API readiness check is available at `http://localhost:3000/health/ready`; API liveness is `http://localhost:3000/health/live`. Application routes and `/metrics` require `Authorization: Bearer $API_AUTH_TOKEN`; liveness and readiness remain public for container health checks. The worker metrics endpoint is bound to the Compose network at `worker:9464/metrics` and is not published to the host.
+Compose starts PostgreSQL, runs the migrations as a one-shot service, then starts the API and worker. The API readiness check is available at `http://localhost:3000/health/ready`; API liveness is `http://localhost:3000/health/live`. API routes and `/metrics` do not require a bearer token in this local stack. The published API port is bound to host loopback (`127.0.0.1`) and is not exposed to your LAN. The worker metrics endpoint is bound to the Compose network at `worker:9464/metrics` and is not published to the host.
 
 ```sh
 pnpm stack:logs
@@ -61,7 +61,7 @@ pnpm stack:down
 
 The `relay_postgres_data` named volume is retained by `stack:down`. Use `pnpm stack:destroy` only when you explicitly want to destroy local database state.
 
-The Compose database credentials are development-only. API authentication uses a single shared bearer token; production deployments should place it behind a managed secret store and terminate TLS at a trusted ingress. Worker metrics are not host-published. Webhook destinations must use HTTPS and are resolved and pinned to a validated public IP for each delivery; redirects and private/reserved destinations are rejected. Webhook signing secrets are stored using AES-256-GCM with the externally supplied encryption key. Existing plaintext webhook secrets are upgraded when their next delivery is claimed. Back up this key securely; losing it makes encrypted webhook signing secrets unrecoverable.
+The Compose database credentials are development-only. PostgreSQL still requires its configured database password; disabling API bearer authentication does not disable database authentication. Production deployments should use `API_AUTH_MODE=auto`, keep the API bearer token in a managed secret store, and terminate TLS at a trusted ingress. Worker metrics are not host-published. Webhook destinations must use HTTPS and are resolved and pinned to a validated public IP for each delivery; redirects and private/reserved destinations are rejected. Webhook signing secrets are stored using AES-256-GCM with the externally supplied encryption key. Existing plaintext webhook secrets are upgraded when their next delivery is claimed. Back up this key securely; losing it makes encrypted webhook signing secrets unrecoverable.
 
 ## Test workflows
 
@@ -102,8 +102,13 @@ pnpm relay boards discover-many \
   https://jobs.ashbyhq.com/acme \
   https://boards.greenhouse.io/example
 
-# Import an array of discovery candidates matching DiscoveryCandidateSchema.
+# Import discovery candidates from a JSON array or replay-safe JSONL stream.
 pnpm relay boards import --file ./candidates.json
+pnpm relay boards import --file ./candidates.jsonl
+
+# Browse the normalized ATS source catalog (separate from operational board state).
+pnpm relay sources list --provider greenhouse --limit 100
+pnpm relay sources export --file ./registry.jsonl
 
 # Browse boards and inspect a board.
 pnpm relay boards list --provider greenhouse --status verified --limit 50

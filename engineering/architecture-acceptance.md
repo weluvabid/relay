@@ -17,7 +17,8 @@ Record the architectural invariants that must remain true as Relay evolves. The 
 - `@relay/persistence` implements application-facing storage contracts; domain and ingestion do not import Prisma.
 - `@relay/delivery` owns webhook dispatch and depends on event contracts, not API or worker application code.
 - API, CLI, and worker applications are composition roots. Lower-level packages must not import them.
-- Workspace imports must be declared in the importing package manifest. Workspace dependency cycles are prohibited.
+- Workspace imports must be declared in the importing package manifest. The architecture check parses import/export declarations, dynamic imports, import types and CommonJS `require` calls with the TypeScript AST; it does not scan arbitrary string literals or comments. Workspace dependency cycles are prohibited.
+- Company catalog identity, ATS source identity and operational board state are separate persistence concepts. Workday Relay IDs include tenant and site; provider-native site IDs remain adapter inputs.
 
 ## Runtime invariants
 
@@ -81,4 +82,12 @@ The current job table stores normalized fields only. It does not retain raw prov
 
 ## Known capability boundary
 
-Relay currently discovers boards and lists jobs. Full-text or query-based job search is not part of the ingestion contract and requires a separate search design covering query semantics, indexing, ranking, filtering, and pagination.
+Relay discovers boards, synchronizes jobs, and exposes PostgreSQL full-text/trigram search through REST, GraphQL and CLI. Search remains a separate application/store operation from offset-paginated job listing; see `engineering/search-design.md` for its query, ranking and cursor invariants.
+
+### Source registry
+
+- Canonical company domains are independent from ATS source keys. One company can have multiple ATS sources.
+- Source URLs are normalized into a unique `(source_key, url)` relation so concurrent/replayed imports cannot lose observations.
+- Discovery provenance is retained on the source catalog record. Verification observations are append-only; current board status remains a projection.
+- Catalog verification confidence is independent of temporary operational availability.
+- Bulk JSONL imports use bounded batches and bounded concurrency. Replaying a file is safe because source and URL upserts are idempotent.
