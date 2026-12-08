@@ -88,6 +88,42 @@ await test('Greenhouse audit compares the job location instead of office groupin
   assert.equal(report.summary.checkedFields, 7);
 });
 
+await test('Greenhouse location audit ignores surrounding whitespace removed by the adapter', () => {
+  const report = analyzeProvider(
+    'greenhouse',
+    [
+      {
+        source: { externalId: '790' },
+        title: 'Software Engineer',
+        employmentType: 'UNKNOWN',
+        locations: [{ name: 'San Francisco, CA', workplaceType: 'UNSPECIFIED' }],
+      },
+    ],
+    [
+      {
+        body: {
+          jobs: [
+            {
+              id: 790,
+              title: 'Software Engineer',
+              location: { name: '  San Francisco, CA  ' },
+              offices: [{ name: 'US', location: null }],
+            },
+          ],
+        },
+      },
+    ],
+  );
+
+  assert.equal(report.summary.mismatches, 0);
+  assert.equal(
+    report.findings.some(
+      (finding) => finding.field === 'locationName' && finding.status === 'MISMATCH',
+    ),
+    false,
+  );
+});
+
 await test('SmartRecruiters nested detail fields are compared with normalized job fields', () => {
   const report = analyzeProvider(
     'smartrecruiters',

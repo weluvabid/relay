@@ -785,8 +785,9 @@ function matches(kind, source, normalized) {
 
   if (kind === 'location') {
     const values = Array.isArray(normalized) ? normalized : [normalized];
+    const sourceName = String(source).trim().toLowerCase();
 
-    return values.some((value) => String(value).toLowerCase() === String(source).toLowerCase());
+    return values.some((value) => String(value).trim().toLowerCase() === sourceName);
   }
 
   if (kind === 'secondaryLocations') {

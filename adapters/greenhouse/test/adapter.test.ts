@@ -90,6 +90,35 @@ await test('Greenhouse prefers the job location over broad office grouping label
   );
 });
 
+await test('Greenhouse trims surrounding whitespace from the job location name', async () => {
+  const adapter = new GreenhouseAdapter({
+    httpClient: new HttpClient({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                id: 790,
+                title: 'Software Engineer',
+                absolute_url: 'https://boards.greenhouse.io/acme/jobs/790',
+                location: { name: '  San Francisco, CA  ' },
+              },
+            ],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    }),
+  });
+
+  const result = await adapter.fetchJobs(
+    { provider: 'greenhouse', boardId: 'acme' },
+    undefined,
+    context,
+  );
+
+  assert.equal(result.jobs[0]?.locations[0]?.name, 'San Francisco, CA');
+});
+
 await test('Greenhouse follows the provider Link header and preserves pagination state', async () => {
   const requests: string[] = [];
   const adapter = new GreenhouseAdapter({

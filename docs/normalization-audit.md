@@ -57,7 +57,7 @@ Replay uses the saved responses in request order. It does not call provider endp
 - `SOURCE_RECORD_NOT_FOUND` — the normalized external ID could not be matched to a raw source record.
 - Provider `NOT_CONFIGURED` — no board ID or replay capture was supplied.
 
-The audit deliberately does not infer employment type or geography from vague free text. Any such extraction must be separately specified and regression-tested before it becomes canonical data.
+The audit deliberately does not infer employment type or geography from vague free text. Any such extraction must be separately specified and regression-tested before it becomes canonical data. Location-name comparisons ignore surrounding whitespace and case differences because the adapter trims the provider's display value before storing it; substantive name differences remain mismatches.
 
 ## Tests
 
@@ -72,7 +72,7 @@ pnpm test:normalization-audit
 - `SOURCE_REDACTED` means the provider marked a field as hidden; the audit does not expect the adapter to expose it.
 - `checkedFields` counts all comparisons attempted, including comparisons that passed. It is not the number of findings.
 
-Greenhouse's public board response supplies a job-level `location.name`, but not structured country, city, region, or employment metadata. The adapter prefers the job-level location over broad office grouping labels. Workable location records may omit a display name; the adapter preserves structured geography and respects the provider's `hidden` flag by omitting hidden city and region values.
+Greenhouse's public board response supplies a job-level `location.name`, but not structured country, city, region, or employment metadata. Its `offices` entries are hierarchical office associations and may include free-text office locations; the adapter preserves the job-level display value and uses office values only when that value is absent, rather than treating every associated office as a separate candidate location. Workable location records may omit a display name; the adapter preserves structured geography and respects the provider's `hidden` flag by omitting hidden city and region values.
 
 ### Interpreting missing source data
 
