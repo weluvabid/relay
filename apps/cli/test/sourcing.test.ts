@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Readable } from 'node:stream';
+import type { DiscoveryCandidate } from '@relay/discovery';
 
 import {
   buildSourceCdnUrl,
@@ -89,6 +90,40 @@ await test('Sourcing Engine maps canonical CSV rows through existing URL discove
     assert.equal('sourceLastModified' in (result.candidate?.provenance ?? {}), false);
     assert.equal(result.candidate?.provenance?.sourceDownloadedAt, PROVENANCE.downloadedAt);
   }
+});
+
+await test('Sourcing Engine streams every unique accepted candidate in full-catalog mode', async () => {
+  const source = sourceFor('greenhouse');
+  const csv =
+    'name,slug,url\n' +
+    'Stripe,stripe,https://job-boards.greenhouse.io/stripe\n' +
+    'Linear,linear,https://job-boards.greenhouse.io/linear\n' +
+    'Stripe Duplicate,stripe,https://job-boards.greenhouse.io/stripe\n' +
+    'Invalid,invalid,https://example.com/careers/invalid\n';
+  const candidates: DiscoveryCandidate[] = [];
+  const result = await parseSourcingCsvStream(
+    Readable.from([csv]),
+    source,
+    undefined,
+    PROVENANCE,
+    undefined,
+    async (candidate) => {
+      candidates.push(candidate);
+    },
+  );
+
+  assert.deepEqual(
+    candidates.map((candidate) => candidate.boardId),
+    ['stripe', 'linear'],
+  );
+  assert.deepEqual(result.counts, {
+    parsedRows: 4,
+    acceptedRows: 3,
+    rejectedRows: 1,
+    duplicateRows: 1,
+  });
+  assert.equal(result.candidate, undefined);
+  assert.equal(result.rejectionDiagnostics.byReason.unsupported_url, 1);
 });
 
 await test('Sourcing Engine handles quoted fields and embedded newlines', async () => {

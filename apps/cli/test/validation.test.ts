@@ -125,10 +125,15 @@ await test('Sourcing Engine accepts supported providers and requires approval', 
     assert.doesNotThrow(() =>
       validateInvocation(parseInvocation(['sourcing', provider, '--slug', 'board-123', '--yes'])),
     );
+    assert.doesNotThrow(() => validateInvocation(parseInvocation(['sourcing', provider, '--all'])));
+    assert.doesNotThrow(() =>
+      validateInvocation(parseInvocation(['sourcing', provider, '--all', '--yes'])),
+    );
   }
 
   for (const args of [
     ['sourcing', 'greenhouse'],
+    ['sourcing', 'greenhouse', '--slug', 'stripe', '--all'],
     ['sourcing', 'greenhouse', '--slug', '../stripe'],
     ['sourcing', 'greenhouse', '--slug', 'stripe', '--yes', '--dry-run'],
     ['sourcing', 'greenhouse', '--slug', 'stripe', 'unexpected'],

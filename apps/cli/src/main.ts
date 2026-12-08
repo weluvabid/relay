@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import pino from 'pino';
 import * as z from 'zod';
@@ -30,7 +30,7 @@ import {
 } from '@relay/persistence';
 import type { WebhookSecretCipherOptions } from '@relay/persistence';
 
-import { isSourcingProvider, sourceSourcingSlug } from './sourcing.ts';
+import { isSourcingProvider, sourceSourcingCatalog, sourceSourcingSlug } from './sourcing.ts';
 import type { SourcingProvider } from './sourcing.ts';
 import { mapSettledWithConcurrency } from './concurrency.ts';
 import { parseInvocation } from './arguments.ts';
@@ -69,7 +69,7 @@ Usage:
 Source catalog:
   sources list [--provider <provider>] [--limit <n>] [--offset <n>]
   sources export --file <registry.jsonl> [--provider <provider>]
-  sourcing <provider> --slug <board-slug> [--yes] [--dry-run]
+  sourcing <provider> (--slug <board-slug> | --all) [--yes] [--dry-run]
     providers: ashby, greenhouse, lever, smartrecruiters, workable, recruitee, teamtailor, pinpoint
 
 Companies:
@@ -111,9 +111,9 @@ Options:
       --published-after  Inclusive publication timestamp lower bound
       --published-before Inclusive publication timestamp upper bound
       --cursor           Opaque search continuation cursor
-      --all               Verify every remaining imported candidate (explicit opt-in)
+      --all               Verify all candidates or source the complete provider catalog (explicit opt-in)
       --dry-run           Show preflight or candidate counts without downloading or importing
-      --slug               Provider board slug for sourcing
+      --slug               Provider board slug for targeted sourcing
       --yes                Approve the estimated source download and import
       --concurrency       Concurrent verifications per provider (default 2, maximum 8)
   -h, --help             Show this help
@@ -213,18 +213,11 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
   let sourcingResult: unknown;
 
   let sourcedProvider: SourcingProvider | undefined;
+  let sourcedCatalogPath: string | undefined;
 
   if (invocation.command === 'sourcing' && isSourcingProvider(invocation.subcommand)) {
     const provider = invocation.subcommand;
     const slug = invocation.slug;
-
-    if (slug === undefined) {
-      throw new CliError(
-        `sourcing ${provider} requires --slug <board-slug>`,
-        'INVALID_ARGUMENTS',
-        2,
-      );
-    }
 
     const sourcingAbortController = new AbortController();
     const abortSourcing = (): void => {
@@ -236,21 +229,33 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
     process.once('SIGTERM', abortSourcing);
 
     try {
-      const result = await sourceSourcingSlug({
-        provider,
-        slug,
-        approveDownload: invocation.yes,
-        dryRun: invocation.dryRun,
-        signal: sourcingAbortController.signal,
-      });
+      const result =
+        slug === undefined
+          ? await sourceSourcingCatalog({
+              provider,
+              approveDownload: invocation.yes,
+              dryRun: invocation.dryRun,
+              signal: sourcingAbortController.signal,
+            })
+          : await sourceSourcingSlug({
+              provider,
+              slug,
+              approveDownload: invocation.yes,
+              dryRun: invocation.dryRun,
+              signal: sourcingAbortController.signal,
+            });
 
-      if (result.candidate === undefined) {
+      if (result.candidateFilePath !== undefined) {
+        sourcedCatalogPath = result.candidateFilePath;
+        sourcedProvider = provider;
+        sourcingResult = result.summary;
+      } else if (result.candidate !== undefined) {
+        sourcedCandidate = result.candidate;
+        sourcedProvider = provider;
+        sourcingResult = result.summary;
+      } else {
         return result.summary;
       }
-
-      sourcedCandidate = result.candidate;
-      sourcedProvider = provider;
-      sourcingResult = result.summary;
     } catch (error) {
       throw new CliError(
         error instanceof Error ? error.message : 'Sourcing failed',
@@ -330,6 +335,52 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
     }
 
     if (command === 'sourcing' && sourcedProvider !== undefined) {
+      if (sourcedCatalogPath !== undefined) {
+        const batch: DiscoveryCandidate[] = [];
+        let importedCandidates = 0;
+        let batches = 0;
+
+        try {
+          for await (const item of readJsonLinesFile(sourcedCatalogPath)) {
+            const parsed = DiscoveryCandidateSchema.safeParse(item.value);
+
+            if (!parsed.success) {
+              throw new CliError(
+                `Invalid sourced candidate at ${sourcedCatalogPath}:${item.line}: ${parsed.error.message}`,
+                'SOURCING_FAILED',
+                1,
+              );
+            }
+
+            batch.push(normalizeDiscoveryCandidate(parsed.data));
+
+            if (batch.length === 500) {
+              const imported = await application.boards.importCandidates(batch);
+
+              importedCandidates += imported.length;
+              batches += 1;
+              batch.length = 0;
+            }
+          }
+
+          if (batch.length > 0) {
+            const imported = await application.boards.importCandidates(batch);
+
+            importedCandidates += imported.length;
+            batches += 1;
+          }
+        } finally {
+          await rm(sourcedCatalogPath, { force: true });
+        }
+
+        return {
+          ...(typeof sourcingResult === 'object' && sourcingResult !== null ? sourcingResult : {}),
+          importedCandidates,
+          batches,
+          replaySafe: true,
+        };
+      }
+
       if (sourcedCandidate === undefined) {
         throw new CliError('Sourcing completed without a candidate', 'SOURCING_FAILED', 1);
       }

@@ -155,12 +155,32 @@ interface MutableNormalizationDiagnostics {
 
 export interface SourcingResult {
   readonly candidate: DiscoveryCandidate | undefined;
+  readonly candidateFilePath?: string;
   readonly summary: Readonly<Record<string, unknown>>;
 }
 
-export async function sourceSourcingSlug(options: {
+export function sourceSourcingSlug(options: {
   readonly provider: SourcingProvider;
   readonly slug: string;
+  readonly approveDownload: boolean;
+  readonly dryRun: boolean;
+  readonly signal?: AbortSignal;
+}): Promise<SourcingResult> {
+  return sourceSourcing(options);
+}
+
+export function sourceSourcingCatalog(options: {
+  readonly provider: SourcingProvider;
+  readonly approveDownload: boolean;
+  readonly dryRun: boolean;
+  readonly signal?: AbortSignal;
+}): Promise<SourcingResult> {
+  return sourceSourcing(options);
+}
+
+async function sourceSourcing(options: {
+  readonly provider: SourcingProvider;
+  readonly slug?: string;
   readonly approveDownload: boolean;
   readonly dryRun: boolean;
   readonly signal?: AbortSignal;
@@ -187,7 +207,7 @@ export async function sourceSourcingSlug(options: {
   const preflight = {
     engine: 'sourcing',
     provider: options.provider,
-    slug: options.slug,
+    ...(options.slug === undefined ? { scope: 'catalog' } : { slug: options.slug }),
     repository: REPOSITORY,
     sourcePath: source.sourcePath,
     sourceRef: source.sourceRef,
@@ -202,7 +222,10 @@ export async function sourceSourcingSlug(options: {
     downloadApprovalRequired: !options.dryRun && !options.approveDownload && downloadRequired,
     localArtifactAvailable,
     dryRun: options.dryRun,
-    nextCommand: `pnpm relay sourcing ${options.provider} --slug ${options.slug} --yes`,
+    nextCommand:
+      options.slug === undefined
+        ? `pnpm relay sourcing ${options.provider} --all --yes`
+        : `pnpm relay sourcing ${options.provider} --slug ${options.slug} --yes`,
   };
 
   if (options.dryRun) {
@@ -245,7 +268,9 @@ export async function sourceSourcingSlug(options: {
     );
   };
 
-  process.stderr.write(`Sourcing ${options.provider}/${options.slug}: ${transferDescription}\n`);
+  const sourcingTarget = options.slug ?? 'catalog';
+
+  process.stderr.write(`Sourcing ${options.provider}/${sourcingTarget}: ${transferDescription}\n`);
 
   let counts: ParseCounts;
   let rejectionDiagnostics: RejectionDiagnostics;
@@ -254,48 +279,80 @@ export async function sourceSourcingSlug(options: {
   let downloadedAt = matchingPrevious?.downloadedAt;
   let sha256 = matchingPrevious?.sha256;
   let downloadedBytes = matchingPrevious?.downloadedBytes;
+  const candidateFilePath =
+    options.slug === undefined
+      ? join(CATALOG_ROOT, 'staging', `${options.provider}-${randomUUID()}.candidates.jsonl`)
+      : undefined;
+  let candidateFile: Awaited<ReturnType<typeof open>> | undefined;
+  const onCandidate =
+    candidateFilePath === undefined
+      ? undefined
+      : async (value: DiscoveryCandidate): Promise<void> => {
+          await candidateFile?.writeFile(`${JSON.stringify(value)}\n`);
+        };
 
-  if (localArtifactAvailable) {
-    const parsed = await parseSourcingFile(
-      artifactPath,
-      source,
-      options.slug,
-      {
-        ...upstream,
-        checkedAt,
-        ...(downloadedAt === undefined ? {} : { downloadedAt }),
-        ...(matchingPrevious?.sha256 === undefined
-          ? {}
-          : { expectedSha256: matchingPrevious.sha256 }),
-      },
-      reportProgress,
-    );
-
-    counts = parsed.counts;
-    rejectionDiagnostics = parsed.rejectionDiagnostics;
-    normalizationDiagnostics = parsed.normalizationDiagnostics;
-    candidate = parsed.candidate;
-    sha256 = parsed.sha256;
-  } else {
-    const result = await downloadAndParse(
-      source,
-      upstream,
-      options.slug,
-      checkedAt,
-      signal,
-      reportProgress,
-    );
-
-    counts = result.counts;
-    rejectionDiagnostics = result.rejectionDiagnostics;
-    normalizationDiagnostics = result.normalizationDiagnostics;
-    candidate = result.candidate;
-    downloadedAt = result.downloadedAt;
-    sha256 = result.sha256;
-    downloadedBytes = result.downloadedBytes;
-    await mkdir(join(CATALOG_ROOT, 'revisions', upstream.sourceFingerprint), { recursive: true });
-    await rename(result.temporaryPath, artifactPath);
+  if (candidateFilePath !== undefined) {
+    await mkdir(join(CATALOG_ROOT, 'staging'), { recursive: true });
+    candidateFile = await open(candidateFilePath, 'wx');
   }
+
+  try {
+    if (localArtifactAvailable) {
+      const parsed = await parseSourcingFile(
+        artifactPath,
+        source,
+        options.slug,
+        {
+          ...upstream,
+          checkedAt,
+          ...(downloadedAt === undefined ? {} : { downloadedAt }),
+          ...(matchingPrevious?.sha256 === undefined
+            ? {}
+            : { expectedSha256: matchingPrevious.sha256 }),
+        },
+        reportProgress,
+        onCandidate,
+      );
+
+      counts = parsed.counts;
+      rejectionDiagnostics = parsed.rejectionDiagnostics;
+      normalizationDiagnostics = parsed.normalizationDiagnostics;
+      candidate = parsed.candidate;
+      sha256 = parsed.sha256;
+    } else {
+      const result = await downloadAndParse(
+        source,
+        upstream,
+        options.slug,
+        checkedAt,
+        signal,
+        reportProgress,
+        onCandidate,
+      );
+
+      counts = result.counts;
+      rejectionDiagnostics = result.rejectionDiagnostics;
+      normalizationDiagnostics = result.normalizationDiagnostics;
+      candidate = result.candidate;
+      downloadedAt = result.downloadedAt;
+      sha256 = result.sha256;
+      downloadedBytes = result.downloadedBytes;
+      await mkdir(join(CATALOG_ROOT, 'revisions', upstream.sourceFingerprint), { recursive: true });
+      await rename(result.temporaryPath, artifactPath);
+    }
+
+    await candidateFile?.sync();
+  } catch (error) {
+    await candidateFile?.close();
+
+    if (candidateFilePath !== undefined) {
+      await rm(candidateFilePath, { force: true });
+    }
+
+    throw error;
+  }
+
+  await candidateFile?.close();
 
   const metadata = createMetadataRecord({
     source,
@@ -312,22 +369,35 @@ export async function sourceSourcingSlug(options: {
     downloaded: downloadRequired,
   });
 
-  await writeManifest({
-    schemaVersion: 1,
-    sources: { ...previousManifest.sources, [options.provider]: metadata },
-    revisions: { ...previousManifest.revisions, [revisionKey]: metadata },
-  });
+  try {
+    await writeManifest({
+      schemaVersion: 1,
+      sources: { ...previousManifest.sources, [options.provider]: metadata },
+      revisions: { ...previousManifest.revisions, [revisionKey]: metadata },
+    });
+  } catch (error) {
+    if (candidateFilePath !== undefined) {
+      await rm(candidateFilePath, { force: true });
+    }
+
+    throw error;
+  }
 
   return {
     candidate,
+    ...(candidateFilePath === undefined ? {} : { candidateFilePath }),
     summary: {
       ...preflight,
       downloaded: downloadRequired,
-      slugFound: candidate !== undefined,
+      ...(options.slug === undefined
+        ? { uniqueCandidates: counts.acceptedRows - counts.duplicateRows }
+        : { slugFound: candidate !== undefined }),
       downloadedAt: metadata.downloadedAt,
       parsedAt: metadata.parsedAt,
       sha256: metadata.sha256,
-      downloadedBytes: metadata.downloadedBytes,
+      // This summary describes the current invocation; the manifest retains the
+      // historical byte count for the artifact itself.
+      downloadedBytes: downloadRequired ? (downloadedBytes ?? upstream.size) : 0,
       counts,
       rejectionDiagnostics,
       normalizationDiagnostics,
@@ -340,7 +410,7 @@ export async function sourceSourcingSlug(options: {
 export async function parseSourcingCsvStream(
   input: Readable,
   source: ProviderSource,
-  slug: string,
+  slug: string | undefined,
   provenance: {
     readonly sourceFingerprint: string;
     readonly sourceRef: string;
@@ -348,6 +418,7 @@ export async function parseSourcingCsvStream(
     readonly downloadedAt?: string;
   },
   onProgress?: (progress: ParseProgress) => void,
+  onCandidate?: (candidate: DiscoveryCandidate) => void | Promise<void>,
 ): Promise<{
   readonly counts: ParseCounts;
   readonly candidate: DiscoveryCandidate | undefined;
@@ -360,8 +431,14 @@ export async function parseSourcingCsvStream(
   let duplicateRows = 0;
   let candidate: DiscoveryCandidate | undefined;
   let targetMatches = 0;
+  const seenBoardIds = new Set<string>();
   let headersSeen = false;
   let lastProgressAt = Date.now();
+
+  if (slug === undefined && onCandidate === undefined) {
+    throw new Error('Full-catalog parsing requires an onCandidate handler');
+  }
+
   const rejectionState: MutableRejectionDiagnostics = {
     total: 0,
     byReason: {},
@@ -455,7 +532,7 @@ export async function parseSourcingCsvStream(
         });
       }
 
-      if (slugMatches(source.provider, normalizedSlug, slug)) {
+      if (slug !== undefined && slugMatches(source.provider, normalizedSlug, slug)) {
         targetMatches += 1;
       }
 
@@ -556,7 +633,19 @@ export async function parseSourcingCsvStream(
 
       acceptedRows += 1;
 
-      if (slugMatches(source.provider, normalizedSlug, slug)) {
+      if (slug === undefined) {
+        const boardKey =
+          source.provider === 'ashby'
+            ? parsedCandidate.boardId.toLowerCase()
+            : parsedCandidate.boardId;
+
+        if (seenBoardIds.has(boardKey)) {
+          duplicateRows += 1;
+        } else {
+          seenBoardIds.add(boardKey);
+          await onCandidate?.(parsedCandidate);
+        }
+      } else if (slugMatches(source.provider, normalizedSlug, slug)) {
         candidate = parsedCandidate;
       }
     }
@@ -575,7 +664,7 @@ export async function parseSourcingCsvStream(
     throw new Error(`${source.sourcePath} is empty or contains only a header row`);
   }
 
-  if (targetMatches > 1) {
+  if (slug !== undefined && targetMatches > 1) {
     duplicateRows = targetMatches - 1;
     throw new Error(
       `${source.provider} source contains duplicate slug "${slug}" ` +
@@ -862,10 +951,11 @@ async function fetchSourceMetadata(
 async function downloadAndParse(
   source: ProviderSource,
   upstream: UpstreamMetadata,
-  slug: string,
+  slug: string | undefined,
   checkedAt: string,
   signal: AbortSignal,
   reportProgress: (progress: ParseProgress) => void,
+  onCandidate?: (candidate: DiscoveryCandidate) => void | Promise<void>,
 ): Promise<{
   readonly temporaryPath: string;
   readonly counts: ParseCounts;
@@ -949,6 +1039,7 @@ async function downloadAndParse(
       slug,
       { ...upstream, checkedAt, downloadedAt },
       reportProgress,
+      onCandidate,
     );
 
     counts = parsed.counts;
@@ -983,7 +1074,7 @@ async function downloadAndParse(
 async function parseSourcingFile(
   path: string,
   source: ProviderSource,
-  slug: string,
+  slug: string | undefined,
   provenance: {
     readonly sourceFingerprint: string;
     readonly sourceRef: string;
@@ -992,6 +1083,7 @@ async function parseSourcingFile(
     readonly expectedSha256?: string;
   },
   reportProgress: (progress: ParseProgress) => void,
+  onCandidate?: (candidate: DiscoveryCandidate) => void | Promise<void>,
 ): Promise<{
   readonly counts: ParseCounts;
   readonly candidate: DiscoveryCandidate | undefined;
@@ -1022,6 +1114,7 @@ async function parseSourcingFile(
     slug,
     provenance,
     reportProgress,
+    onCandidate,
   );
   const actualSha256 = sha256.digest('hex');
 

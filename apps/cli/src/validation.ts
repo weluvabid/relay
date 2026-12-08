@@ -37,8 +37,16 @@ export function validateInvocation(invocation: CliInvocation): void {
       );
     }
 
+    if (invocation.all === (invocation.slug !== undefined)) {
+      throw new CliError(
+        `sourcing ${subcommand} requires exactly one of --slug <board-slug> or --all`,
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+
     if (
-      invocation.slug === undefined ||
+      invocation.slug !== undefined &&
       !/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(invocation.slug)
     ) {
       throw new CliError(

@@ -118,6 +118,10 @@ pnpm relay sourcing greenhouse --slug stripe --dry-run
 # Approve processing; download bytes only when the retained revision is missing.
 pnpm relay sourcing greenhouse --slug stripe --yes
 
+# Seed every accepted company from a provider catalog in bounded import batches.
+pnpm relay sourcing greenhouse --all --dry-run
+pnpm relay sourcing greenhouse --all --yes
+
 # Other supported sourcing providers (Workday remains paused)
 pnpm relay sourcing ashby --slug 0g --dry-run
 pnpm relay sourcing lever --slug stripe --dry-run
@@ -130,7 +134,7 @@ pnpm relay sync verified --json
 pnpm relay jobs search "staff software engineer" --country-code US
 ```
 
-The CLI uses the same application services as the API. The Sourcing Engine supports Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, Teamtailor, and Pinpoint; Workday remains paused. Metadata checks are lightweight, source bytes are downloaded only with `--yes` and only when the retained revision is missing, and retained CSV revisions are streamed through `csv-parse` into the existing board-discovery import path. `--dry-run` reports the upstream file size without downloading it. `--json` emits machine-readable output for automation. Recruitee and Teamtailor catalog rows may use customer-owned career domains; the provider-native board ID is taken from that provider's catalog slug, and imported records remain candidates until normal board verification succeeds. Generic URL discovery still requires a recognized ATS host. See [Source registry](docs/source-registry.md) and [Local development](docs/local-development.md) for the complete command reference.
+The CLI uses the same application services as the API. The Sourcing Engine supports Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, Teamtailor, and Pinpoint; Workday remains paused. Metadata checks are lightweight, source bytes are downloaded only with `--yes` and only when the retained revision is missing, and retained CSV revisions are streamed through `csv-parse` into the existing board-discovery import path. Use `--slug` to import one candidate or `--all` to import every unique accepted candidate from that provider catalog; full-catalog imports are spooled to a temporary JSONL file and persisted in batches of 500, keeping candidate memory bounded. `--dry-run` reports the upstream file size without downloading it. `--json` emits machine-readable output for automation. Recruitee and Teamtailor catalog rows may use customer-owned career domains; the provider-native board ID is taken from that provider's catalog slug, and imported records remain candidates until normal board verification succeeds. Generic URL discovery still requires a recognized ATS host. See [Source registry](docs/source-registry.md) and [Local development](docs/local-development.md) for the complete command reference.
 
 ## Engineering and verification
 
