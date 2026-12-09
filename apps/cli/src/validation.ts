@@ -67,6 +67,7 @@ const OPTION_FLAGS: Readonly<Record<CliOptionKey, string>> = {
 
 const COMMAND_OPTIONS: Readonly<Record<string, readonly CliOptionKey[]>> = {
   init: ['yes'],
+  settings: [],
   add: ['file', 'yes'],
   sourcing: ['all', 'dryRun', 'forceRefresh', 'yes', 'slug'],
   'boards:discover': [],
@@ -144,6 +145,12 @@ export function validateInvocation(invocation: CliInvocation): void {
 
   if (invocation.forceRefresh && command !== 'sourcing') {
     throw new CliError('--force-refresh is only valid for sourcing', 'INVALID_ARGUMENTS', 2);
+  }
+
+  if (command === 'settings') {
+    requiredPositionals(invocation, 0);
+
+    return;
   }
 
   if (command === 'init') {

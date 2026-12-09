@@ -44,8 +44,9 @@ export class JobApplicationService {
   syncBoards(
     inputs: readonly SyncBoardInput[],
     signal: AbortSignal,
+    onResult?: (result: SyncBoardResult, index: number) => void,
   ): Promise<readonly SyncBoardResult[]> {
-    return this.ingestion.syncBoards(inputs, signal);
+    return this.ingestion.syncBoards(inputs, signal, onResult);
   }
 
   syncVerifiedBoards(

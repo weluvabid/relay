@@ -55,7 +55,8 @@ import {
 } from './helpers.ts';
 import { validateInvocation } from './validation.ts';
 import { initializeEnvironment } from './init.ts';
-import { runInteractiveCli } from './interactive.ts';
+import { runInteractiveCli, showSettingsMenu } from './interactive.ts';
+import { RelaySettingsStore } from './settings.ts';
 
 const logger = createRelayLogger(
   'cli',
@@ -80,6 +81,7 @@ Setup:
 
 Interactive:
   add [company-alias ...] [--file <companies.txt>] [--yes]
+  settings                 Open persistent Relay settings
 
 Source catalog:
   sources list [--provider <provider>] [--limit <n>] [--offset <n>]
@@ -165,6 +167,7 @@ function createApplication(
   webhookSecretEncryptionKey: string,
   secretCipherOptions: WebhookSecretCipherOptions,
   verbose: boolean,
+  settings: RelaySettingsStore,
 ): RelayApplication {
   return new RelayApplication({
     adapters: createDefaultAdapters(),
@@ -181,11 +184,12 @@ function createApplication(
       },
     }),
     ingestionStore: new PostgresIngestionStore(prisma),
+    ingestionOptions: settings.current.sync,
     webhookStore: new PostgresWebhookStore(prisma, webhookSecretEncryptionKey, secretCipherOptions),
   });
 }
 
-async function execute(invocation: CliInvocation): Promise<unknown> {
+async function execute(invocation: CliInvocation, settings: RelaySettingsStore): Promise<unknown> {
   let importCandidates: readonly DiscoveryCandidate[] | undefined;
 
   if (invocation.command === 'boards' && invocation.subcommand === 'import') {
@@ -377,13 +381,14 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
           process.env.WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS ?? '',
         ),
       },
-      invocation.verbose,
+      invocation.verbose || settings.current.terminal.verboseDiagnostics,
+      settings,
     );
     const command = invocation.command;
     const subcommand = invocation.subcommand;
 
     if (command === undefined) {
-      await runInteractiveCli(application, { signal: abortController.signal });
+      await runInteractiveCli(application, { signal: abortController.signal, settings });
 
       return undefined;
     }
@@ -396,6 +401,7 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
 
       await runInteractiveCli(application, {
         signal: abortController.signal,
+        settings,
         initialAliases: aliases,
         ...(invocation.file === undefined ? {} : { companyFile: invocation.file }),
         yes: invocation.yes,
@@ -1162,7 +1168,29 @@ async function main(): Promise<void> {
       return;
     }
 
-    const result = await execute(invocation);
+    const settings = await RelaySettingsStore.load();
+
+    if (invocation.command === 'settings') {
+      if (
+        invocation.subcommand !== undefined ||
+        invocation.positionals.length > 0 ||
+        invocation.json ||
+        !process.stdin.isTTY ||
+        !process.stdout.isTTY
+      ) {
+        throw new CliError(
+          '`relay settings` requires an interactive terminal and does not accept arguments',
+          'INVALID_ARGUMENTS',
+          2,
+        );
+      }
+
+      await showSettingsMenu(settings, new AbortController().signal);
+
+      return;
+    }
+
+    const result = await execute(invocation, settings);
 
     if (invocation.command !== undefined && invocation.command !== 'add') {
       writeResult(result, invocation.json);

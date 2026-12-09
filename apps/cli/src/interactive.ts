@@ -31,9 +31,10 @@ import type { CompanyDirectoryEntry } from './company-directory.ts';
 import { mapSettledWithConcurrency } from './concurrency.ts';
 import { readJsonLinesFile } from './helpers.ts';
 import { SOURCING_PROVIDERS, sourceSourcingCatalog } from './sourcing.ts';
+import { DEFAULT_RELAY_SETTINGS } from './settings.ts';
+import type { RelaySettings, RelaySettingsStore } from './settings.ts';
 
 const VERIFICATION_CONCURRENCY = 4;
-const SYNC_CONCURRENCY = 4;
 const MAX_COMPANY_FILE_BYTES = 1_048_576;
 
 interface InteractiveOptions {
@@ -41,6 +42,7 @@ interface InteractiveOptions {
   readonly initialAliases?: readonly string[];
   readonly companyFile?: string;
   readonly yes?: boolean;
+  readonly settings: RelaySettingsStore;
 }
 
 interface CatalogLoadResult {
@@ -99,6 +101,7 @@ function formatBytes(bytes: number): string {
 async function loadCompanyCatalog(options: {
   readonly signal: AbortSignal;
   readonly approveDownloads: boolean;
+  readonly refreshPolicy: 'ask' | 'automatic' | 'manual';
 }): Promise<CatalogLoadResult> {
   const preflights: Array<{
     provider: (typeof SOURCING_PROVIDERS)[number];
@@ -143,9 +146,12 @@ async function loadCompanyCatalog(options: {
     (total, item) => total + Number(item.summary.estimatedDownloadBytes ?? 0),
     0,
   );
-  let approveDownloads = options.approveDownloads === true || downloadRequired.length === 0;
+  let approveDownloads =
+    options.approveDownloads === true ||
+    downloadRequired.length === 0 ||
+    options.refreshPolicy === 'automatic';
 
-  if (!approveDownloads) {
+  if (!approveDownloads && options.refreshPolicy === 'ask') {
     const approval = take(
       await confirm({
         message: `Refresh ${downloadRequired.length} changed or missing catalogs (${formatBytes(estimatedBytes)} download)?`,
@@ -541,75 +547,58 @@ async function syncSelectedBoards(
   application: RelayApplication,
   boards: readonly BoardRecord[],
   signal: AbortSignal,
+  showProgress = true,
 ): Promise<void> {
   const task = spinner();
+  let completed = 0;
+  const progressInterval = Math.max(1, Math.ceil(boards.length / 100));
 
-  task.start(`Synchronizing ${boards.length} verified board(s)`);
+  if (showProgress) task.start(`Synchronizing ${boards.length} verified board(s)`);
 
-  let outcomes: PromiseSettledResult<Awaited<ReturnType<RelayApplication['jobs']['syncBoard']>>>[];
-
-  let syncCompleted = 0;
-  const syncProgressInterval = Math.max(1, Math.ceil(boards.length / 100));
+  let outcomes: Awaited<ReturnType<RelayApplication['jobs']['syncBoards']>>;
 
   try {
-    outcomes = await mapSettledWithConcurrency(
-      boards,
-      SYNC_CONCURRENCY,
-      async (board, _index, operationSignal) => {
-        const result = await application.jobs.syncBoard(
-          { provider: board.provider, boardId: board.boardId },
-          operationSignal,
-        );
-
-        syncCompleted += 1;
-
-        if (syncCompleted % syncProgressInterval === 0 || syncCompleted === boards.length) {
-          task.message(`Syncing boards · ${syncCompleted}/${boards.length} completed`);
-        }
-
-        return result;
-      },
+    outcomes = await application.jobs.syncBoards(
+      boards.map(({ provider, boardId }) => ({ provider, boardId })),
       signal,
+      () => {
+        completed += 1;
+
+        if (showProgress && (completed % progressInterval === 0 || completed === boards.length)) {
+          task.message(`Syncing boards · ${completed}/${boards.length} completed`);
+        }
+      },
     );
   } catch (error) {
-    task.stop('Synchronization interrupted');
+    if (showProgress) {
+      task.stop('Synchronization interrupted');
+    }
+
     throw error;
   }
 
-  const succeededOutcomes = outcomes.filter(
-    (outcome) => outcome.status === 'fulfilled' && outcome.value.status === 'succeeded',
-  );
+  const succeededOutcomes = outcomes.filter((outcome) => outcome.status === 'succeeded');
   const succeeded = succeededOutcomes.length;
   const failed = outcomes.length - succeeded;
   const jobRecordsFetched = succeededOutcomes.reduce(
-    (total, outcome) =>
-      total + (outcome.status === 'fulfilled' ? (outcome.value.run?.jobsFetched ?? 0) : 0),
+    (total, outcome) => total + (outcome.run?.jobsFetched ?? 0),
     0,
   );
 
-  task.stop(
-    `Synchronization complete: ${succeeded} succeeded · ${failed} failed · ${jobRecordsFetched.toLocaleString('en-US')} job records fetched`,
-  );
+  if (showProgress) {
+    task.stop(
+      `Synchronization complete: ${succeeded} succeeded · ${failed} failed · ${jobRecordsFetched.toLocaleString('en-US')} job records fetched`,
+    );
+  }
 
   if (failed > 0) {
     const failures = outcomes
-      .map((outcome, index) => {
-        const board = boards[index];
-
-        if (board === undefined) return undefined;
-
-        if (outcome.status === 'rejected') {
-          const reason = outcome.reason instanceof Error ? outcome.reason.message : 'Sync failed';
-
-          return `${board.provider}/${board.boardId}: ${reason}`;
-        }
-
-        if (outcome.value.status === 'succeeded') return undefined;
-
-        return `${board.provider}/${board.boardId}: ${outcome.value.failure?.message ?? outcome.value.warning ?? outcome.value.status}`;
-      })
-      .filter((value): value is string => value !== undefined)
-      .slice(0, 10);
+      .filter((outcome) => outcome.status !== 'succeeded')
+      .slice(0, 10)
+      .map(
+        (outcome) =>
+          `${outcome.provider}/${outcome.boardId}: ${outcome.failure?.message ?? outcome.warning ?? outcome.status}`,
+      );
 
     note(failures.join('\n'), `Sync failures · showing up to 10 of ${failed}`);
   }
@@ -682,6 +671,7 @@ async function connectCompanies(
     const catalog = await loadCompanyCatalog({
       signal: options.signal,
       approveDownloads: options.yes ?? false,
+      refreshPolicy: options.settings.current.automation.catalogRefresh,
     });
 
     if (process.exitCode === 130) return;
@@ -726,6 +716,7 @@ async function connectCompanies(
       const catalog = await loadCompanyCatalog({
         signal: options.signal,
         approveDownloads: options.yes ?? false,
+        refreshPolicy: options.settings.current.automation.catalogRefresh,
       });
 
       if (process.exitCode === 130) return;
@@ -918,7 +909,14 @@ async function connectCompanies(
       }),
     );
 
-    if (syncNow === true) await syncSelectedBoards(application, verifiedBoards, options.signal);
+    if (syncNow === true) {
+      await syncSelectedBoards(
+        application,
+        verifiedBoards,
+        options.signal,
+        options.settings.current.terminal.showProgress,
+      );
+    }
   }
 
   outro(`Connected ${verifiedBoards.length} verified board(s) · ${failedBoards} not verified.`);
@@ -936,6 +934,7 @@ async function syncAllVerifiedBoards(
   application: RelayApplication,
   signal: AbortSignal,
   expectedTotal: number,
+  showProgress = true,
 ): Promise<void> {
   const task = spinner();
   let completed = 0;
@@ -945,7 +944,9 @@ async function syncAllVerifiedBoards(
   let jobsFetched = 0;
   let lastProgressPercentage = -1;
 
-  task.start(`Starting sync · ${expectedTotal.toLocaleString('en-US')} verified boards`);
+  if (showProgress) {
+    task.start(`Starting sync · ${expectedTotal.toLocaleString('en-US')} verified boards`);
+  }
 
   try {
     const outcomes = await application.jobs.syncVerifiedBoards(signal, (outcome) => {
@@ -962,7 +963,7 @@ async function syncAllVerifiedBoards(
 
       const percentage = Math.min(100, Math.floor((completed / Math.max(1, expectedTotal)) * 100));
 
-      if (percentage !== lastProgressPercentage || completed === expectedTotal) {
+      if (showProgress && (percentage !== lastProgressPercentage || completed === expectedTotal)) {
         lastProgressPercentage = percentage;
         task.message(
           `Syncing verified boards · ${completed.toLocaleString('en-US')}/${expectedTotal.toLocaleString('en-US')}` +
@@ -984,11 +985,13 @@ async function syncAllVerifiedBoards(
       0,
     );
 
-    task.stop(
-      `Sync finished · ${succeeded.toLocaleString('en-US')} succeeded · ${failed.toLocaleString('en-US')} failed${
-        cancelled > 0 ? ` · ${cancelled.toLocaleString('en-US')} cancelled` : ''
-      } · ${jobsFetched.toLocaleString('en-US')} jobs fetched`,
-    );
+    if (showProgress) {
+      task.stop(
+        `Sync finished · ${succeeded.toLocaleString('en-US')} succeeded · ${failed.toLocaleString('en-US')} failed${
+          cancelled > 0 ? ` · ${cancelled.toLocaleString('en-US')} cancelled` : ''
+        } · ${jobsFetched.toLocaleString('en-US')} jobs fetched`,
+      );
+    }
 
     if (failed > 0) {
       const failures = outcomes
@@ -1005,8 +1008,169 @@ async function syncAllVerifiedBoards(
       );
     }
   } catch (error) {
-    task.stop(`Sync interrupted · ${completed.toLocaleString('en-US')} boards completed`);
+    if (showProgress) {
+      task.stop(`Sync interrupted · ${completed.toLocaleString('en-US')} boards completed`);
+    }
+
     throw error;
+  }
+}
+
+export async function showSettingsMenu(
+  settings: RelaySettingsStore,
+  signal: AbortSignal,
+): Promise<void> {
+  note(
+    `${settings.path}\nBoard slug changes remain review-only; automatic migration requires verified board-identity evidence.`,
+    'Settings file · Board identity safety',
+  );
+
+  while (!signal.aborted) {
+    const current = settings.current;
+    const selection = take(
+      await select({
+        message: 'Settings',
+        signal,
+        options: [
+          {
+            value: 'global',
+            label: `Global sync concurrency · ${current.sync.maxConcurrentBoards}`,
+            hint: '1–32 boards',
+          },
+          {
+            value: 'provider',
+            label: `Per-provider concurrency · ${current.sync.maxConcurrentPerProvider}`,
+            hint: '1–8 boards per ATS',
+          },
+          {
+            value: 'catalog',
+            label: `Catalog refresh · ${current.automation.catalogRefresh}`,
+          },
+          {
+            value: 'progress',
+            label: `Sync progress display · ${current.terminal.showProgress ? 'On' : 'Off'}`,
+          },
+          {
+            value: 'diagnostics',
+            label: `Verbose diagnostics · ${current.terminal.verboseDiagnostics ? 'On' : 'Off'}`,
+          },
+          { value: 'reset', label: 'Reset all settings to defaults' },
+          { value: 'back', label: 'Back' },
+        ],
+      }),
+    );
+
+    if (selection === undefined || selection === 'back') return;
+
+    if (selection === 'reset') {
+      const approved = take(
+        await confirm({
+          message: 'Reset all Relay settings to their defaults?',
+          signal,
+          initialValue: false,
+        }),
+      );
+
+      if (approved === undefined) return;
+
+      if (approved === true) {
+        await settings.update(DEFAULT_RELAY_SETTINGS);
+        note(`Defaults restored. Settings file: ${settings.path}`, 'Settings reset');
+      }
+
+      continue;
+    }
+
+    if (selection === 'global' || selection === 'provider') {
+      const isGlobal = selection === 'global';
+      const currentValue = isGlobal
+        ? current.sync.maxConcurrentBoards
+        : current.sync.maxConcurrentPerProvider;
+      const values = isGlobal ? [1, 2, 4, 8, 12, 16, 24, 32] : [1, 2, 3, 4, 6, 8];
+      const chosen = take(
+        await select({
+          message: isGlobal ? 'Maximum boards syncing concurrently' : 'Maximum boards per provider',
+          signal,
+          options: values.map((value) => ({
+            value: String(value),
+            label: `${value}${value === currentValue ? ' · current' : ''}`,
+          })),
+        }),
+      );
+
+      if (chosen === undefined) return;
+
+      const value = Number(chosen);
+
+      await settings.update({
+        ...current,
+        sync: isGlobal
+          ? { ...current.sync, maxConcurrentBoards: value }
+          : { ...current.sync, maxConcurrentPerProvider: value },
+      });
+      note(
+        'Saved. Restart Relay to apply concurrency changes to the running sync engine.',
+        'Settings updated',
+      );
+      continue;
+    }
+
+    if (selection === 'catalog') {
+      const chosen = take(
+        await select({
+          message: 'When should Relay refresh source catalogs?',
+          signal,
+          options: [
+            {
+              value: 'ask',
+              label: `Ask every time${current.automation.catalogRefresh === 'ask' ? ' · current' : ''}`,
+              hint: 'Recommended',
+            },
+            {
+              value: 'automatic',
+              label: `Automatically refresh${current.automation.catalogRefresh === 'automatic' ? ' · current' : ''}`,
+            },
+            {
+              value: 'manual',
+              label: `Never download automatically${current.automation.catalogRefresh === 'manual' ? ' · current' : ''}`,
+            },
+          ],
+        }),
+      );
+
+      if (chosen === undefined) return;
+
+      await settings.update({
+        ...current,
+        automation: {
+          ...current.automation,
+          catalogRefresh: chosen as RelaySettings['automation']['catalogRefresh'],
+        },
+      });
+      continue;
+    }
+
+    if (selection === 'progress') {
+      await settings.update({
+        ...current,
+        terminal: { ...current.terminal, showProgress: !current.terminal.showProgress },
+      });
+      continue;
+    }
+
+    if (selection === 'diagnostics') {
+      await settings.update({
+        ...current,
+        terminal: {
+          ...current.terminal,
+          verboseDiagnostics: !current.terminal.verboseDiagnostics,
+        },
+      });
+      note(
+        'Verbose diagnostics preference applies when Relay is started again.',
+        'Settings updated',
+      );
+    }
   }
 }
 
@@ -1027,7 +1191,11 @@ async function loadAllBoards(application: RelayApplication): Promise<BoardRecord
   return boards;
 }
 
-async function showHome(application: RelayApplication, signal: AbortSignal): Promise<void> {
+async function showHome(
+  application: RelayApplication,
+  signal: AbortSignal,
+  settings: RelaySettingsStore,
+): Promise<void> {
   intro('Relay');
 
   while (!signal.aborted) {
@@ -1036,7 +1204,8 @@ async function showHome(application: RelayApplication, signal: AbortSignal): Pro
     const indexedJobs = boards.reduce((total, board) => total + (board.jobCount ?? 0), 0);
 
     note(
-      `${boards.length} connected boards · ${verified.length} verified · ${indexedJobs.toLocaleString('en-US')} indexed listings`,
+      `${boards.length} connected boards · ${verified.length} verified · ${indexedJobs.toLocaleString('en-US')} indexed listings\n` +
+        `Sync concurrency · ${settings.current.sync.maxConcurrentBoards} global · ${settings.current.sync.maxConcurrentPerProvider} per provider`,
       'Local workspace',
     );
 
@@ -1049,6 +1218,7 @@ async function showHome(application: RelayApplication, signal: AbortSignal): Pro
           { value: 'sync', label: 'Sync verified boards', hint: `${verified.length} verified` },
           { value: 'search', label: 'Search jobs' },
           { value: 'boards', label: 'Inspect connected boards' },
+          { value: 'settings', label: 'Settings', hint: 'Performance, automation and terminal' },
           { value: 'exit', label: 'Exit' },
         ],
       }),
@@ -1057,7 +1227,7 @@ async function showHome(application: RelayApplication, signal: AbortSignal): Pro
     if (action === undefined || action === 'exit') break;
 
     if (action === 'connect') {
-      await connectCompanies(application, { signal });
+      await connectCompanies(application, { signal, settings });
 
       if (process.exitCode === 130) break;
 
@@ -1080,7 +1250,14 @@ async function showHome(application: RelayApplication, signal: AbortSignal): Pro
 
       if (process.exitCode === 130) break;
 
-      if (approved === true) await syncAllVerifiedBoards(application, signal, verified.length);
+      if (approved === true) {
+        await syncAllVerifiedBoards(
+          application,
+          signal,
+          verified.length,
+          settings.current.terminal.showProgress,
+        );
+      }
 
       continue;
     }
@@ -1163,6 +1340,14 @@ async function showHome(application: RelayApplication, signal: AbortSignal): Pro
       continue;
     }
 
+    if (action === 'settings') {
+      await showSettingsMenu(settings, signal);
+
+      if (process.exitCode === 130) break;
+
+      continue;
+    }
+
     if (action === 'boards') {
       let offset = 0;
 
@@ -1212,5 +1397,5 @@ export async function runInteractiveCli(
     return;
   }
 
-  await showHome(application, options.signal);
+  await showHome(application, options.signal, options.settings);
 }

@@ -119,6 +119,7 @@ Start the interactive workspace after initialization and starting the stack:
 pnpm relay init
 pnpm stack:up
 pnpm relay
+pnpm relay settings
 ```
 
 The Clack-powered workspace connects companies, synchronizes verified boards, searches collected jobs, and inspects connected boards. Company resolution uses provider catalogs, normalized company names, native board IDs, and explicit `provider:board-id` aliases. Ambiguous aliases are surfaced for selection rather than guessed.
@@ -134,7 +135,7 @@ pnpm relay sync verified --json
 pnpm relay jobs search "staff software engineer" --country-code US
 ```
 
-Use `pnpm relay --help` for the complete command reference. Sourcing, registry import/export, and company enrichment workflows are described in [Source registry](docs/source-registry.md) and [Local development](docs/local-development.md).
+Use `pnpm relay --help` for the complete command reference. The interactive workspace includes persistent settings for sync concurrency, catalog refresh behaviour, progress display, and diagnostics. Settings are stored at `${XDG_CONFIG_HOME:-~/.config}/relay/settings.json`; `pnpm relay settings` opens the settings menu without requiring a database connection. Sourcing, registry import/export, and company enrichment workflows are described in [Source registry](docs/source-registry.md) and [Local development](docs/local-development.md).
 
 ## Engineering and verification
 
