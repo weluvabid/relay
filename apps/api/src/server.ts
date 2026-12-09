@@ -1,7 +1,13 @@
 import underPressure from '@fastify/under-pressure';
+import swagger from '@fastify/swagger';
 import Fastify from 'fastify';
 import type { FastifyServerOptions } from 'fastify';
-import { serializerCompiler, validatorCompiler } from '@fastify/type-provider-zod';
+import {
+  jsonSchemaTransform,
+  jsonSchemaTransformObject,
+  serializerCompiler,
+  validatorCompiler,
+} from '@fastify/type-provider-zod';
 import type { RelayApplication } from '@relay/application';
 import { RELAY_FASTIFY_REDACTION_PATHS, RELAY_REDACTION_CENSOR } from '@relay/observability';
 
@@ -94,40 +100,59 @@ export function createApiServer(application: RelayApplication, options: ApiServe
     }),
   );
 
-  const metrics = registerApiMetrics(server);
-
-  registerApiRoutes(server, application, metrics);
-  registerWebhookRoutes(server, application);
-
-  server.get('/health/live', { config: { pressureHandler: () => undefined } }, async () => ({
-    status: 'ok' as const,
-  }));
-  server.get('/health/ready', async (_request, reply) => {
-    try {
-      await readinessCheck?.();
-
-      return { status: 'ok' as const };
-    } catch (error) {
-      server.log.warn({ err: error }, 'API readiness check failed');
-
-      return reply.code(503).send({ status: 'unavailable' as const });
-    }
+  server.register(swagger, {
+    openapi: {
+      info: {
+        title: 'Relay API',
+        description:
+          'REST API for ATS board discovery, job ingestion, search, and webhook delivery.',
+        version: '0.1.0',
+      },
+    },
+    transform: jsonSchemaTransform,
+    transformObject: jsonSchemaTransformObject,
   });
 
+  server.get('/openapi.json', async () => server.swagger());
+
+  const metrics = registerApiMetrics(server);
   const yoga = createGraphQLHandler(
     application,
     metrics.recordSyncOutcome,
     metrics.recordSyncDuration,
   );
 
-  server.route({
-    url: yoga.graphqlEndpoint,
-    method: ['GET', 'POST', 'OPTIONS'],
-    handler: (request, reply) =>
-      yoga.handleNodeRequestAndResponse(request, reply, {
-        req: request,
-        reply,
-      }),
+  // @fastify/swagger observes routes through its onRoute hook. Register the
+  // application routes in a subsequent plugin so that hook is installed
+  // before Fastify registers any schema-bearing routes.
+  server.register(async (apiServer) => {
+    registerApiRoutes(apiServer, application, metrics);
+    registerWebhookRoutes(apiServer, application);
+
+    apiServer.get('/health/live', { config: { pressureHandler: () => undefined } }, async () => ({
+      status: 'ok' as const,
+    }));
+    apiServer.get('/health/ready', async (_request, reply) => {
+      try {
+        await readinessCheck?.();
+
+        return { status: 'ok' as const };
+      } catch (error) {
+        apiServer.log.warn({ err: error }, 'API readiness check failed');
+
+        return reply.code(503).send({ status: 'unavailable' as const });
+      }
+    });
+
+    apiServer.route({
+      url: yoga.graphqlEndpoint,
+      method: ['GET', 'POST', 'OPTIONS'],
+      handler: (request, reply) =>
+        yoga.handleNodeRequestAndResponse(request, reply, {
+          req: request,
+          reply,
+        }),
+    });
   });
 
   return server;

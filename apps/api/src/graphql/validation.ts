@@ -1,10 +1,7 @@
 import { GraphQLError } from 'graphql';
 import { HttpUrlSchema, NonBlankStringSchema } from '@relay/domain';
 import { DiscoveryCandidateSchema, DiscoveryMetadataSchema } from '@relay/discovery';
-import type {
-  DiscoveryCandidate,
-  DiscoveryMetadataInput as DiscoveryMetadataSchemaInput,
-} from '@relay/discovery';
+import type { DiscoveryCandidate } from '@relay/discovery';
 import { WebhookSubscriptionInputSchema, WebhookSubscriptionUpdateSchema } from '@relay/events';
 
 import { JobSearchQuerySchema } from '../schemas.ts';
@@ -15,13 +12,6 @@ import {
   normalizePageLimit,
   normalizePageOffset,
 } from '../shared/index.ts';
-
-type NullableGraphQLOptionals<T> = {
-  readonly [Key in keyof T]: Pick<T, Key> extends Required<Pick<T, Key>> ? T[Key] : T[Key] | null;
-};
-
-export type DiscoveryMetadataInput = NullableGraphQLOptionals<DiscoveryMetadataSchemaInput> | null;
-export type DiscoveryCandidateInput = NullableGraphQLOptionals<DiscoveryCandidate>;
 
 export function validateJobSearchInput(input: unknown) {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
@@ -102,7 +92,7 @@ export function normalizeOffset(value?: number | null): number {
   }
 }
 
-export function normalizeMetadata(metadata?: DiscoveryMetadataInput) {
+export function normalizeMetadata(metadata?: unknown) {
   if (metadata === undefined) {
     return {};
   }
@@ -148,7 +138,7 @@ export function validateNonBlankString(value: string, field: string): string {
   return result.data;
 }
 
-export function normalizeCandidate(candidate: DiscoveryCandidateInput): DiscoveryCandidate {
+export function normalizeCandidate(candidate: unknown): DiscoveryCandidate {
   const result = DiscoveryCandidateSchema.safeParse(candidate);
 
   if (!result.success) {

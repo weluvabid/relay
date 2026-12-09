@@ -32,6 +32,7 @@ export default tseslint.config(
       '**/test-results/**',
       '**/*.tsbuildinfo',
       '**/.eslintcache',
+      '**/graphql/generated.ts',
     ],
   },
   eslint.configs.recommended,

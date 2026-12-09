@@ -18,3 +18,5 @@ test-results/
 
 # Generated dependency lockfile
 pnpm-lock.yaml
+apps/api/src/graphql/schema.graphql
+apps/api/src/graphql/generated.ts

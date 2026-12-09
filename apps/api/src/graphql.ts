@@ -3,17 +3,16 @@ import { createSchema, createYoga } from 'graphql-yoga';
 import { GraphQLError, GraphQLScalarType, valueFromASTUntyped } from 'graphql';
 import type { ValidationRule } from 'graphql';
 
+import type { Resolvers } from './graphql/generated.ts';
+import type { RelayEventType as DomainRelayEventType } from '@relay/events';
+
 import { typeDefs } from './graphql/schema.ts';
-import type { BoardStatus } from '@relay/discovery';
-import type { ATSProvider } from '@relay/domain';
-import type { JobSearchFilter, SyncRunStatus } from '@relay/ingestion';
-import type { RelayEventType } from '@relay/events';
+import type { JobSearchFilter } from '@relay/ingestion';
 import type { RelayApplication } from '@relay/application';
 import { createRequestSignal, isNullish, pageResponse } from './shared/index.ts';
 import { requireWebhooks } from './graphql/context.ts';
 import { createGraphQLCostValidationRule } from './graphql/complexity.ts';
 import type { GraphQLContext } from './graphql/context.ts';
-import type { DiscoveryCandidateInput, DiscoveryMetadataInput } from './graphql/validation.ts';
 import {
   assertBatchSize,
   normalizeCandidate,
@@ -27,94 +26,28 @@ import {
   validateWebhookUpdate,
 } from './graphql/validation.ts';
 
+// GraphQL enum names are mapped to the domain event strings used by Relay.
+// The generated schema types describe the public GraphQL enum values, while
+// this resolver deliberately translates them to the internal event contract.
+const relayEventTypeResolver = {
+  JOB_CREATED: 'job.created',
+  JOB_UPDATED: 'job.updated',
+  BOARD_VERIFIED: 'board.verified',
+  BOARD_DEACTIVATED: 'board.deactivated',
+  SYNC_COMPLETED: 'sync.completed',
+  SYNC_FAILED: 'sync.failed',
+  SYNC_CANCELLED: 'sync.cancelled',
+} as const;
+
+// GraphQL enum coercion runs this resolver before field resolvers execute.
+function toDomainEventTypes(values: readonly string[]): readonly DomainRelayEventType[] {
+  return values as readonly DomainRelayEventType[];
+}
+
 type GraphQLServerContext = {
   readonly req: FastifyRequest;
   readonly reply: FastifyReply;
 };
-
-interface PaginationArgs {
-  readonly limit?: number | null;
-  readonly offset?: number | null;
-}
-
-interface SourceFilterArgs extends PaginationArgs {
-  readonly provider?: ATSProvider | null;
-}
-
-interface BoardFilterArgs extends PaginationArgs {
-  readonly provider?: ATSProvider | null;
-  readonly status?: BoardStatus | null;
-}
-
-interface JobFilterArgs extends PaginationArgs {
-  readonly provider?: ATSProvider | null;
-  readonly boardId?: string | null;
-}
-
-interface JobSearchArgs {
-  readonly input: unknown;
-}
-
-interface SyncRunFilterArgs extends JobFilterArgs {
-  readonly status?: SyncRunStatus | null;
-}
-
-interface DiscoverBoardArgs {
-  readonly url: string;
-  readonly metadata?: DiscoveryMetadataInput;
-}
-
-interface DiscoverBoardsArgs {
-  readonly urls: readonly string[];
-  readonly metadata?: DiscoveryMetadataInput;
-}
-
-interface ImportBoardsArgs {
-  readonly candidates: readonly DiscoveryCandidateInput[];
-}
-
-interface BoardKeyArgs {
-  readonly provider: ATSProvider;
-  readonly boardId: string;
-}
-
-interface SyncRunArgs {
-  readonly runId: string;
-}
-
-interface WebhookArgs {
-  readonly id: string;
-}
-
-type WebhookListArgs = PaginationArgs;
-
-interface CreateWebhookArgs {
-  readonly input: {
-    readonly url: string;
-    readonly description?: string | null;
-    readonly eventTypes: readonly RelayEventType[];
-    readonly enabled?: boolean | null;
-  };
-}
-
-interface UpdateWebhookArgs {
-  readonly id: string;
-  readonly input: {
-    readonly url?: string | null;
-    readonly description?: string | null;
-    readonly eventTypes?: readonly RelayEventType[] | null;
-    readonly enabled?: boolean | null;
-  };
-}
-
-interface WebhookDeliveryListArgs extends PaginationArgs {
-  readonly id: string;
-}
-
-interface WebhookDeliveryAttemptListArgs extends PaginationArgs {
-  readonly subscriptionId: string;
-  readonly deliveryId: string;
-}
 
 export function createGraphQLHandler(
   application: RelayApplication,
@@ -134,23 +67,15 @@ export function createGraphQLHandler(
         parseValue: (value: unknown) => value,
         parseLiteral: (ast) => valueFromASTUntyped(ast),
       }),
-      RelayEventType: {
-        JOB_CREATED: 'job.created',
-        JOB_UPDATED: 'job.updated',
-        BOARD_VERIFIED: 'board.verified',
-        BOARD_DEACTIVATED: 'board.deactivated',
-        SYNC_COMPLETED: 'sync.completed',
-        SYNC_FAILED: 'sync.failed',
-        SYNC_CANCELLED: 'sync.cancelled',
-      },
+      RelayEventType: relayEventTypeResolver,
       Query: {
         health: () => ({ status: 'ok' }),
-        board: (_parent: unknown, args: BoardKeyArgs, context: GraphQLContext) =>
+        board: (_parent: unknown, args, context: GraphQLContext) =>
           context.application.boards.getBoard(
             args.provider,
             validateNonBlankString(args.boardId, 'boardId'),
           ),
-        boards: async (_parent: unknown, args: BoardFilterArgs, context: GraphQLContext) => {
+        boards: async (_parent: unknown, args, context: GraphQLContext) => {
           const limit = normalizeLimit(args.limit);
           const offset = normalizeOffset(args.offset);
           const rows = await context.application.boards.listBoards({
@@ -162,7 +87,7 @@ export function createGraphQLHandler(
 
           return pageResponse(rows, limit, offset);
         },
-        sources: async (_parent: unknown, args: SourceFilterArgs, context: GraphQLContext) => {
+        sources: async (_parent: unknown, args, context: GraphQLContext) => {
           const limit = normalizeLimit(args.limit);
           const offset = normalizeOffset(args.offset);
           const rows = await context.application.boards.listSources({
@@ -173,7 +98,7 @@ export function createGraphQLHandler(
 
           return pageResponse(rows, limit, offset);
         },
-        jobs: async (_parent: unknown, args: JobFilterArgs, context: GraphQLContext) => {
+        jobs: async (_parent: unknown, args, context: GraphQLContext) => {
           const limit = normalizeLimit(args.limit);
           const offset = normalizeOffset(args.offset);
           const rows = await context.application.jobs.listJobs({
@@ -185,7 +110,7 @@ export function createGraphQLHandler(
 
           return pageResponse(rows, limit, offset);
         },
-        searchJobs: async (_parent: unknown, args: JobSearchArgs, context: GraphQLContext) => {
+        searchJobs: async (_parent: unknown, args, context: GraphQLContext) => {
           const filter = validateJobSearchInput(args.input);
           const searchFilter: JobSearchFilter = {
             query: filter.query,
@@ -225,9 +150,9 @@ export function createGraphQLHandler(
             throw error;
           }
         },
-        syncRun: (_parent: unknown, args: SyncRunArgs, context: GraphQLContext) =>
+        syncRun: (_parent: unknown, args, context: GraphQLContext) =>
           context.application.jobs.getSyncRun(validateNonBlankString(args.runId, 'runId')),
-        syncRuns: async (_parent: unknown, args: SyncRunFilterArgs, context: GraphQLContext) => {
+        syncRuns: async (_parent: unknown, args, context: GraphQLContext) => {
           const limit = normalizeLimit(args.limit);
           const offset = normalizeOffset(args.offset);
           const rows = await context.application.jobs.listSyncRuns({
@@ -240,20 +165,16 @@ export function createGraphQLHandler(
 
           return pageResponse(rows, limit, offset);
         },
-        webhook: (_parent: unknown, args: WebhookArgs, context: GraphQLContext) =>
+        webhook: (_parent: unknown, args, context: GraphQLContext) =>
           requireWebhooks(context).get(validateNonBlankString(args.id, 'id')),
-        webhooks: async (_parent: unknown, args: WebhookListArgs, context: GraphQLContext) => {
+        webhooks: async (_parent: unknown, args, context: GraphQLContext) => {
           const limit = normalizeLimit(args.limit);
           const offset = normalizeOffset(args.offset);
           const rows = await requireWebhooks(context).list(limit + 1, offset);
 
           return pageResponse(rows, limit, offset);
         },
-        webhookDeliveries: async (
-          _parent: unknown,
-          args: WebhookDeliveryListArgs,
-          context: GraphQLContext,
-        ) => {
+        webhookDeliveries: async (_parent: unknown, args, context: GraphQLContext) => {
           const limit = normalizeLimit(args.limit);
           const offset = normalizeOffset(args.offset);
           const id = validateNonBlankString(args.id, 'id');
@@ -270,11 +191,7 @@ export function createGraphQLHandler(
 
           return pageResponse(rows, limit, offset);
         },
-        webhookDeliveryAttempts: async (
-          _parent: unknown,
-          args: WebhookDeliveryAttemptListArgs,
-          context: GraphQLContext,
-        ) => {
+        webhookDeliveryAttempts: async (_parent: unknown, args, context: GraphQLContext) => {
           const limit = normalizeLimit(args.limit);
           const offset = normalizeOffset(args.offset);
           const subscriptionId = validateNonBlankString(args.subscriptionId, 'subscriptionId');
@@ -294,16 +211,12 @@ export function createGraphQLHandler(
         },
       },
       Mutation: {
-        discoverBoard: async (_parent: unknown, args: DiscoverBoardArgs, context: GraphQLContext) =>
+        discoverBoard: async (_parent: unknown, args, context: GraphQLContext) =>
           context.application.boards.discoverUrl(
             validateHttpUrl(args.url),
             normalizeMetadata(args.metadata),
           ),
-        discoverBoards: async (
-          _parent: unknown,
-          args: DiscoverBoardsArgs,
-          context: GraphQLContext,
-        ) => {
+        discoverBoards: async (_parent: unknown, args, context: GraphQLContext) => {
           assertBatchSize(args.urls.length, 'urls');
 
           return context.application.boards.discoverMany(
@@ -311,14 +224,14 @@ export function createGraphQLHandler(
             normalizeMetadata(args.metadata),
           );
         },
-        importBoards: async (_parent: unknown, args: ImportBoardsArgs, context: GraphQLContext) => {
+        importBoards: async (_parent: unknown, args, context: GraphQLContext) => {
           assertBatchSize(args.candidates.length, 'candidates');
 
           return context.application.boards.importCandidates(
             args.candidates.map(normalizeCandidate),
           );
         },
-        verifyBoard: async (_parent: unknown, args: BoardKeyArgs, context: GraphQLContext) => {
+        verifyBoard: async (_parent: unknown, args, context: GraphQLContext) => {
           const boardId = validateNonBlankString(args.boardId, 'boardId');
           const board = await context.application.boards.getBoard(args.provider, boardId);
 
@@ -333,7 +246,7 @@ export function createGraphQLHandler(
             requestId: context.requestId,
           });
         },
-        syncBoard: async (_parent: unknown, args: BoardKeyArgs, context: GraphQLContext) => {
+        syncBoard: async (_parent: unknown, args, context: GraphQLContext) => {
           const boardId = validateNonBlankString(args.boardId, 'boardId');
           const board = await context.application.boards.getBoard(args.provider, boardId);
 
@@ -354,11 +267,7 @@ export function createGraphQLHandler(
 
           return result;
         },
-        syncVerifiedBoards: async (
-          _parent: unknown,
-          _args: Record<string, never>,
-          context: GraphQLContext,
-        ) => {
+        syncVerifiedBoards: async (_parent: unknown, _args, context: GraphQLContext) => {
           const startedAt = performance.now();
           const results = await context.application.jobs.syncVerifiedBoards(context.signal);
 
@@ -370,15 +279,11 @@ export function createGraphQLHandler(
 
           return results;
         },
-        createWebhook: async (
-          _parent: unknown,
-          args: CreateWebhookArgs,
-          context: GraphQLContext,
-        ) => {
+        createWebhook: async (_parent: unknown, args, context: GraphQLContext) => {
           const input = validateWebhookInput({
             url: validateHttpUrl(args.input.url),
             ...(isNullish(args.input.description) ? {} : { description: args.input.description }),
-            eventTypes: args.input.eventTypes,
+            eventTypes: toDomainEventTypes(args.input.eventTypes),
             ...(isNullish(args.input.enabled) ? {} : { enabled: args.input.enabled }),
           });
           const created = await requireWebhooks(context).create(input);
@@ -386,17 +291,15 @@ export function createGraphQLHandler(
 
           return { secret, subscription };
         },
-        updateWebhook: async (
-          _parent: unknown,
-          args: UpdateWebhookArgs,
-          context: GraphQLContext,
-        ) => {
+        updateWebhook: async (_parent: unknown, args, context: GraphQLContext) => {
           const input = validateWebhookUpdate({
             ...(isNullish(args.input.url) ? {} : { url: validateHttpUrl(args.input.url) }),
             ...(args.input.description === undefined
               ? {}
               : { description: args.input.description }),
-            ...(isNullish(args.input.eventTypes) ? {} : { eventTypes: args.input.eventTypes }),
+            ...(isNullish(args.input.eventTypes)
+              ? {}
+              : { eventTypes: toDomainEventTypes(args.input.eventTypes) }),
             ...(isNullish(args.input.enabled) ? {} : { enabled: args.input.enabled }),
           });
           const updated = await requireWebhooks(context).update(
@@ -412,7 +315,7 @@ export function createGraphQLHandler(
 
           return updated;
         },
-        revokeWebhook: async (_parent: unknown, args: WebhookArgs, context: GraphQLContext) => {
+        revokeWebhook: async (_parent: unknown, args, context: GraphQLContext) => {
           const revoked = await requireWebhooks(context).revoke(
             validateNonBlankString(args.id, 'id'),
           );
@@ -426,6 +329,8 @@ export function createGraphQLHandler(
           return true;
         },
       },
+    } satisfies Resolvers<GraphQLServerContext & GraphQLContext> & {
+      RelayEventType: typeof relayEventTypeResolver;
     },
   });
 

@@ -10,7 +10,7 @@
     "pnpm": ">=12.27.0 <13"
   },
   "scripts": {
-    "check": "pnpm test:coverage && pnpm typecheck && pnpm lint && pnpm format:check && pnpm architecture:check",
+    "check": "pnpm api:contracts:check && pnpm test:coverage && pnpm typecheck && pnpm lint && pnpm format:check && pnpm architecture:check",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint . --max-warnings 0",
@@ -47,7 +47,9 @@
     "architecture:check": "node scripts/check-architecture.mjs",
     "test:load": "node scripts/test-load.mjs",
     "relay:audit-normalization": "node --env-file-if-exists=.env scripts/audit-adapter-normalization.mjs",
-    "test:normalization-audit": "node --test scripts/audit-adapter-normalization.test.mjs"
+    "test:normalization-audit": "node --test scripts/audit-adapter-normalization.test.mjs",
+    "api:contracts": "pnpm --filter @relay/api graphql:codegen",
+    "api:contracts:check": "pnpm --filter @relay/api graphql:check"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

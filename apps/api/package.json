@@ -4,24 +4,35 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@fastify/swagger": "9.9.5",
     "@fastify/type-provider-zod": "1.0.3",
     "@fastify/under-pressure": "9.2.1",
     "@prometheus-io/client": "0.16.1",
+    "@relay/adapter-catalog": "workspace:*",
     "@relay/adapter-sdk": "workspace:*",
     "@relay/application": "workspace:*",
     "@relay/discovery": "workspace:*",
     "@relay/domain": "workspace:*",
     "@relay/events": "workspace:*",
     "@relay/ingestion": "workspace:*",
+    "@relay/observability": "workspace:*",
     "@relay/persistence": "workspace:*",
     "fastify": "5.12.8",
     "graphql": "17.1.0",
     "graphql-yoga": "6.1.1",
-    "zod": "4.6.7",
-    "@relay/adapter-catalog": "workspace:*",
-    "@relay/observability": "workspace:*"
+    "zod": "4.6.7"
   },
   "exports": {
     ".": "./src/index.ts"
+  },
+  "scripts": {
+    "graphql:schema": "node scripts/generate-graphql-schema.mjs",
+    "graphql:codegen": "pnpm graphql:schema && graphql-codegen --config codegen.yml",
+    "graphql:check": "node scripts/generate-graphql-schema.mjs --check && graphql-codegen --config codegen.yml --check"
+  },
+  "devDependencies": {
+    "@graphql-codegen/cli": "8.0.0",
+    "@graphql-codegen/typescript": "7.0.1",
+    "@graphql-codegen/typescript-resolvers": "7.0.1"
   }
 }

@@ -27,6 +27,9 @@ export interface WebhookSubscription {
   readonly updatedAt: string;
 }
 
+/** Domain model used by GraphQL resolver mappings. */
+export type WebhookSubscriptionModel = WebhookSubscription;
+
 export const WebhookDestinationUrlSchema = HttpUrlSchema.refine(
   (value) => URL.canParse(value) && new URL(value).protocol === 'https:',
   { error: 'Webhook destination must use HTTPS' },

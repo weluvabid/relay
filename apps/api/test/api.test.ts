@@ -87,6 +87,40 @@ async function createTestServer(
   return { application, server };
 }
 
+await test('OpenAPI document is generated from registered Zod REST route schemas and remains public', async () => {
+  const token = 'relay-test-token-with-at-least-32-characters';
+  const { server } = await createTestServer([], undefined, token);
+
+  try {
+    const response = await server.inject({ method: 'GET', url: '/openapi.json' });
+
+    assert.equal(response.statusCode, 200);
+
+    const document = response.json() as {
+      openapi: string;
+      info: { title: string; version: string };
+      paths: Record<
+        string,
+        Record<string, { parameters?: Array<{ name: string; in: string; required?: boolean }> }>
+      >;
+    };
+
+    assert.match(document.openapi, /^3\./u);
+    assert.equal(document.info.title, 'Relay API');
+    assert.equal(document.info.version, '0.1.0');
+    assert.ok(document.paths['/v1/boards']);
+    assert.ok(document.paths['/v1/jobs/search']);
+    assert.ok(document.paths['/v1/boards/{provider}/{boardId}']);
+    assert.ok(
+      document.paths['/v1/jobs/search']?.get?.parameters?.some(
+        (parameter) => parameter.name === 'query' && parameter.in === 'query' && parameter.required,
+      ),
+    );
+  } finally {
+    await server.close();
+  }
+});
+
 await test('API bearer authentication protects application and metrics routes while health stays public', async () => {
   const token = 'relay-test-token-with-at-least-32-characters';
   const { server } = await createTestServer([], undefined, token);

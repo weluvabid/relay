@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 
-const PUBLIC_PATHS = new Set(['/health/live', '/health/ready']);
+const PUBLIC_PATHS = new Set(['/health/live', '/health/ready', '/openapi.json']);
 
 export function isLoopbackHost(host: string): boolean {
   const trimmedHost = host.trim().toLowerCase();
