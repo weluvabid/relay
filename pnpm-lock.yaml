@@ -395,8 +395,8 @@ importers:
         specifier: 9.9.5
         version: 9.9.5(supports-color@7.2.0)
       '@fastify/type-provider-zod':
-        specifier: 1.0.3
-        version: 1.0.3(@fastify/swagger@9.9.5(supports-color@7.2.0))(fastify@5.12.8)(openapi-types@12.1.3)(zod@4.6.7)
+        specifier: 1.0.4
+        version: 1.0.4(@fastify/swagger@9.9.5(supports-color@7.2.0))(fastify@5.12.8)(openapi-types@12.1.3)(zod@4.6.7)
       '@fastify/under-pressure':
         specifier: 9.2.1
         version: 9.2.1
@@ -939,8 +939,8 @@ packages:
   '@fastify/swagger@9.9.5':
     resolution: {integrity: sha512-2X/MXoTv3Jhxegju9DwjOTKcDT86q0SDPIuuZDx9DHfRsHzpVfxVIXzP73X+qcEA1j7N+k7Cm95h9esGy/oBgA==}
 
-  '@fastify/type-provider-zod@1.0.3':
-    resolution: {integrity: sha512-2LcT3GB78MX57GPDHBeFgn4jCYG5aRSHY9NQ8nn0gpJ5QkSDom3WNuddPfxNWA+oez+YaUJioIuYx5zvbNjNeQ==}
+  '@fastify/type-provider-zod@1.0.4':
+    resolution: {integrity: sha512-SYLcTI+vcLqFTfXxFo/FRiJC6VbI2LFn+dZizHQX8WrRfPnCzm2XCLC/TC69RRIrm7u9Bz8AvH4vS68P79N5MA==}
     peerDependencies:
       '@fastify/swagger': '>=9.5.1'
       fastify: ^5.5.0
@@ -3397,7 +3397,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@fastify/type-provider-zod@1.0.3(@fastify/swagger@9.9.5(supports-color@7.2.0))(fastify@5.12.8)(openapi-types@12.1.3)(zod@4.6.7)':
+  '@fastify/type-provider-zod@1.0.4(@fastify/swagger@9.9.5(supports-color@7.2.0))(fastify@5.12.8)(openapi-types@12.1.3)(zod@4.6.7)':
     dependencies:
       '@fastify/error': 4.3.0
       '@fastify/swagger': 9.9.5(supports-color@7.2.0)
