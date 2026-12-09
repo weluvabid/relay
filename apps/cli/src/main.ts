@@ -39,6 +39,8 @@ import { writeResult } from './output.ts';
 import type { CliInvocation } from './arguments.ts';
 import {
   CliError,
+  boardNotFoundError,
+  getSyncExitCode,
   parseJsonStatus,
   parseLimit,
   parseOffset,
@@ -737,7 +739,7 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       const board = await application.boards.getBoard(parseProvider(providerValue), boardId);
 
       if (board === undefined) {
-        throw new CliError('Board was not found', 'BOARD_NOT_FOUND', 3);
+        throw boardNotFoundError(providerValue, boardId);
       }
 
       return board;
@@ -762,7 +764,7 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       const board = await application.boards.getBoard(provider, boardId);
 
       if (board === undefined) {
-        throw new CliError('Board was not found', 'BOARD_NOT_FOUND', 3);
+        throw boardNotFoundError(providerValue, boardId);
       }
 
       return application.boards.verifyBoard(provider, boardId, {
@@ -1022,7 +1024,7 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       const board = await application.boards.getBoard(provider, boardId);
 
       if (board === undefined) {
-        throw new CliError('Board was not found', 'BOARD_NOT_FOUND', 3);
+        throw boardNotFoundError(providerValue, boardId);
       }
 
       return application.jobs.syncBoard({ provider, boardId }, abortController.signal);
@@ -1154,6 +1156,14 @@ async function main(): Promise<void> {
 
     if (invocation.command !== undefined && invocation.command !== 'add') {
       writeResult(result, invocation.json);
+    }
+
+    if (invocation.command === 'sync') {
+      const syncExitCode = getSyncExitCode(result);
+
+      if (syncExitCode !== undefined) {
+        process.exitCode = syncExitCode;
+      }
     }
 
     if (interrupted) {

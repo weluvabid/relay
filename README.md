@@ -90,18 +90,24 @@ Provider endpoints, pagination, authentication, and normalization behavior are c
 
 Requirements: Node.js `26.14.0`, pnpm `12.27.0`, and Docker Compose.
 
+Install Relay from its source repository:
+
 ```sh
-pnpm install
+git clone https://github.com/weluvabid/relay.git
+cd relay
+pnpm install --frozen-lockfile
 pnpm relay init
-pnpm check
 pnpm stack:up
 ```
+
+Run `pnpm check` when you want to execute the full development quality gate. Relay currently ships its self-hosted runtime as container images; the CLI is run from the source checkout rather than through `pnpm dlx`.
 
 `pnpm relay init` creates `.env` from `.env.example`, generates independent webhook-encryption and search-cursor secrets, and refuses to overwrite an existing `.env`. Review the generated local defaults before starting the stack. The Compose stack starts PostgreSQL, applies migrations, then starts the API and worker. Use `pnpm relay init --yes` for non-interactive setup.
 
 - API readiness: `http://localhost:3000/health/ready`
 - API liveness: `http://localhost:3000/health/live`
 - Worker metrics: `worker:9464/metrics` on the Compose network
+- OpenAPI specification: [http://localhost:3000/openapi.json](http://localhost:3000/openapi.json), generated from the runtime REST schemas
 
 For host-run development, database setup, environment configuration, and test workflows, see [Local development](docs/local-development.md).
 

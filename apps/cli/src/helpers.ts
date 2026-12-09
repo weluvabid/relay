@@ -22,6 +22,35 @@ export class CliError extends Error {
   }
 }
 
+export function boardNotFoundError(provider: string, boardId: string): CliError {
+  return new CliError(
+    `Board ${provider}/${boardId} was not found. Run \`relay boards discover <career-board-url>\` to add it, or \`relay boards list --provider ${provider}\` to inspect known boards.`,
+    'BOARD_NOT_FOUND',
+    3,
+  );
+}
+
+export function getSyncExitCode(value: unknown): number | undefined {
+  const results = Array.isArray(value) ? value : [value];
+  let cancelled = false;
+
+  for (const result of results) {
+    if (typeof result !== 'object' || result === null || !('status' in result)) {
+      continue;
+    }
+
+    if (result.status === 'failed') {
+      return 1;
+    }
+
+    if (result.status === 'cancelled') {
+      cancelled = true;
+    }
+  }
+
+  return cancelled ? 130 : undefined;
+}
+
 export function requiredPositionals(invocation: CliInvocation, count: number): void {
   if (invocation.positionals.length !== count) {
     throw new CliError(
