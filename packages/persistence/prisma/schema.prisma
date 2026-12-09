@@ -212,7 +212,6 @@ model SyncRun {
 
   @@index([provider, boardId, startedAt(sort: Desc)])
   @@index([status, updatedAt])
-  @@index([completedAt])
   @@map("sync_runs")
 }
 
