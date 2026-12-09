@@ -184,14 +184,15 @@ Webhook destinations use HTTPS. DNS answers are classified with `ipaddr.js`; eve
 
 ## Verification model
 
-The frozen baseline is verified through complementary layers:
+The implementation is verified through complementary layers:
 
 - **Unit tests:** domain schemas, normalization utilities, async primitives, application behavior, API/CLI contracts, and worker logic.
 - **Adapter tests:** provider parsing, pagination, normalization, error mapping, and the shared readiness contract across nine adapters.
-- **PostgreSQL integration:** transaction boundaries, uniqueness, concurrent writes, sync fencing, snapshot reconciliation, recovery, search, outbox, and delivery leases.
+- **PostgreSQL integration:** transaction boundaries, uniqueness, concurrent writes, sync fencing, snapshot reconciliation, recovery, search, outbox, delivery leases, and query-plan regression checks.
 - **Normalization audit:** live provider captures replayed through the real adapters and compared field by field.
-- **TypeScript:** 26 project configurations.
+- **TypeScript:** 27 project configurations.
 - **Architecture check:** TypeScript-AST import analysis, package dependency rules, and cycle detection.
+- **Load and concurrency:** a 1,000-job ingestion/webhook workload verifies event counts, delivery completion, and the configured concurrency ceiling; independent-process tests exercise sync and delivery lease exclusivity.
 - **CI:** `pnpm check` followed by `pnpm security:audit`.
 
 This layered approach verifies provider contracts, application semantics, and database behavior independently, then exercises them together through the CI quality gate.

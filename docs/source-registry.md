@@ -14,7 +14,7 @@ A company can own several ATS sources. Display names and aliases remain descript
 
 `boardId` is Relay's canonical source identity. `providerBoardId` is the identifier passed to the provider adapter. They match for Ashby, Greenhouse, Lever, SmartRecruiters, Workable, Recruitee, Teamtailor, and Pinpoint.
 
-Workday uses a tenant-scoped Relay board ID in the form `workday~<tenant>~<site>`, while preserving the case-sensitive provider site ID in `providerBoardId`. Adapter requests receive the provider ID and complete tenant career-site URL. This keeps same-named sites in different Workday tenants distinct. The Workday adapter remains part of the frozen repository while further Workday work is on hold.
+Workday uses a tenant-scoped Relay board ID in the form `workday~<tenant>~<site>`, while preserving the case-sensitive provider site ID in `providerBoardId`. Adapter requests receive the provider ID and complete tenant career-site URL. This keeps same-named sites in different Workday tenants distinct.
 
 ## Provenance and verification
 

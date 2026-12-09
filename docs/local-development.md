@@ -108,17 +108,17 @@ pnpm check
 pnpm security:audit
 ```
 
-`pnpm check` is the CI quality gate. It runs coverage, TypeScript, lint, formatting, and architecture checks. The coverage stage prepares the isolated PostgreSQL test database, then executes every `*.test.ts` file under `packages`, `apps`, and `adapters` in one Node.js test-coverage session.
+`pnpm check` is the CI quality gate. It verifies generated API contracts, coverage, TypeScript, lint, formatting, and architecture checks. The coverage stage prepares the isolated PostgreSQL test database, then executes every `*.test.ts` file under `packages`, `apps`, and `adapters` in one Node.js test-coverage session.
 
 The focused commands are useful when debugging:
 
 - `pnpm test`: unit tests under packages and apps.
 - `pnpm test:adapters`: provider adapter tests and shared nine-provider readiness suite.
-- `pnpm test:integration`: PostgreSQL integration tests.
+- `pnpm test:integration`: PostgreSQL integration tests, including query-plan regression checks for search and queue/retention queries.
 - `pnpm test:all`: unit, adapter, and integration suites.
 - `pnpm test:adapters:live`: opt-in live provider smoke checks.
 - `pnpm test:normalization-audit`: deterministic tests for normalization audit logic.
-- `pnpm test:load`: 1,000-job ingestion and webhook outbox/delivery workload.
+- `pnpm test:load`: runs the PostgreSQL integration suite with `RELAY_LOAD_TEST=1`, enabling the 1,000-job ingestion and webhook-delivery workload with delivery concurrency assertions.
 
 ### PostgreSQL integration database
 
@@ -172,7 +172,7 @@ The CLI reads `.env` through Node's `--env-file-if-exists` support. Host-run pro
 ## Provider credentials
 
 - Teamtailor uses `TEAMTAILOR_API_TOKEN` and `TEAMTAILOR_REGION` (`eu`, `na`, or `au`).
-- Recruitee accepts `RECRUITEE_CAREERS_SITE_TOKEN`; configure it ahead of the documented 10 February 2027 authentication change.
+- Recruitee accepts `RECRUITEE_CAREERS_SITE_TOKEN`; configure it for boards that require Careers Site API authentication.
 
 Keep credentials in `.env` or a deployment secret manager.
 

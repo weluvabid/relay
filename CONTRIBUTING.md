@@ -26,11 +26,12 @@ pnpm security:audit
 
 `pnpm check` runs these stages in order:
 
-1. `pnpm test:coverage` — prepares the isolated PostgreSQL integration database, then runs every `*.test.ts` file across `packages`, `apps`, and `adapters` in one Node.js coverage session.
-2. `pnpm typecheck` — checks all 26 TypeScript projects, with four projects checked concurrently.
-3. `pnpm lint` — ESLint with zero warnings allowed.
-4. `pnpm format:check` — Prettier verification.
-5. `pnpm architecture:check` — TypeScript-AST import analysis, workspace dependency validation, and cycle detection.
+1. `pnpm api:contracts:check` — verifies generated GraphQL and OpenAPI contract artifacts.
+2. `pnpm test:coverage` — prepares the isolated PostgreSQL integration database, then runs every `*.test.ts` file across `packages`, `apps`, and `adapters` in one Node.js coverage session.
+3. `pnpm typecheck` — checks all 27 TypeScript projects, with four projects checked concurrently.
+4. `pnpm lint` — ESLint with zero warnings allowed.
+5. `pnpm format:check` — Prettier verification.
+6. `pnpm architecture:check` — TypeScript-AST import analysis, workspace dependency validation, and cycle detection.
 
 CI runs `pnpm check` followed by `pnpm security:audit`.
 
@@ -43,9 +44,10 @@ pnpm test:integration      # PostgreSQL integration tests
 pnpm test:all              # Unit, adapter, and integration suites
 pnpm test:adapters:live    # Opt-in live provider smoke checks
 pnpm test:normalization-audit
+pnpm test:load
 ```
 
-The live adapter runner requires `RELAY_LIVE=1` and configured `RELAY_LIVE_<PROVIDER>_BOARD_ID` values. Teamtailor requires its API token and region. Workday requires both a career-site URL and board ID. The normalization audit captures and replays seven configured providers; see [Normalization audit](docs/normalization-audit.md).
+`pnpm test:load` runs the PostgreSQL integration suite with `RELAY_LOAD_TEST=1`, enabling the 1,000-job ingestion and webhook-delivery workload. The live adapter runner requires `RELAY_LIVE=1` and configured `RELAY_LIVE_<PROVIDER>_BOARD_ID` values. Teamtailor requires its API token and region. Workday requires both a career-site URL and board ID. The normalization audit captures and replays seven configured providers; see [Normalization audit](docs/normalization-audit.md).
 
 ## Change guidelines
 

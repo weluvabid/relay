@@ -12,7 +12,7 @@ Relay contains nine provider adapters. Each adapter owns the provider's request 
 - **SmartRecruiters —** Posting API `/v1/companies/{company}/postings`; offset pagination. Listing records are enriched with detail requests at concurrency four.
 - **Teamtailor —** Public API `/v1/jobs`; cursor pagination through `links.next`. `TEAMTAILOR_REGION` selects `eu`, `na`, or `au`; one region is configured per Relay process.
 - **Workable —** Public widget `/api/v1/widget/accounts/{account}`; the observed widget response contains the published jobs array with `details=true`.
-- **Workday —** Career-site CXS `/wday/cxs/{tenant}/{site}/jobs`; offset pages of 20 followed by bounded posting-detail requests. Relay IDs are tenant- and site-scoped. Further Workday work is currently on hold.
+- **Workday —** Career-site CXS `/wday/cxs/{tenant}/{site}/jobs`; offset pages of 20 followed by bounded posting-detail requests. Relay IDs are tenant- and site-scoped.
 
 ## Shared adapter contract
 
@@ -62,7 +62,7 @@ The adapter uses the public widget response shape observed from careers pages. I
 
 ### Workday
 
-The CXS endpoint is the career site's browser-facing jobs interface. Relay preserves tenant casing for upstream requests, keeps the provider site identifier separately, and rewrites returned jobs to the tenant-scoped Relay board ID. Posting details are fetched with bounded concurrency. The adapter includes bounded facet partitioning and a versioned cursor for boards whose observed result count reaches the endpoint's 2,000-result query boundary. Workday implementation work remains on hold in the current delivery plan.
+The CXS endpoint is the career site's browser-facing jobs interface. Relay preserves tenant casing for upstream requests, keeps the provider site identifier separately, and rewrites returned jobs to the tenant-scoped Relay board ID. Posting details are fetched with bounded concurrency. The adapter includes bounded facet partitioning and a versioned cursor for boards whose observed result count reaches the endpoint's 2,000-result query boundary.
 
 ## Live adapter checks
 

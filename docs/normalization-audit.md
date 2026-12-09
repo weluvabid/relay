@@ -2,11 +2,11 @@
 
 The normalization audit compares provider source fields with the canonical `JobDraft` produced by Relay's real adapter implementation.
 
-The live capture set in the frozen baseline contains seven providers: Ashby, Greenhouse, Lever, Pinpoint, Recruitee, SmartRecruiters, and Workable. Teamtailor uses customer credentials and a region configuration; Workday remains on hold for further work.
+The recorded live capture set covers seven providers: Ashby, Greenhouse, Lever, Pinpoint, Recruitee, SmartRecruiters, and Workable.
 
-## Frozen audit result
+## Recorded audit result
 
-The frozen seven-provider comparison covered **1,780 jobs** and **19,070 field checks**, with **zero normalization mismatches**. The reports recorded 1,306 missing-source-data findings and 12 provider-redacted Workable fields as separate source conditions.
+The recorded seven-provider comparison covered **1,780 jobs** and **19,070 field checks**, with **zero normalization mismatches**. The reports recorded 1,306 missing-source-data findings and 12 provider-redacted Workable fields as separate source conditions.
 
 This distinction makes the result actionable: adapter correctness is measured against values present in the captured payload, while upstream omissions and redactions remain visible as data-quality evidence.
 
