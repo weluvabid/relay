@@ -225,6 +225,7 @@ jobs:
           API_IMAGE: ${{ steps.release.outputs.api_image }}
           WORKER_IMAGE: ${{ steps.release.outputs.worker_image }}
           VERSION: ${{ needs.verify.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
