@@ -9,7 +9,7 @@
     "@relay/domain": "workspace:*",
     "@relay/transport": "workspace:*",
     "zod": "4.6.7",
-    "http-link-header": "1.1.3"
+    "http-link-header": "2.0.0"
   },
   "exports": {
     ".": "./src/index.ts"
