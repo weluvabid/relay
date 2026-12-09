@@ -8,5 +8,8 @@ allowBuilds:
   prisma: set this to true or false
   prisma@7.10.1: true
 
+minimumReleaseAgeExclude:
+  - minimatch@11.0.12
 overrides:
   effect: 3.22.1
+  graphql-config>minimatch: 11.0.12
