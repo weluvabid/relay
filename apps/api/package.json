@@ -5,7 +5,7 @@
   "type": "module",
   "dependencies": {
     "@fastify/swagger": "9.9.5",
-    "@fastify/type-provider-zod": "1.0.3",
+    "@fastify/type-provider-zod": "1.0.4",
     "@fastify/under-pressure": "9.2.1",
     "@prometheus-io/client": "0.16.1",
     "@relay/adapter-catalog": "workspace:*",
