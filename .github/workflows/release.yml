@@ -133,7 +133,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Refuse to overwrite an existing release
+      - name: Guard or reuse an existing release
+        id: publish_guard
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           API_IMAGE: ${{ steps.release.outputs.api_image }}
@@ -150,21 +151,122 @@ jobs:
             exit 1
           fi
 
+          release_exists=false
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "Release $RELEASE_TAG already exists; published releases are not overwritten." >&2
-            exit 1
+            release_exists=true
           fi
 
-          for image in "$API_IMAGE" "$WORKER_IMAGE"; do
-            for tag in "$VERSION" "sha-${GITHUB_SHA}"; do
-              if docker buildx imagetools inspect "${image}:${tag}" >/dev/null 2>&1; then
-                echo "Refusing to overwrite existing immutable image tag ${image}:${tag}." >&2
+          image_digest() {
+            docker buildx imagetools inspect "$1" 2>/dev/null \
+              | awk '/^Digest: / { digest = $2 } END { if (digest == "") exit 1; print digest }'
+          }
+
+          api_version_digest=""
+          api_sha_digest=""
+          worker_version_digest=""
+          worker_sha_digest=""
+          existing_images=0
+          missing_images=0
+
+          if api_version_digest="$(image_digest "${API_IMAGE}:${VERSION}")"; then
+            existing_images=$((existing_images + 1))
+          else
+            missing_images=$((missing_images + 1))
+          fi
+          if api_sha_digest="$(image_digest "${API_IMAGE}:sha-${GITHUB_SHA}")"; then
+            existing_images=$((existing_images + 1))
+          else
+            missing_images=$((missing_images + 1))
+          fi
+          if worker_version_digest="$(image_digest "${WORKER_IMAGE}:${VERSION}")"; then
+            existing_images=$((existing_images + 1))
+          else
+            missing_images=$((missing_images + 1))
+          fi
+          if worker_sha_digest="$(image_digest "${WORKER_IMAGE}:sha-${GITHUB_SHA}")"; then
+            existing_images=$((existing_images + 1))
+          else
+            missing_images=$((missing_images + 1))
+          fi
+
+          if [[ "$release_exists" == true && "$missing_images" -eq 0 ]]; then
+            echo "Existing release and image tags found; validating and reusing published artifacts."
+
+            for digest in "$api_sha_digest" "$worker_sha_digest"; do
+              if [[ "$digest" == "" ]]; then
+                echo "An expected immutable image tag has no readable digest." >&2
                 exit 1
               fi
             done
-          done
+
+            if [[ "$api_version_digest" != "$api_sha_digest" || "$worker_version_digest" != "$worker_sha_digest" ]]; then
+              echo "Version and commit image tags resolve to different digests." >&2
+              exit 1
+            fi
+
+            manifest_dir="$(mktemp -d)"
+            gh release download "$RELEASE_TAG" \
+              --pattern release-manifest.json \
+              --dir "$manifest_dir"
+
+            API_DIGEST="$api_version_digest" \
+            WORKER_DIGEST="$worker_version_digest" \
+            MANIFEST_PATH="$manifest_dir/release-manifest.json" \
+            node --input-type=module <<'NODE'
+          import { readFile } from 'node:fs/promises';
+
+          const manifest = JSON.parse(await readFile(process.env.MANIFEST_PATH, 'utf8'));
+          const expected = {
+            name: 'Relay',
+            version: process.env.VERSION,
+            source: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}`,
+            commit: process.env.GITHUB_SHA,
+            apiReference: `${process.env.API_IMAGE}:${process.env.VERSION}`,
+            apiDigest: process.env.API_DIGEST,
+            workerReference: `${process.env.WORKER_IMAGE}:${process.env.VERSION}`,
+            workerDigest: process.env.WORKER_DIGEST,
+          };
+          const actual = {
+            name: manifest.name,
+            version: manifest.version,
+            source: manifest.source,
+            commit: manifest.commit,
+            apiReference: manifest.images?.api?.reference,
+            apiDigest: manifest.images?.api?.digest,
+            workerReference: manifest.images?.worker?.reference,
+            workerDigest: manifest.images?.worker?.digest,
+          };
+
+          for (const [key, value] of Object.entries(expected)) {
+            if (actual[key] !== value) {
+              throw new Error(`Existing release manifest mismatch for ${key}: expected ${value}, received ${actual[key]}`);
+            }
+          }
+          NODE
+
+            rm -rf "$manifest_dir"
+
+            gh attestation verify "oci://${API_IMAGE}:${VERSION}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --bundle-from-oci
+            gh attestation verify "oci://${WORKER_IMAGE}:${VERSION}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --bundle-from-oci
+
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$release_exists" == true || "$existing_images" -gt 0 ]]; then
+            echo "Found a partial or inconsistent release publication; refusing to overwrite or silently skip it." >&2
+            exit 1
+          fi
+
+          echo "No existing release artifacts found; proceeding with a fresh publication."
+          echo "already_published=false" >> "$GITHUB_OUTPUT"
 
       - name: Build and publish API image
+        if: steps.publish_guard.outputs.already_published != 'true'
         id: build-api
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -186,6 +288,7 @@ jobs:
           sbom: true
 
       - name: Build and publish worker image
+        if: steps.publish_guard.outputs.already_published != 'true'
         id: build-worker
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -207,6 +310,7 @@ jobs:
           sbom: true
 
       - name: Attest API image provenance
+        if: steps.publish_guard.outputs.already_published != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.release.outputs.api_image }}
@@ -214,6 +318,7 @@ jobs:
           push-to-registry: true
 
       - name: Attest worker image provenance
+        if: steps.publish_guard.outputs.already_published != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.release.outputs.worker_image }}
@@ -221,6 +326,7 @@ jobs:
           push-to-registry: true
 
       - name: Verify published image attestations
+        if: steps.publish_guard.outputs.already_published != 'true'
         env:
           API_IMAGE: ${{ steps.release.outputs.api_image }}
           WORKER_IMAGE: ${{ steps.release.outputs.worker_image }}
@@ -238,6 +344,7 @@ jobs:
             --bundle-from-oci
 
       - name: Create release manifest
+        if: steps.publish_guard.outputs.already_published != 'true'
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           API_IMAGE: ${{ steps.release.outputs.api_image }}
@@ -269,6 +376,7 @@ jobs:
           NODE
 
       - name: Create GitHub Release
+        if: steps.publish_guard.outputs.already_published != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
