@@ -181,18 +181,23 @@ export class IngestionService {
     }
   }
 
-  async syncVerifiedBoards(signal: AbortSignal): Promise<readonly SyncBoardResult[]> {
+  async syncVerifiedBoards(
+    signal: AbortSignal,
+    onResult?: (result: SyncBoardResult, index: number) => void,
+  ): Promise<readonly SyncBoardResult[]> {
     const boards = await this.registry.list({ status: 'verified' });
 
     return this.syncBoards(
       boards.map(({ provider, boardId }) => ({ provider, boardId })),
       signal,
+      onResult,
     );
   }
 
   async syncBoards(
     inputs: readonly SyncBoardInput[],
     signal: AbortSignal,
+    onResult?: (result: SyncBoardResult, index: number) => void,
   ): Promise<readonly SyncBoardResult[]> {
     const groups = new Map<
       ATSProvider,
@@ -212,10 +217,13 @@ export class IngestionService {
         mapWithConcurrency(
           group,
           this.options.maxConcurrentPerProvider,
-          async ({ input, index }) => ({
-            index,
-            result: await this.syncBoard(input, signal),
-          }),
+          async ({ input, index }) => {
+            const result = await this.syncBoard(input, signal);
+
+            onResult?.(result, index);
+
+            return { index, result };
+          },
         ),
       ),
     );

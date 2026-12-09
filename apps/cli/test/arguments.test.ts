@@ -95,3 +95,9 @@ await test('CLI parser exposes explicit source metadata refresh', () => {
   assert.equal(invocation.forceRefresh, true);
   assert.equal(invocation.dryRun, true);
 });
+
+await test('CLI parser exposes global verbose diagnostics mode', () => {
+  const invocation = parseInvocation(['sync', 'verified', '--verbose']);
+
+  assert.equal(invocation.verbose, true);
+});

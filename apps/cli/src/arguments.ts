@@ -12,6 +12,7 @@ export interface CliInvocation {
   readonly subcommand: string | undefined;
   readonly positionals: readonly string[];
   readonly json: boolean;
+  readonly verbose: boolean;
   readonly help: boolean;
   readonly all: boolean;
   readonly dryRun: boolean;
@@ -38,6 +39,7 @@ export function parseInvocation(args: readonly string[]): CliInvocation {
     args: [...args],
     options: {
       json: { type: 'boolean', short: 'j' },
+      verbose: { type: 'boolean', short: 'v' },
       help: { type: 'boolean', short: 'h' },
       all: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
@@ -69,6 +71,7 @@ export function parseInvocation(args: readonly string[]): CliInvocation {
     subcommand,
     positionals,
     json: parsed.values.json ?? false,
+    verbose: parsed.values.verbose ?? false,
     help: parsed.values.help ?? false,
     all: parsed.values.all ?? false,
     dryRun: parsed.values['dry-run'] ?? false,

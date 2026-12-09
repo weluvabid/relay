@@ -115,6 +115,7 @@ Jobs and sync:
 
 Options:
   -j, --json             Emit machine-readable JSON to stdout
+  -v, --verbose          Show retry and recovery diagnostics
   -f, --file <path>      Read command-specific input from a file
       --provider <name>  Filter by ATS provider
       --status <status>  Filter by board or sync-run status
@@ -163,12 +164,15 @@ function createApplication(
   prisma: ReturnType<typeof createPrismaClient>,
   webhookSecretEncryptionKey: string,
   secretCipherOptions: WebhookSecretCipherOptions,
+  verbose: boolean,
 ): RelayApplication {
   return new RelayApplication({
     adapters: createDefaultAdapters(),
     boardRegistry: new PostgresBoardRegistry(prisma, {
       processRole: 'cli',
       onTransactionDiagnostic: (event) => {
+        if (!verbose) return;
+
         if (event.phase === 'recovered') {
           logger.info(event, 'Database transaction recovered after retry');
         } else {
@@ -364,12 +368,17 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
       throw error;
     }
 
-    const application = createApplication(prisma, webhookSecretEncryptionKey, {
-      activeKeyId: process.env.WEBHOOK_SECRET_ENCRYPTION_KEY_ID?.trim() || 'primary',
-      previousKeys: parseWebhookSecretPreviousKeys(
-        process.env.WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS ?? '',
-      ),
-    });
+    const application = createApplication(
+      prisma,
+      webhookSecretEncryptionKey,
+      {
+        activeKeyId: process.env.WEBHOOK_SECRET_ENCRYPTION_KEY_ID?.trim() || 'primary',
+        previousKeys: parseWebhookSecretPreviousKeys(
+          process.env.WEBHOOK_SECRET_ENCRYPTION_PREVIOUS_KEYS ?? '',
+        ),
+      },
+      invocation.verbose,
+    );
     const command = invocation.command;
     const subcommand = invocation.subcommand;
 

@@ -23,6 +23,7 @@ import {
 } from './helpers.ts';
 
 type CliOptionKey =
+  | 'verbose'
   | 'all'
   | 'dryRun'
   | 'forceRefresh'
@@ -43,6 +44,7 @@ type CliOptionKey =
   | 'publishedBefore';
 
 const OPTION_FLAGS: Readonly<Record<CliOptionKey, string>> = {
+  verbose: '--verbose',
   all: '--all',
   dryRun: '--dry-run',
   forceRefresh: '--force-refresh',
@@ -119,6 +121,8 @@ function validateCommandOptions(invocation: CliInvocation): void {
   const allowedOptions = new Set<CliOptionKey>(allowed);
 
   for (const option of Object.keys(OPTION_FLAGS) as CliOptionKey[]) {
+    if (option === 'verbose') continue;
+
     if (optionIsPresent(invocation, option) && !allowedOptions.has(option)) {
       const commandName = [command, invocation.subcommand].filter(Boolean).join(' ');
 

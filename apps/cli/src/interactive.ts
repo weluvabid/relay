@@ -476,17 +476,31 @@ async function importAndVerify(
 
   task.start(`Verifying ${pending.length} board(s)`);
 
+  let verificationCompleted = 0;
+  const verificationProgressInterval = Math.max(1, Math.ceil(pending.length / 100));
   let outcomes: PromiseSettledResult<BoardRecord>[];
 
   try {
     outcomes = await mapSettledWithConcurrency(
       pending,
       VERIFICATION_CONCURRENCY,
-      (board, _index, operationSignal) =>
-        application.boards.verifyBoard(board.provider, board.boardId, {
+      async (board, _index, operationSignal) => {
+        const result = await application.boards.verifyBoard(board.provider, board.boardId, {
           signal: operationSignal,
           requestId: randomUUID(),
-        }),
+        });
+
+        verificationCompleted += 1;
+
+        if (
+          verificationCompleted % verificationProgressInterval === 0 ||
+          verificationCompleted === pending.length
+        ) {
+          task.message(`Verifying boards · ${verificationCompleted}/${pending.length} completed`);
+        }
+
+        return result;
+      },
       signal,
     );
   } catch (error) {
@@ -534,15 +548,27 @@ async function syncSelectedBoards(
 
   let outcomes: PromiseSettledResult<Awaited<ReturnType<RelayApplication['jobs']['syncBoard']>>>[];
 
+  let syncCompleted = 0;
+  const syncProgressInterval = Math.max(1, Math.ceil(boards.length / 100));
+
   try {
     outcomes = await mapSettledWithConcurrency(
       boards,
       SYNC_CONCURRENCY,
-      (board, _index, operationSignal) =>
-        application.jobs.syncBoard(
+      async (board, _index, operationSignal) => {
+        const result = await application.jobs.syncBoard(
           { provider: board.provider, boardId: board.boardId },
           operationSignal,
-        ),
+        );
+
+        syncCompleted += 1;
+
+        if (syncCompleted % syncProgressInterval === 0 || syncCompleted === boards.length) {
+          task.message(`Syncing boards · ${syncCompleted}/${boards.length} completed`);
+        }
+
+        return result;
+      },
       signal,
     );
   } catch (error) {
@@ -909,23 +935,59 @@ async function connectCandidates(
 async function syncAllVerifiedBoards(
   application: RelayApplication,
   signal: AbortSignal,
+  expectedTotal: number,
 ): Promise<void> {
   const task = spinner();
+  let completed = 0;
+  let succeeded = 0;
+  let failed = 0;
+  let cancelled = 0;
+  let jobsFetched = 0;
+  let lastProgressPercentage = -1;
 
-  task.start('Synchronizing all verified boards');
+  task.start(`Starting sync · ${expectedTotal.toLocaleString('en-US')} verified boards`);
 
   try {
-    const outcomes = await application.jobs.syncVerifiedBoards(signal);
-    const succeededOutcomes = outcomes.filter((outcome) => outcome.status === 'succeeded');
-    const succeeded = succeededOutcomes.length;
-    const failed = outcomes.length - succeeded;
-    const jobRecordsFetched = succeededOutcomes.reduce(
-      (total, outcome) => total + (outcome.run?.jobsFetched ?? 0),
+    const outcomes = await application.jobs.syncVerifiedBoards(signal, (outcome) => {
+      completed += 1;
+
+      if (outcome.status === 'succeeded') {
+        succeeded += 1;
+        jobsFetched += outcome.run?.jobsFetched ?? 0;
+      } else if (outcome.status === 'cancelled') {
+        cancelled += 1;
+      } else {
+        failed += 1;
+      }
+
+      const percentage = Math.min(100, Math.floor((completed / Math.max(1, expectedTotal)) * 100));
+
+      if (percentage !== lastProgressPercentage || completed === expectedTotal) {
+        lastProgressPercentage = percentage;
+        task.message(
+          `Syncing verified boards · ${completed.toLocaleString('en-US')}/${expectedTotal.toLocaleString('en-US')}` +
+            ` (${percentage}%) · ${succeeded.toLocaleString('en-US')} succeeded` +
+            ` · ${failed.toLocaleString('en-US')} failed` +
+            ` · ${jobsFetched.toLocaleString('en-US')} jobs fetched`,
+        );
+      }
+    });
+
+    const total = outcomes.length;
+
+    succeeded = outcomes.filter((outcome) => outcome.status === 'succeeded').length;
+    failed = outcomes.filter((outcome) => outcome.status === 'failed').length;
+    cancelled = outcomes.filter((outcome) => outcome.status === 'cancelled').length;
+    jobsFetched = outcomes.reduce(
+      (totalJobs, outcome) =>
+        totalJobs + (outcome.status === 'succeeded' ? (outcome.run?.jobsFetched ?? 0) : 0),
       0,
     );
 
     task.stop(
-      `Synchronization complete: ${succeeded} succeeded · ${failed} failed · ${jobRecordsFetched.toLocaleString('en-US')} job records fetched`,
+      `Sync finished · ${succeeded.toLocaleString('en-US')} succeeded · ${failed.toLocaleString('en-US')} failed${
+        cancelled > 0 ? ` · ${cancelled.toLocaleString('en-US')} cancelled` : ''
+      } · ${jobsFetched.toLocaleString('en-US')} jobs fetched`,
     );
 
     if (failed > 0) {
@@ -937,10 +999,13 @@ async function syncAllVerifiedBoards(
             `${outcome.provider}/${outcome.boardId}: ${outcome.failure?.message ?? outcome.warning ?? outcome.status}`,
         );
 
-      note(failures.join('\n'), `Sync failures · showing up to 10 of ${failed}`);
+      note(
+        failures.join('\n'),
+        `Needs attention · ${failed.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} boards`,
+      );
     }
   } catch (error) {
-    task.stop('Synchronization interrupted');
+    task.stop(`Sync interrupted · ${completed.toLocaleString('en-US')} boards completed`);
     throw error;
   }
 }
@@ -1015,7 +1080,7 @@ async function showHome(application: RelayApplication, signal: AbortSignal): Pro
 
       if (process.exitCode === 130) break;
 
-      if (approved === true) await syncAllVerifiedBoards(application, signal);
+      if (approved === true) await syncAllVerifiedBoards(application, signal, verified.length);
 
       continue;
     }
@@ -1023,12 +1088,12 @@ async function showHome(application: RelayApplication, signal: AbortSignal): Pro
     if (action === 'search') {
       const query = take(
         await text({
-          message: 'Search jobs',
+          message: 'What job are you looking for?',
           signal,
-          placeholder: 'software engineer',
+          placeholder: 'e.g. Senior frontend engineer',
           validate(value) {
             return typeof value !== 'string' || value.trim().length === 0
-              ? 'Enter a search query.'
+              ? 'Enter a job title or keyword.'
               : undefined;
           },
         }),
@@ -1036,27 +1101,101 @@ async function showHome(application: RelayApplication, signal: AbortSignal): Pro
 
       if (query === undefined) break;
 
-      const page = await application.jobs.searchJobsPage({ query, limit: 20 });
-      const summary = page.jobs
-        .map(
-          (job) =>
-            `${job.title} · ${job.source.provider} · ${job.locations[0]?.name ?? job.locations[0]?.city ?? 'Location not specified'}`,
-        )
-        .join('\n');
+      const cursors: (string | undefined)[] = [undefined];
+      let pageIndex = 0;
 
-      note(summary || 'No matching jobs found.', `Search results · ${page.jobs.length}`);
+      while (!signal.aborted) {
+        const cursor = cursors[pageIndex];
+        const page = await application.jobs.searchJobsPage({
+          query,
+          limit: 20,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+        const summary = page.jobs
+          .map((job, index) => {
+            const location =
+              job.locations[0]?.name ??
+              job.locations[0]?.city ??
+              job.locations[0]?.countryCode ??
+              'Location not specified';
+
+            return `${String(pageIndex * 20 + index + 1).padStart(2, ' ')}. ${job.title}\n   ${job.source.provider} · ${location}`;
+          })
+          .join('\n');
+
+        note(
+          summary || 'No matching jobs found.',
+          `Search · "${query}" · page ${pageIndex + 1} · ${page.jobs.length} results`,
+        );
+
+        if (page.nextCursor === undefined) {
+          note('You have reached the end of these results.', 'End of results');
+          break;
+        }
+
+        const options = [
+          ...(pageIndex > 0 ? [{ value: 'previous' as const, label: 'Previous page' }] : []),
+          { value: 'next' as const, label: 'Next 20 results' },
+          { value: 'home' as const, label: 'Back to workspace' },
+        ];
+        const navigation = take(
+          await select({
+            message: 'Browse results',
+            signal,
+            options,
+          }),
+        );
+
+        if (navigation === 'next') {
+          cursors[pageIndex + 1] = page.nextCursor;
+          pageIndex += 1;
+          continue;
+        }
+
+        if (navigation === 'previous') {
+          pageIndex = Math.max(0, pageIndex - 1);
+          continue;
+        }
+
+        break;
+      }
+
       continue;
     }
 
     if (action === 'boards') {
-      const summary = boards
-        .slice(0, 40)
-        .map(
-          (board) => `${board.companyName ?? board.boardId} · ${board.provider} · ${board.status}`,
-        )
-        .join('\n');
+      let offset = 0;
 
-      note(summary || 'No boards connected yet.', `Connected boards · ${boards.length}`);
+      while (!signal.aborted) {
+        const visible = boards.slice(offset, offset + 20);
+        const summary = visible
+          .map(
+            (board, index) =>
+              `${String(offset + index + 1).padStart(4, ' ')}. ${board.companyName ?? board.boardId}\n      ${board.provider} · ${board.status} · ${board.jobCount ?? 0} listings`,
+          )
+          .join('\n');
+
+        note(
+          summary || 'No boards connected yet.',
+          `Connected boards · ${boards.length.toLocaleString('en-US')} total · ${boards.length === 0 ? 'empty' : `${offset + 1}–${offset + visible.length}`}`,
+        );
+
+        const navigation = take(
+          await select({
+            message: 'Browse connected boards',
+            signal,
+            options: [
+              ...(offset > 0 ? [{ value: 'previous', label: 'Previous 20 boards' }] : []),
+              ...(offset + 20 < boards.length ? [{ value: 'next', label: 'Next 20 boards' }] : []),
+              { value: 'home', label: 'Back to workspace' },
+            ],
+          }),
+        );
+
+        if (navigation === 'next') offset += 20;
+        else if (navigation === 'previous') offset = Math.max(0, offset - 20);
+        else break;
+      }
     }
   }
 

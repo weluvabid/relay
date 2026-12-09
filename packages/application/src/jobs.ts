@@ -48,8 +48,11 @@ export class JobApplicationService {
     return this.ingestion.syncBoards(inputs, signal);
   }
 
-  syncVerifiedBoards(signal: AbortSignal): Promise<readonly SyncBoardResult[]> {
-    return this.ingestion.syncVerifiedBoards(signal);
+  syncVerifiedBoards(
+    signal: AbortSignal,
+    onResult?: (result: SyncBoardResult, index: number) => void,
+  ): Promise<readonly SyncBoardResult[]> {
+    return this.ingestion.syncVerifiedBoards(signal, onResult);
   }
 
   getSyncRun(runId: string): Promise<SyncRun | undefined> {

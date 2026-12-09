@@ -1073,3 +1073,36 @@ await test('cancellation after a committed page preserves the checkpoint without
   );
   assert.equal((await registry.get('ashby', boardId))?.lastSuccessfulSyncAt, undefined);
 });
+
+await test('verified-board sync reports each completed result without changing result ordering', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const store = new InMemoryIngestionStore();
+
+  await verifiedBoard(registry, 'lever', 'alpha');
+  await verifiedBoard(registry, 'lever', 'bravo');
+
+  const lever = adapter('lever', async () => ({ jobs: [] }));
+  const service = createService([lever], registry, store, {
+    maxConcurrentBoards: 2,
+    maxConcurrentPerProvider: 2,
+  });
+  const completed: Array<{
+    readonly index: number;
+    readonly boardId: string;
+    readonly status: string;
+  }> = [];
+
+  const results = await service.syncVerifiedBoards(signal, (result, index) => {
+    completed.push({ index, boardId: result.boardId, status: result.status });
+  });
+
+  assert.equal(completed.length, 2);
+  assert.deepEqual(completed.map(({ index }) => index).sort(), [0, 1]);
+  assert.deepEqual(new Set(completed.map(({ boardId }) => boardId)), new Set(['alpha', 'bravo']));
+  assert.ok(completed.every(({ status }) => status === 'succeeded'));
+  assert.equal(results.length, 2);
+  assert.deepEqual(
+    results.map(({ boardId }) => boardId),
+    ['alpha', 'bravo'],
+  );
+});
