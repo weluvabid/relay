@@ -23,6 +23,86 @@ if (databaseUrl === undefined || databaseUrl.trim().length === 0) {
 }
 
 await test(
+  'PostgreSQL catalog candidate replay is a persistence no-op for the same source revision',
+  { timeout: 30_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const registry = new PostgresBoardRegistry(prisma);
+    const provider: ATSProvider = 'lever';
+    const boardId = `relay-catalog-replay-${randomUUID()}`;
+    const sourceKey = `${provider}:${boardId}`;
+    const sourceUrl = `https://jobs.lever.co/${boardId}`;
+    const sourceUpdatedAt = '2026-12-04T05:28:38.000Z';
+    const sourceFingerprint = 'a'.repeat(64);
+
+    try {
+      const parsed = parseCareerBoardUrl(sourceUrl, {
+        source: 'import',
+        companyName: 'Relay Catalog Replay',
+        companyWebsite: `https://${boardId}.example`,
+        provenance: {
+          sourcingEngine: 'relay-sourcing-engine',
+          sourceFingerprint,
+          sourceCheckedAt: '2026-12-09T05:00:00.000Z',
+        },
+      });
+
+      assert.ok(parsed);
+      const candidate = { ...parsed, discoveredAt: sourceUpdatedAt };
+
+      await registry.upsertCandidate(candidate);
+
+      const [boardBefore, sourceBefore, companyBefore] = await Promise.all([
+        prisma.board.findUnique({
+          where: { provider_boardId: { provider, boardId } },
+        }),
+        prisma.atsSource.findUnique({ where: { sourceKey } }),
+        prisma.company.findUnique({ where: { canonicalDomain: `${boardId}.example` } }),
+      ]);
+
+      assert.ok(boardBefore);
+      assert.ok(sourceBefore);
+      assert.ok(companyBefore);
+
+      await registry.upsertCandidate({
+        ...candidate,
+        discoveredAt: new Date(Date.parse(candidate.discoveredAt) + 60_000).toISOString(),
+        provenance: {
+          ...(candidate.provenance ?? {}),
+          sourceCheckedAt: '2026-12-10T05:00:00.000Z',
+        },
+      });
+
+      const [boardAfter, sourceAfter, companyAfter, boardUrlCount, sourceUrlCount] =
+        await Promise.all([
+          prisma.board.findUnique({
+            where: { provider_boardId: { provider, boardId } },
+          }),
+          prisma.atsSource.findUnique({ where: { sourceKey } }),
+          prisma.company.findUnique({ where: { canonicalDomain: `${boardId}.example` } }),
+          prisma.boardSourceUrl.count({ where: { provider, boardId } }),
+          prisma.atsSourceUrl.count({ where: { sourceKey } }),
+        ]);
+
+      assert.ok(boardAfter);
+      assert.ok(sourceAfter);
+      assert.ok(companyAfter);
+      assert.equal(boardAfter.updatedAt.toISOString(), boardBefore.updatedAt.toISOString());
+      assert.equal(sourceAfter.updatedAt.toISOString(), sourceBefore.updatedAt.toISOString());
+      assert.equal(companyAfter.updatedAt.toISOString(), companyBefore.updatedAt.toISOString());
+      assert.deepEqual(sourceAfter.provenance, sourceBefore.provenance);
+      assert.equal(boardUrlCount, 1);
+      assert.equal(sourceUrlCount, 1);
+    } finally {
+      await prisma.atsSource.deleteMany({ where: { sourceKey } });
+      await prisma.company.deleteMany({ where: { canonicalDomain: `${boardId}.example` } });
+      await prisma.board.deleteMany({ where: { provider, boardId } });
+      await prisma.$disconnect();
+    }
+  },
+);
+
+await test(
   'PostgreSQL persistence preserves page idempotency and partial-sync data',
   { timeout: 120_000 },
   async () => {

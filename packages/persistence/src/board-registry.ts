@@ -78,35 +78,48 @@ export class PostgresBoardRegistry implements BoardRegistry {
 
       const status: BoardStatus =
         existing?.status === 'inactive' ? 'candidate' : (existing?.status ?? 'candidate');
+      const careerSiteUrl = parsed.careerSiteUrl ?? existing?.careerSiteUrl ?? null;
+      const companyName = parsed.companyName ?? existing?.companyName ?? null;
+      const companyWebsite = parsed.companyWebsite ?? existing?.companyWebsite ?? null;
+      const consecutiveNotFound =
+        existing?.status === 'inactive' ? 0 : (existing?.consecutiveNotFound ?? 0);
+      const boardChanged =
+        existing === null ||
+        existing.providerBoardId !== providerBoardId ||
+        existing.careerSiteUrl !== careerSiteUrl ||
+        existing.companyName !== companyName ||
+        existing.companyWebsite !== companyWebsite ||
+        existing.status !== status ||
+        existing.consecutiveNotFound !== consecutiveNotFound;
 
-      await tx.board.upsert({
-        where,
-        create: {
-          provider: parsed.provider,
-          boardId: parsed.boardId,
-          providerBoardId,
-          careerSiteUrl: parsed.careerSiteUrl ?? null,
-          companyName: parsed.companyName ?? null,
-          companyWebsite: parsed.companyWebsite ?? null,
-          source: parsed.source,
-          status,
-          createdAt: new Date(parsed.discoveredAt),
-          updatedAt: now,
-          verificationFailures: existing?.verificationFailures ?? 0,
-          consecutiveNotFound:
-            existing?.status === 'inactive' ? 0 : (existing?.consecutiveNotFound ?? 0),
-        },
-        update: {
-          providerBoardId,
-          careerSiteUrl: parsed.careerSiteUrl ?? existing?.careerSiteUrl ?? null,
-          companyName: parsed.companyName ?? existing?.companyName ?? null,
-          companyWebsite: parsed.companyWebsite ?? existing?.companyWebsite ?? null,
-          status,
-          consecutiveNotFound:
-            existing?.status === 'inactive' ? 0 : (existing?.consecutiveNotFound ?? 0),
-          updatedAt: now,
-        },
-      });
+      if (existing === null || boardChanged) {
+        await tx.board.upsert({
+          where,
+          create: {
+            provider: parsed.provider,
+            boardId: parsed.boardId,
+            providerBoardId,
+            careerSiteUrl,
+            companyName,
+            companyWebsite,
+            source: parsed.source,
+            status,
+            createdAt: new Date(parsed.discoveredAt),
+            updatedAt: now,
+            verificationFailures: existing?.verificationFailures ?? 0,
+            consecutiveNotFound,
+          },
+          update: {
+            providerBoardId,
+            careerSiteUrl,
+            companyName,
+            companyWebsite,
+            status,
+            consecutiveNotFound,
+            updatedAt: now,
+          },
+        });
+      }
 
       await tx.boardSourceUrl.createMany({
         data: [{ provider: parsed.provider, boardId: parsed.boardId, url: parsed.sourceUrl }],
@@ -120,37 +133,50 @@ export class PostgresBoardRegistry implements BoardRegistry {
         companyDomain === undefined
           ? null
           : await tx.company.findUnique({ where: { canonicalDomain: companyDomain } });
+      const shouldEnrichCompanyName =
+        existingCompany !== null &&
+        existingCompany.displayName === companyDomain &&
+        parsed.companyName !== undefined &&
+        parsed.companyName !== existingCompany.displayName;
       const company =
         companyDomain === undefined
           ? undefined
-          : await tx.company.upsert({
-              where: { canonicalDomain: companyDomain },
-              create: {
-                id: `company:${companyDomain}`,
-                canonicalDomain: companyDomain,
-                displayName: parsed.companyName ?? companyDomain,
-                aliases: [],
-                provenance: {
-                  source: parsed.source,
-                  sourceUrl: parsed.sourceUrl,
-                  ...(parsed.provenance === undefined
-                    ? {}
-                    : { evidence: toInputJsonObject(parsed.provenance) }),
+          : existingCompany !== null && !shouldEnrichCompanyName
+            ? existingCompany
+            : await tx.company.upsert({
+                where: { canonicalDomain: companyDomain },
+                create: {
+                  id: `company:${companyDomain}`,
+                  canonicalDomain: companyDomain,
+                  displayName: parsed.companyName ?? companyDomain,
+                  aliases: [],
+                  provenance: {
+                    source: parsed.source,
+                    sourceUrl: parsed.sourceUrl,
+                    ...(parsed.provenance === undefined
+                      ? {}
+                      : { evidence: toInputJsonObject(parsed.provenance) }),
+                  },
                 },
-              },
-              update: {
-                ...(existingCompany?.displayName === companyDomain &&
-                parsed.companyName !== undefined
-                  ? { displayName: parsed.companyName }
-                  : {}),
-                updatedAt: now,
-              },
-            });
+                update: {
+                  ...(shouldEnrichCompanyName && parsed.companyName !== undefined
+                    ? { displayName: parsed.companyName }
+                    : {}),
+                  updatedAt: now,
+                },
+              });
       const existingProvenance = asJsonObject(existingSource?.provenance);
       const existingDiscoveryAt = latestDiscoveryTimestamp(existingProvenance);
+      const incomingSourceFingerprint =
+        typeof parsed.provenance?.sourceFingerprint === 'string'
+          ? parsed.provenance.sourceFingerprint
+          : undefined;
+      const sameSourceRevision =
+        incomingSourceFingerprint !== undefined &&
+        latestDiscoveryFingerprint(existingProvenance) === incomingSourceFingerprint;
       const shouldReplaceDiscovery =
         existingDiscoveryAt === undefined ||
-        Date.parse(parsed.discoveredAt) >= Date.parse(existingDiscoveryAt);
+        (!sameSourceRevision && Date.parse(parsed.discoveredAt) >= Date.parse(existingDiscoveryAt));
       const provenance: Prisma.InputJsonObject = {
         ...existingProvenance,
         ...(shouldReplaceDiscovery
@@ -166,29 +192,38 @@ export class PostgresBoardRegistry implements BoardRegistry {
             }
           : {}),
       };
+      const sourceChanged =
+        existingSource === null ||
+        existingSource.providerBoardId !== providerBoardId ||
+        (company !== undefined && existingSource.companyId !== company.id) ||
+        (parsed.careerSiteUrl !== undefined &&
+          existingSource.careerSiteUrl !== parsed.careerSiteUrl) ||
+        JSON.stringify(existingProvenance) !== JSON.stringify(provenance);
 
-      await tx.atsSource.upsert({
-        where: { sourceKey },
-        create: {
-          sourceKey,
-          boardId: parsed.boardId,
-          provider: parsed.provider,
-          providerBoardId,
-          companyId: company?.id ?? null,
-          careerSiteUrl: parsed.careerSiteUrl ?? null,
-          status: 'candidate',
-          discoverySource: parsed.source,
-          provenance,
-          discoveredAt: new Date(parsed.discoveredAt),
-        },
-        update: {
-          providerBoardId,
-          ...(company === undefined ? {} : { companyId: company.id }),
-          careerSiteUrl: parsed.careerSiteUrl ?? existingSource?.careerSiteUrl ?? null,
-          provenance,
-          updatedAt: now,
-        },
-      });
+      if (existingSource === null || sourceChanged) {
+        await tx.atsSource.upsert({
+          where: { sourceKey },
+          create: {
+            sourceKey,
+            boardId: parsed.boardId,
+            provider: parsed.provider,
+            providerBoardId,
+            companyId: company?.id ?? null,
+            careerSiteUrl: parsed.careerSiteUrl ?? null,
+            status: 'candidate',
+            discoverySource: parsed.source,
+            provenance,
+            discoveredAt: new Date(parsed.discoveredAt),
+          },
+          update: {
+            providerBoardId,
+            ...(company === undefined ? {} : { companyId: company.id }),
+            careerSiteUrl: parsed.careerSiteUrl ?? existingSource?.careerSiteUrl ?? null,
+            provenance,
+            updatedAt: now,
+          },
+        });
+      }
 
       await tx.atsSourceUrl.createMany({
         data: [{ sourceKey, url: parsed.sourceUrl }],
@@ -675,6 +710,34 @@ function canonicalCompanyDomain(website: string | undefined): string | undefined
   } catch {
     return undefined;
   }
+}
+
+function latestDiscoveryFingerprint(provenance: Prisma.InputJsonObject): string | undefined {
+  const latestDiscovery = provenance.latestDiscovery;
+
+  if (
+    latestDiscovery === null ||
+    typeof latestDiscovery !== 'object' ||
+    Array.isArray(latestDiscovery) ||
+    !('evidence' in latestDiscovery)
+  ) {
+    return undefined;
+  }
+
+  const evidence = latestDiscovery.evidence;
+
+  if (
+    evidence === null ||
+    typeof evidence !== 'object' ||
+    Array.isArray(evidence) ||
+    !('sourceFingerprint' in evidence)
+  ) {
+    return undefined;
+  }
+
+  const fingerprint = evidence.sourceFingerprint;
+
+  return typeof fingerprint === 'string' ? fingerprint : undefined;
 }
 
 function latestDiscoveryTimestamp(provenance: Prisma.InputJsonObject): string | undefined {
