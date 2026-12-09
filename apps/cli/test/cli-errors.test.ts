@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { boardNotFoundError, getSyncExitCode } from '../src/helpers.ts';
+import { boardNotFoundError, getSyncExitCode, getVerificationExitCode } from '../src/helpers.ts';
 
 await test('unknown board errors identify the board and show recovery commands', () => {
   const error = boardNotFoundError('greenhouse', 'unknown-board');
@@ -46,5 +46,31 @@ await test('cancelled sync results use the interruption exit code', () => {
   assert.equal(
     getSyncExitCode({ provider: 'greenhouse', boardId: 'stripe', status: 'cancelled' }),
     130,
+  );
+});
+
+await test('verification command returns a non-zero exit code for operational failures', () => {
+  assert.equal(
+    getVerificationExitCode({
+      providers: [{ provider: 'greenhouse', failed: 2 }],
+    }),
+    1,
+  );
+  assert.equal(
+    getVerificationExitCode({
+      providers: [null, {}, { failed: '1' }, { failed: 0, verified: 10 }],
+    }),
+    undefined,
+  );
+  assert.equal(getVerificationExitCode(undefined), undefined);
+  assert.equal(getVerificationExitCode(null), undefined);
+  assert.equal(getVerificationExitCode({}), undefined);
+  assert.equal(getVerificationExitCode({ providers: null }), undefined);
+  assert.equal(
+    getVerificationExitCode({
+      dryRun: true,
+      providers: [{ provider: 'greenhouse', selected: 10 }],
+    }),
+    undefined,
   );
 });

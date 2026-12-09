@@ -14,6 +14,9 @@ import type { JobRow } from './job-mappers.ts';
 import { createSearchCursorCodec, fingerprintSearchInput } from './search-cursor.ts';
 import type { SearchCursorCodec, SearchCursorPosition } from './search-cursor.ts';
 
+const SEARCH_TRANSACTION_MAX_WAIT_MS = 5_000;
+const SEARCH_TRANSACTION_TIMEOUT_MS = 20_000;
+
 /**
  * Owns read-only job listing and ranked search independently from sync writes.
  * Search transactions remain local to each query so pooled connections cannot
@@ -139,12 +142,13 @@ export class PostgresJobSearchStore {
     const cursorPredicate =
       cursorPosition === undefined ? Prisma.empty : buildSearchCursorPredicate(cursorPosition);
 
-    const rows = await this.prisma.$transaction(async (tx) => {
-      // The trigram threshold is transaction-local so concurrent searches on
-      // pooled connections cannot leak ranking behaviour into other requests.
-      await tx.$queryRaw`SELECT set_config('pg_trgm.similarity_threshold', '0.25', true)`;
+    const rows = await this.prisma.$transaction(
+      async (tx) => {
+        // The trigram threshold is transaction-local so concurrent searches on
+        // pooled connections cannot leak ranking behaviour into other requests.
+        await tx.$queryRaw`SELECT set_config('pg_trgm.similarity_threshold', '0.25', true)`;
 
-      return tx.$queryRaw<(JobRow & { readonly score: number })[]>(Prisma.sql`
+        return tx.$queryRaw<(JobRow & { readonly score: number })[]>(Prisma.sql`
         WITH search_query AS MATERIALIZED (
           SELECT websearch_to_tsquery('simple'::regconfig, ${query}) AS tsquery
         ),
@@ -242,7 +246,12 @@ export class PostgresJobSearchStore {
           "externalId" ASC
         LIMIT ${limit + 1}
       `);
-    });
+      },
+      {
+        maxWait: SEARCH_TRANSACTION_MAX_WAIT_MS,
+        timeout: SEARCH_TRANSACTION_TIMEOUT_MS,
+      },
+    );
 
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;

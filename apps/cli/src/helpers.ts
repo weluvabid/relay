@@ -51,6 +51,28 @@ export function getSyncExitCode(value: unknown): number | undefined {
   return cancelled ? 130 : undefined;
 }
 
+export function getVerificationExitCode(value: unknown): number | undefined {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('providers' in value) ||
+    !Array.isArray(value.providers)
+  ) {
+    return undefined;
+  }
+
+  return value.providers.some(
+    (provider) =>
+      typeof provider === 'object' &&
+      provider !== null &&
+      'failed' in provider &&
+      typeof provider.failed === 'number' &&
+      provider.failed > 0,
+  )
+    ? 1
+    : undefined;
+}
+
 export function requiredPositionals(invocation: CliInvocation, count: number): void {
   if (invocation.positionals.length !== count) {
     throw new CliError(

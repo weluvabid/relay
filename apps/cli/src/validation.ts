@@ -22,8 +22,121 @@ import {
   requiredPositionals,
 } from './helpers.ts';
 
+type CliOptionKey =
+  | 'all'
+  | 'dryRun'
+  | 'forceRefresh'
+  | 'yes'
+  | 'slug'
+  | 'concurrency'
+  | 'file'
+  | 'provider'
+  | 'status'
+  | 'boardId'
+  | 'limit'
+  | 'offset'
+  | 'cursor'
+  | 'employmentTypes'
+  | 'countryCodes'
+  | 'workplaceTypes'
+  | 'publishedAfter'
+  | 'publishedBefore';
+
+const OPTION_FLAGS: Readonly<Record<CliOptionKey, string>> = {
+  all: '--all',
+  dryRun: '--dry-run',
+  forceRefresh: '--force-refresh',
+  yes: '--yes',
+  slug: '--slug',
+  concurrency: '--concurrency',
+  file: '--file',
+  provider: '--provider',
+  status: '--status',
+  boardId: '--board-id',
+  limit: '--limit',
+  offset: '--offset',
+  cursor: '--cursor',
+  employmentTypes: '--employment-type',
+  countryCodes: '--country-code',
+  workplaceTypes: '--workplace-type',
+  publishedAfter: '--published-after',
+  publishedBefore: '--published-before',
+};
+
+const COMMAND_OPTIONS: Readonly<Record<string, readonly CliOptionKey[]>> = {
+  init: ['yes'],
+  add: ['file', 'yes'],
+  sourcing: ['all', 'dryRun', 'forceRefresh', 'yes', 'slug'],
+  'boards:discover': [],
+  'boards:discover-many': [],
+  'boards:import': ['file'],
+  'boards:list': ['provider', 'status', 'limit', 'offset'],
+  'boards:get': [],
+  'boards:verify': [],
+  'boards:verify-candidates': ['all', 'dryRun', 'provider', 'limit', 'concurrency'],
+  'boards:verifications': ['limit', 'offset'],
+  'companies:candidates': ['limit', 'offset'],
+  'companies:import-enrichment': ['file'],
+  'sources:export': ['file', 'provider'],
+  'sources:list': ['provider', 'limit', 'offset'],
+  'jobs:list': ['provider', 'boardId', 'limit', 'offset'],
+  'jobs:search': [
+    'provider',
+    'boardId',
+    'limit',
+    'cursor',
+    'employmentTypes',
+    'countryCodes',
+    'workplaceTypes',
+    'publishedAfter',
+    'publishedBefore',
+  ],
+  'sync:board': [],
+  'sync:verified': [],
+  'sync-runs:list': ['provider', 'boardId', 'status', 'limit', 'offset'],
+  'sync-runs:get': [],
+};
+
+function optionIsPresent(invocation: CliInvocation, key: CliOptionKey): boolean {
+  const value = invocation[key];
+
+  return typeof value === 'boolean' ? value : value !== undefined;
+}
+
+function validateCommandOptions(invocation: CliInvocation): void {
+  const command = invocation.command;
+
+  if (command === undefined) return;
+
+  const key =
+    command === 'sourcing' || command === 'add'
+      ? command
+      : `${command}:${invocation.subcommand ?? ''}`.replace(/:$/u, '');
+  const allowed = COMMAND_OPTIONS[key];
+
+  if (allowed === undefined) return;
+
+  const allowedOptions = new Set<CliOptionKey>(allowed);
+
+  for (const option of Object.keys(OPTION_FLAGS) as CliOptionKey[]) {
+    if (optionIsPresent(invocation, option) && !allowedOptions.has(option)) {
+      const commandName = [command, invocation.subcommand].filter(Boolean).join(' ');
+
+      throw new CliError(
+        `${OPTION_FLAGS[option]} is not supported by \`relay ${commandName}\``,
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+  }
+
+  // JSON is cross-command; init and add explicitly reject it below.
+}
+
 export function validateInvocation(invocation: CliInvocation): void {
   const { command, subcommand } = invocation;
+
+  validateCommandOptions(invocation);
 
   if (invocation.forceRefresh && command !== 'sourcing') {
     throw new CliError('--force-refresh is only valid for sourcing', 'INVALID_ARGUMENTS', 2);

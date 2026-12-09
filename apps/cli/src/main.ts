@@ -41,6 +41,7 @@ import {
   CliError,
   boardNotFoundError,
   getSyncExitCode,
+  getVerificationExitCode,
   parseJsonStatus,
   parseLimit,
   parseOffset,
@@ -1163,6 +1164,14 @@ async function main(): Promise<void> {
 
       if (syncExitCode !== undefined) {
         process.exitCode = syncExitCode;
+      }
+    }
+
+    if (invocation.command === 'boards' && invocation.subcommand === 'verify-candidates') {
+      const verificationExitCode = getVerificationExitCode(result);
+
+      if (verificationExitCode !== undefined) {
+        process.exitCode = verificationExitCode;
       }
     }
 

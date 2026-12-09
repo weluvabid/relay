@@ -264,3 +264,67 @@ await test('bulk board verification rejects unsafe limits and concurrency', () =
     );
   }
 });
+
+await test('commands reject recognized options that they do not consume', () => {
+  for (const args of [
+    ['jobs', 'list', '--yes'],
+    ['boards', 'discover', 'https://boards.greenhouse.io/acme', '--file', 'unused.json'],
+    ['boards', 'verify', 'greenhouse', 'acme', '--status', 'verified'],
+    ['sync', 'verified', '--limit', '10'],
+    ['sync-runs', 'get', 'run-id', '--provider', 'greenhouse'],
+    ['sources', 'list', '--dry-run'],
+    ['companies', 'candidates', '--cursor', 'unused'],
+  ]) {
+    assert.throws(
+      () => validateInvocation(parseInvocation(args)),
+      (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+      `expected ${args.join(' ')} to reject an unused option`,
+    );
+  }
+});
+
+await test('JSON output remains available across non-interactive commands', () => {
+  for (const args of [
+    ['boards', 'discover', 'https://boards.greenhouse.io/acme', '--json'],
+    ['boards', 'list', '--json'],
+    ['jobs', 'list', '--json'],
+    ['jobs', 'search', 'frontend', '--json'],
+    ['sync', 'verified', '--json'],
+    ['sync-runs', 'list', '--json'],
+  ]) {
+    assert.doesNotThrow(() => validateInvocation(parseInvocation(args)));
+  }
+});
+
+await test('every documented command has a valid option contract', () => {
+  const commands = [
+    ['init'],
+    ['add', 'stripe'],
+    ['sourcing', 'greenhouse', '--slug', 'stripe'],
+    ['boards', 'discover', 'https://boards.greenhouse.io/acme'],
+    ['boards', 'discover-many', 'https://boards.greenhouse.io/acme'],
+    ['boards', 'import', '--file', 'candidates.json'],
+    ['boards', 'list'],
+    ['boards', 'get', 'greenhouse', 'stripe'],
+    ['boards', 'verify', 'greenhouse', 'stripe'],
+    ['boards', 'verify-candidates', '--provider', 'greenhouse'],
+    ['boards', 'verifications', 'greenhouse', 'stripe'],
+    ['companies', 'candidates'],
+    ['companies', 'import-enrichment', '--file', 'enrichment.jsonl'],
+    ['sources', 'export', '--file', 'sources.jsonl'],
+    ['sources', 'list'],
+    ['jobs', 'list'],
+    ['jobs', 'search', 'frontend engineer'],
+    ['sync', 'board', 'greenhouse', 'stripe'],
+    ['sync', 'verified'],
+    ['sync-runs', 'list'],
+    ['sync-runs', 'get', 'run-id'],
+  ];
+
+  for (const args of commands) {
+    assert.doesNotThrow(
+      () => validateInvocation(parseInvocation(args)),
+      `expected ${args.join(' ')} to be a valid command`,
+    );
+  }
+});
