@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
 import { WebhookDispatcher } from '@relay/delivery';
@@ -69,7 +70,7 @@ await test(
       const run = await ingestion.createRun({ provider, boardId, startedAt });
 
       runId = run.id;
-      const started = performance.now();
+      const ingestionStarted = performance.now();
 
       for (let offset = 0; offset < totalJobs; offset += jobsPerPage) {
         const page = Array.from({ length: jobsPerPage }, (_, index) => makeJob(offset + index));
@@ -90,15 +91,32 @@ await test(
         completedAt: new Date().toISOString(),
       });
 
+      const ingestionElapsedMilliseconds = performance.now() - ingestionStarted;
+      const deliveryConcurrency = 32;
+      let activeFetches = 0;
+      let peakConcurrentFetches = 0;
       const dispatcher = new WebhookDispatcher(webhooks, {
         workerId,
         batchSize: 250,
-        concurrency: 32,
+        concurrency: deliveryConcurrency,
         leaseMilliseconds: 60_000,
-        fetch: async () => new Response(null, { status: 204 }),
+        fetch: async () => {
+          activeFetches += 1;
+          peakConcurrentFetches = Math.max(peakConcurrentFetches, activeFetches);
+
+          try {
+            // Keep requests in flight long enough to exercise the configured worker pool.
+            await delay(5);
+
+            return new Response(null, { status: 204 });
+          } finally {
+            activeFetches -= 1;
+          }
+        },
       });
       let dispatched = 0;
       let delivered = 0;
+      const deliveryStarted = performance.now();
 
       while (true) {
         const result = await dispatcher.runOnce();
@@ -111,10 +129,20 @@ await test(
         }
       }
 
-      const elapsedMilliseconds = performance.now() - started;
+      const deliveryElapsedMilliseconds = performance.now() - deliveryStarted;
+      const jobOutboxEvents = await prisma.outboxEvent.count({
+        where: { aggregateType: 'job', aggregateId: { contains: boardId } },
+      });
+      const deliveredRows = await prisma.webhookDelivery.count({
+        where: { subscriptionId, status: 'delivered' },
+      });
 
       assert.equal(await prisma.job.count({ where: { provider, boardId } }), totalJobs);
-      assert.ok(delivered >= totalJobs);
+      assert.equal(jobOutboxEvents, totalJobs);
+      assert.equal(delivered, totalJobs);
+      assert.equal(deliveredRows, totalJobs);
+      assert.equal(activeFetches, 0);
+      assert.equal(peakConcurrentFetches, deliveryConcurrency);
       assert.equal(
         await prisma.webhookDelivery.count({
           where: { subscriptionId, status: { in: ['pending', 'retry', 'delivering'] } },
@@ -123,8 +151,12 @@ await test(
       );
       assert.ok(dispatched >= totalJobs);
       process.stdout.write(
-        `\nRelay load sample: ${totalJobs} jobs, ${dispatched} outbox events, ` +
-          `${delivered} webhook deliveries in ${elapsedMilliseconds.toFixed(0)}ms\n`,
+        `\nRelay load sample: ${totalJobs} jobs ingested in ` +
+          `${ingestionElapsedMilliseconds.toFixed(0)}ms ` +
+          `(${(totalJobs / (ingestionElapsedMilliseconds / 1_000)).toFixed(0)} jobs/s); ` +
+          `${dispatched} outbox events dispatched; ${delivered} webhook deliveries completed in ` +
+          `${deliveryElapsedMilliseconds.toFixed(0)}ms; ` +
+          `peak webhook concurrency ${peakConcurrentFetches}/${deliveryConcurrency}\n`,
       );
     } finally {
       if (subscriptionId !== undefined) {
