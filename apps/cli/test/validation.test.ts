@@ -5,6 +5,24 @@ import { parseInvocation } from '../src/arguments.ts';
 import { CliError } from '../src/helpers.ts';
 import { validateInvocation } from '../src/validation.ts';
 
+await test('company add accepts aliases and a plain-text company list', () => {
+  assert.doesNotThrow(() => validateInvocation(parseInvocation(['add', 'stripe', 'linear'])));
+  assert.doesNotThrow(() =>
+    validateInvocation(parseInvocation(['add', '--file', 'companies.txt', '--yes'])),
+  );
+
+  for (const args of [
+    ['add', '--file', 'companies.json'],
+    ['add', 'stripe', '--provider', 'ashby'],
+    ['add', 'stripe', '--json'],
+  ]) {
+    assert.throws(
+      () => validateInvocation(parseInvocation(args)),
+      (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+    );
+  }
+});
+
 await test('CLI initialization accepts only the optional non-interactive approval flag', () => {
   assert.doesNotThrow(() => validateInvocation(parseInvocation(['init'])));
   assert.doesNotThrow(() => validateInvocation(parseInvocation(['init', '--yes'])));

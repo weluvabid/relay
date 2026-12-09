@@ -9,6 +9,7 @@ import type { DiscoveryCandidate } from '@relay/discovery';
 import {
   buildSourceCdnUrl,
   parseSourcingCsvStream,
+  sourceSourcingCatalog,
   sourceSourcingSlug,
   SOURCING_PROVIDERS,
 } from '../src/sourcing.ts';
@@ -591,6 +592,131 @@ await test('Sourcing Engine caches metadata for 24 hours and force-refresh bypas
       delete process.env.RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS;
     } else {
       process.env.RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS = previousInterval;
+    }
+
+    await rm(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
+await test('Sourcing Engine can parse a retained catalog when upstream metadata is unavailable', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalCwd = process.cwd();
+  const previousInterval = process.env.RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS;
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), 'relay-sourcing-stale-'));
+  const csv = 'name,slug,url\n' + 'Stripe,stripe,https://job-boards.greenhouse.io/stripe\n';
+  let candidateFilePath: string | undefined;
+
+  delete process.env.RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS;
+  process.chdir(temporaryDirectory);
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+
+    if (url.startsWith('https://api.github.com/')) {
+      return Response.json([
+        {
+          sha: 'f'.repeat(40),
+          commit: { committer: { date: '2026-12-08T09:30:00Z' } },
+        },
+      ]);
+    }
+
+    if (init?.method === 'HEAD') {
+      return new Response(null, {
+        status: 200,
+        headers: { etag: '"catalog-v1"', 'content-length': String(Buffer.byteLength(csv)) },
+      });
+    }
+
+    return new Response(csv, {
+      status: 200,
+      headers: { 'content-length': String(Buffer.byteLength(csv)) },
+    });
+  };
+
+  try {
+    const initial = await sourceSourcingCatalog({
+      provider: 'greenhouse',
+      approveDownload: true,
+      dryRun: false,
+      quiet: true,
+    });
+
+    candidateFilePath = initial.candidateFilePath;
+
+    assert.equal(initial.summary.downloadedBytes, Buffer.byteLength(csv));
+
+    if (candidateFilePath !== undefined) {
+      await rm(candidateFilePath, { force: true });
+      candidateFilePath = undefined;
+    }
+
+    const manifestPath = join(temporaryDirectory, '.relay', 'catalog', 'manifest.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+      sources: Record<string, { checkedAt: string }>;
+    };
+    const sourceMetadata = manifest.sources.greenhouse;
+
+    if (sourceMetadata === undefined)
+      throw new Error('Greenhouse source metadata was not persisted');
+
+    sourceMetadata.checkedAt = new Date(Date.now() - 25 * 3_600_000).toISOString();
+    await writeFile(manifestPath, `${JSON.stringify(manifest)}\n`);
+
+    let offlineMetadataRequests = 0;
+
+    globalThis.fetch = async (input) => {
+      offlineMetadataRequests += 1;
+      assert.ok(String(input).startsWith('https://api.github.com/'));
+      throw new Error('upstream metadata unavailable');
+    };
+
+    const stale = await sourceSourcingCatalog({
+      provider: 'greenhouse',
+      approveDownload: true,
+      dryRun: false,
+      allowStale: true,
+      quiet: true,
+    });
+
+    candidateFilePath = stale.candidateFilePath;
+
+    assert.equal(stale.summary.staleSource, true);
+    assert.equal(stale.summary.metadataRevalidated, false);
+    assert.equal(stale.summary.downloadedBytes, 0);
+    assert.equal((stale.summary.counts as { acceptedRows: number }).acceptedRows, 1);
+    assert.equal(offlineMetadataRequests, 1);
+
+    if (candidateFilePath !== undefined) {
+      await rm(candidateFilePath, { force: true });
+      candidateFilePath = undefined;
+    }
+
+    const reused = await sourceSourcingCatalog({
+      provider: 'greenhouse',
+      approveDownload: true,
+      dryRun: false,
+      allowStale: true,
+      reuseStaleMetadata: true,
+      quiet: true,
+    });
+
+    candidateFilePath = reused.candidateFilePath;
+
+    assert.equal(reused.summary.staleSource, true);
+    assert.equal(reused.summary.downloadedBytes, 0);
+    assert.equal(offlineMetadataRequests, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    process.chdir(originalCwd);
+
+    if (previousInterval === undefined) {
+      delete process.env.RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS;
+    } else {
+      process.env.RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS = previousInterval;
+    }
+
+    if (candidateFilePath !== undefined) {
+      await rm(candidateFilePath, { force: true });
     }
 
     await rm(temporaryDirectory, { recursive: true, force: true });

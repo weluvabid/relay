@@ -62,6 +62,48 @@ export function validateInvocation(invocation: CliInvocation): void {
     return;
   }
 
+  if (command === 'add') {
+    if (invocation.file !== undefined && !invocation.file.toLowerCase().endsWith('.txt')) {
+      throw new CliError(
+        'relay add --file requires a plain-text .txt file',
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+
+    if (invocation.json || invocation.all || invocation.dryRun || invocation.forceRefresh) {
+      throw new CliError(
+        'relay add does not support --json, --all, --dry-run or --force-refresh',
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+
+    if (
+      invocation.provider !== undefined ||
+      invocation.status !== undefined ||
+      invocation.boardId !== undefined ||
+      invocation.limit !== undefined ||
+      invocation.offset !== undefined ||
+      invocation.cursor !== undefined ||
+      invocation.concurrency !== undefined ||
+      invocation.slug !== undefined ||
+      invocation.employmentTypes !== undefined ||
+      invocation.countryCodes !== undefined ||
+      invocation.workplaceTypes !== undefined ||
+      invocation.publishedAfter !== undefined ||
+      invocation.publishedBefore !== undefined
+    ) {
+      throw new CliError(
+        'relay add accepts company aliases, --file <companies.txt> and --yes only',
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+
+    return;
+  }
+
   if (command === 'sourcing') {
     requiredPositionals(invocation, 0);
 

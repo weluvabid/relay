@@ -170,6 +170,7 @@ export function sourceSourcingSlug(options: {
   readonly dryRun: boolean;
   readonly signal?: AbortSignal;
   readonly forceRefresh?: boolean;
+  readonly quiet?: boolean;
 }): Promise<SourcingResult> {
   return sourceSourcing(options);
 }
@@ -180,6 +181,9 @@ export function sourceSourcingCatalog(options: {
   readonly dryRun: boolean;
   readonly signal?: AbortSignal;
   readonly forceRefresh?: boolean;
+  readonly quiet?: boolean;
+  readonly allowStale?: boolean;
+  readonly reuseStaleMetadata?: boolean;
 }): Promise<SourcingResult> {
   return sourceSourcing(options);
 }
@@ -191,6 +195,9 @@ async function sourceSourcing(options: {
   readonly dryRun: boolean;
   readonly signal?: AbortSignal;
   readonly forceRefresh?: boolean;
+  readonly quiet?: boolean;
+  readonly allowStale?: boolean;
+  readonly reuseStaleMetadata?: boolean;
 }): Promise<SourcingResult> {
   const source = getProviderSource(options.provider);
   const signal = options.signal ?? new AbortController().signal;
@@ -202,8 +209,42 @@ async function sourceSourcing(options: {
     options.forceRefresh === true
       ? undefined
       : getFreshCachedMetadata(source, previous, now, revalidationIntervalMs);
-  const metadataRevalidated = cachedUpstream === undefined;
-  const upstream = cachedUpstream ?? (await fetchSourceMetadata(source, signal));
+  let metadataRevalidated = cachedUpstream === undefined;
+  let staleSource = false;
+  let upstream: UpstreamMetadata;
+
+  if (cachedUpstream !== undefined) {
+    upstream = cachedUpstream;
+  } else if (options.reuseStaleMetadata === true) {
+    if (options.allowStale !== true) {
+      throw new Error('Reusing a retained catalog revision requires allowStale');
+    }
+
+    const retained = await getRetainedSourceMetadata(source, options.provider, previous);
+
+    if (retained === undefined) {
+      throw new Error(`${options.provider} has no integrity-verified retained catalog revision`);
+    }
+
+    upstream = retained;
+    metadataRevalidated = false;
+    staleSource = true;
+  } else {
+    try {
+      upstream = await fetchSourceMetadata(source, signal);
+    } catch (error) {
+      if (signal.aborted || options.allowStale !== true) throw error;
+
+      const retained = await getRetainedSourceMetadata(source, options.provider, previous);
+
+      if (retained === undefined) throw error;
+
+      upstream = retained;
+      metadataRevalidated = false;
+      staleSource = true;
+    }
+  }
+
   const checkedAt = metadataRevalidated
     ? new Date().toISOString()
     : (previous?.checkedAt ?? new Date().toISOString());
@@ -242,6 +283,7 @@ async function sourceSourcing(options: {
     downloadApprovalRequired: !options.dryRun && !options.approveDownload && downloadRequired,
     localArtifactAvailable,
     dryRun: options.dryRun,
+    staleSource,
     nextCommand:
       options.slug === undefined
         ? `pnpm relay sourcing ${options.provider} --all --yes`
@@ -281,6 +323,8 @@ async function sourceSourcing(options: {
     ? 'using retained source (0 bytes)'
     : `downloading approximately ${formatBytes(upstream.size)}`;
   const reportProgress = (progress: ParseProgress): void => {
+    if (options.quiet === true) return;
+
     process.stderr.write(
       `  parsed ${progress.parsedRows.toLocaleString('en-US')} rows ` +
         `(accepted ${progress.acceptedRows.toLocaleString('en-US')}, ` +
@@ -290,7 +334,11 @@ async function sourceSourcing(options: {
 
   const sourcingTarget = options.slug ?? 'catalog';
 
-  process.stderr.write(`Sourcing ${options.provider}/${sourcingTarget}: ${transferDescription}\n`);
+  if (options.quiet !== true) {
+    process.stderr.write(
+      `Sourcing ${options.provider}/${sourcingTarget}: ${transferDescription}\n`,
+    );
+  }
 
   let counts: ParseCounts;
   let rejectionDiagnostics: RejectionDiagnostics;
@@ -348,6 +396,7 @@ async function sourceSourcing(options: {
         checkedAt,
         signal,
         reportProgress,
+        options.quiet === true,
         onCandidate,
       );
 
@@ -419,6 +468,7 @@ async function sourceSourcing(options: {
       // This summary describes the current invocation; the manifest retains the
       // historical byte count for the artifact itself.
       downloadedBytes: downloadRequired ? (downloadedBytes ?? upstream.size) : 0,
+      staleSource,
       counts,
       rejectionDiagnostics,
       normalizationDiagnostics,
@@ -863,6 +913,54 @@ function getRevalidationIntervalMs(): number {
   return hours * 3_600_000;
 }
 
+async function getRetainedSourceMetadata(
+  source: ProviderSource,
+  provider: SourcingProvider,
+  previous: SourceMetadata | undefined,
+): Promise<UpstreamMetadata | undefined> {
+  if (
+    previous === undefined ||
+    previous.provider !== provider ||
+    previous.repository !== REPOSITORY ||
+    previous.sourcePath !== source.sourcePath ||
+    previous.sourceRef !== source.sourceRef ||
+    previous.sourceCommitSha === undefined ||
+    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(previous.sourceCommitSha) ||
+    previous.sourceUpdatedAt === undefined ||
+    !Number.isFinite(Date.parse(previous.sourceUpdatedAt)) ||
+    previous.sha256 === undefined ||
+    !/^[a-f0-9]{64}$/iu.test(previous.sha256) ||
+    !Number.isSafeInteger(previous.sourceSizeBytes) ||
+    previous.sourceSizeBytes <= 0 ||
+    previous.sourceSizeBytes > MAX_SOURCE_BYTES
+  ) {
+    return undefined;
+  }
+
+  const expectedFingerprint = createHash('sha256')
+    .update(`${source.sourcePath}:${previous.sourceCommitSha}`)
+    .digest('hex');
+  const expectedArtifactPath = `.relay/catalog/revisions/${expectedFingerprint}/${provider}.csv`;
+
+  if (
+    previous.sourceFingerprint !== expectedFingerprint ||
+    previous.artifactPath !== expectedArtifactPath ||
+    !(await fileExists(join(process.cwd(), expectedArtifactPath)))
+  ) {
+    return undefined;
+  }
+
+  return {
+    sourceRef: source.sourceRef,
+    sourceCommitSha: previous.sourceCommitSha,
+    sourceUpdatedAt: previous.sourceUpdatedAt,
+    sourceFingerprint: expectedFingerprint,
+    downloadUrl: buildSourceCdnUrl(previous.sourceCommitSha, source.sourcePath),
+    size: previous.sourceSizeBytes,
+    ...(previous.etag === undefined ? {} : { etag: previous.etag }),
+  };
+}
+
 function getFreshCachedMetadata(
   source: ProviderSource,
   previous: SourceMetadata | undefined,
@@ -955,7 +1053,7 @@ function createMetadataRecord(options: {
     sourceCommitSha: upstream.sourceCommitSha,
     sourceUpdatedAt: upstream.sourceUpdatedAt,
     ...(upstream.etag === undefined ? {} : { etag: upstream.etag }),
-    sourceSizeBytes: options.downloadedBytes ?? previous?.sourceSizeBytes ?? upstream.size,
+    sourceSizeBytes: options.downloadedBytes ?? upstream.size,
     checkedAt,
     ...(downloadedAt === undefined ? {} : { downloadedAt }),
     ...(parsedAt === undefined ? {} : { parsedAt }),
@@ -1100,6 +1198,7 @@ async function downloadAndParse(
   checkedAt: string,
   signal: AbortSignal,
   reportProgress: (progress: ParseProgress) => void,
+  quiet: boolean,
   onCandidate?: (candidate: DiscoveryCandidate) => void | Promise<void>,
 ): Promise<{
   readonly temporaryPath: string;
@@ -1166,7 +1265,7 @@ async function downloadAndParse(
       hash.update(buffer);
       await file.writeFile(buffer);
 
-      if (actualBytes - lastProgressBytes >= 1_000_000) {
+      if (!quiet && actualBytes - lastProgressBytes >= 1_000_000) {
         lastProgressBytes = actualBytes;
         process.stderr.write(`  received ${formatBytes(actualBytes)}\n`);
       }

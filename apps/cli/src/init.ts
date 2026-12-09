@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { open, readFile, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
-import { createInterface } from 'node:readline/promises';
 import { join } from 'node:path';
+import { cancel, confirm, isCancel } from '@clack/prompts';
 
 export interface InitializeEnvironmentOptions {
   readonly cwd?: string;
@@ -33,18 +33,19 @@ function replaceAssignment(template: string, name: string, value: string): strin
 }
 
 async function confirmInitialization(): Promise<boolean> {
-  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await confirm({
+    message: 'Create .env with local defaults and fresh secrets?',
+    initialValue: true,
+  });
 
-  try {
-    const answer = await prompt.question(
-      'Create .env with local defaults and fresh secrets? [Y/n] ',
-    );
-    const normalized = answer.trim().toLowerCase();
+  if (isCancel(answer)) {
+    cancel('Setup cancelled.');
+    process.exitCode = 130;
 
-    return normalized === '' || normalized === 'y' || normalized === 'yes';
-  } finally {
-    prompt.close();
+    return false;
   }
+
+  return answer;
 }
 
 export async function initializeEnvironment(

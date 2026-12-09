@@ -52,6 +52,7 @@ import {
 } from './helpers.ts';
 import { validateInvocation } from './validation.ts';
 import { initializeEnvironment } from './init.ts';
+import { runInteractiveCli } from './interactive.ts';
 
 const logger = createRelayLogger(
   'cli',
@@ -66,10 +67,16 @@ let interrupted = false;
 const HELP = `Relay CLI
 
 Usage:
+  pnpm relay                         Open the interactive workspace
+  pnpm relay add <company...>        Connect companies by catalog alias
+  pnpm relay add --file <companies.txt>
   pnpm relay [--json] <command> <subcommand> [options]
 
 Setup:
   init [--yes]
+
+Interactive:
+  add [company-alias ...] [--file <companies.txt>] [--yes]
 
 Source catalog:
   sources list [--provider <provider>] [--limit <n>] [--offset <n>]
@@ -105,7 +112,7 @@ Jobs and sync:
 
 Options:
   -j, --json             Emit machine-readable JSON to stdout
-  -f, --file <path>      Read JSON input from a file
+  -f, --file <path>      Read command-specific input from a file
       --provider <name>  Filter by ATS provider
       --status <status>  Filter by board or sync-run status
       --board-id <id>    Filter by board ID
@@ -120,7 +127,7 @@ Options:
       --all               Verify all candidates or source the complete provider catalog (explicit opt-in)
       --dry-run           Show preflight or candidate counts without downloading or importing
       --slug               Provider board slug for targeted sourcing
-      --yes                Approve setup or the estimated source download and import
+      --yes                Approve setup, catalog downloads and company imports
       --force-refresh      Bypass the local catalog metadata revalidation interval
       --concurrency       Concurrent verifications per provider (default 2, maximum 8)
   -h, --help             Show this help
@@ -277,6 +284,24 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
     }
   }
 
+  if (invocation.command === undefined || invocation.command === 'add') {
+    const databaseUrl = process.env.DATABASE_URL?.trim();
+    const webhookSecretEncryptionKey = process.env.WEBHOOK_SECRET_ENCRYPTION_KEY?.trim();
+
+    if (
+      databaseUrl === undefined ||
+      databaseUrl.length === 0 ||
+      webhookSecretEncryptionKey === undefined ||
+      webhookSecretEncryptionKey.length < 43
+    ) {
+      throw new CliError(
+        'Relay is not initialized. Run `pnpm relay init`, then `pnpm stack:up`.',
+        'INVALID_CONFIGURATION',
+        1,
+      );
+    }
+  }
+
   const prisma = createPrismaClient(undefined, { allowExitOnIdle: true });
   const abortController = new AbortController();
   const onSigint = (): void => {
@@ -288,6 +313,8 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
     abortController.abort(new Error('Interrupted by SIGTERM'));
   };
   const supportsCancellation =
+    invocation.command === undefined ||
+    invocation.command === 'add' ||
     (invocation.command === 'boards' &&
       (invocation.subcommand === 'verify' || invocation.subcommand === 'verify-candidates')) ||
     (invocation.command === 'sync' &&
@@ -299,15 +326,39 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
   }
 
   try {
-    await prisma.$connect();
     const webhookSecretEncryptionKey = process.env.WEBHOOK_SECRET_ENCRYPTION_KEY?.trim();
 
     if (webhookSecretEncryptionKey === undefined || webhookSecretEncryptionKey.length < 43) {
+      if (invocation.command === undefined || invocation.command === 'add') {
+        throw new CliError(
+          'Relay is not initialized. Run `pnpm relay init`, then `pnpm stack:up`.',
+          'INVALID_CONFIGURATION',
+          1,
+        );
+      }
+
       throw new CliError(
         'WEBHOOK_SECRET_ENCRYPTION_KEY must be configured with a base64-encoded 32-byte key',
         'INVALID_CONFIGURATION',
         1,
       );
+    }
+
+    try {
+      await prisma.$connect();
+    } catch (error) {
+      if (invocation.command === undefined || invocation.command === 'add') {
+        const retryCommand =
+          invocation.command === 'add' ? 'pnpm relay add <company-alias>' : 'pnpm relay';
+
+        throw new CliError(
+          `PostgreSQL is not reachable. Start the local stack with \`pnpm stack:up\`, then run \`${retryCommand}\` again.`,
+          'DATABASE_UNAVAILABLE',
+          1,
+        );
+      }
+
+      throw error;
     }
 
     const application = createApplication(prisma, webhookSecretEncryptionKey, {
@@ -318,6 +369,28 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
     });
     const command = invocation.command;
     const subcommand = invocation.subcommand;
+
+    if (command === undefined) {
+      await runInteractiveCli(application, { signal: abortController.signal });
+
+      return undefined;
+    }
+
+    if (command === 'add') {
+      const aliases = [
+        ...(subcommand === undefined ? [] : [subcommand]),
+        ...invocation.positionals,
+      ];
+
+      await runInteractiveCli(application, {
+        signal: abortController.signal,
+        initialAliases: aliases,
+        ...(invocation.file === undefined ? {} : { companyFile: invocation.file }),
+        yes: invocation.yes,
+      });
+
+      return undefined;
+    }
 
     if (command === 'boards' && subcommand === 'discover') {
       requiredPositionals(invocation, 1);
@@ -1016,13 +1089,44 @@ async function main(): Promise<void> {
   try {
     invocation = parseInvocation(process.argv.slice(2));
 
-    if (invocation.help || invocation.command === undefined) {
+    if (
+      invocation.help ||
+      (invocation.command === undefined && !(process.stdin.isTTY && process.stdout.isTTY))
+    ) {
       process.stdout.write(HELP);
 
       return;
     }
 
-    validateInvocation(invocation);
+    if (invocation.command === undefined && invocation.json) {
+      throw new CliError(
+        'The interactive workspace does not support --json; use an explicit CLI command.',
+        'INVALID_ARGUMENTS',
+        2,
+      );
+    }
+
+    if (invocation.command !== undefined) validateInvocation(invocation);
+
+    if (invocation.command === 'add') {
+      const aliases = [
+        ...(invocation.subcommand === undefined ? [] : [invocation.subcommand]),
+        ...invocation.positionals,
+      ];
+      const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true;
+
+      if (!interactive && !invocation.yes) {
+        throw new CliError('Non-interactive `relay add` requires --yes', 'INVALID_ARGUMENTS', 2);
+      }
+
+      if (!interactive && aliases.length === 0 && invocation.file === undefined) {
+        throw new CliError(
+          'Provide company aliases or --file <companies.txt>',
+          'INVALID_ARGUMENTS',
+          2,
+        );
+      }
+    }
 
     if (invocation.command === 'init') {
       const result = await initializeEnvironment({ yes: invocation.yes });
@@ -1039,7 +1143,7 @@ async function main(): Promise<void> {
             'Review the existing values and run `pnpm stack:up` when the database ' +
             'configuration is ready.\n',
         );
-      } else {
+      } else if (process.exitCode !== 130) {
         process.stdout.write('Setup cancelled; no files were changed.\n');
       }
 
@@ -1048,7 +1152,9 @@ async function main(): Promise<void> {
 
     const result = await execute(invocation);
 
-    writeResult(result, invocation.json);
+    if (invocation.command !== undefined && invocation.command !== 'add') {
+      writeResult(result, invocation.json);
+    }
 
     if (interrupted) {
       process.exitCode = 130;
