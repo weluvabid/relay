@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 
+import { ATS_PROVIDERS } from '@relay/domain';
+import type { ATSProvider, JobDraft } from '@relay/domain';
 import { parseCareerBoardUrl } from '@relay/discovery';
 import { jobAggregateId } from '../src/aggregate-id.ts';
-import type { ATSProvider, JobDraft } from '@relay/domain';
 import type { Prisma } from '../generated/prisma/client.ts';
 
 import {
@@ -21,6 +22,43 @@ if (databaseUrl === undefined || databaseUrl.trim().length === 0) {
     'RELAY_TEST_DATABASE_URL is required. Run this test through pnpm test:integration.',
   );
 }
+
+await test(
+  'PostgreSQL workspace statistics use aggregate queries and board pages support stable ordering',
+  { timeout: 30_000 },
+  async () => {
+    const prisma = createPrismaClient(databaseUrl);
+    const registry = new PostgresBoardRegistry(prisma);
+
+    try {
+      const [totalBoards, verifiedBoards, jobs, page] = await Promise.all([
+        prisma.board.count(),
+        prisma.board.count({ where: { status: 'verified' } }),
+        prisma.board.aggregate({ _sum: { jobCount: true } }),
+        registry.list({ limit: 25, order: 'provider' }),
+      ]);
+      const stats = await registry.getStats();
+
+      assert.deepEqual(stats, {
+        totalBoards,
+        verifiedBoards,
+        indexedJobs: jobs._sum.jobCount ?? 0,
+      });
+      assert.ok(
+        page.every((board, index) => {
+          const previous = page[index - 1];
+
+          return (
+            previous === undefined ||
+            ATS_PROVIDERS.indexOf(previous.provider) <= ATS_PROVIDERS.indexOf(board.provider)
+          );
+        }),
+      );
+    } finally {
+      await prisma.$disconnect();
+    }
+  },
+);
 
 await test(
   'PostgreSQL catalog candidate replay is a persistence no-op for the same source revision',

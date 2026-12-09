@@ -111,6 +111,15 @@ await test('board application discovers, imports, verifies and queries boards', 
   assert.equal(importedBoards.length, 1);
   assert.equal(importedBoards[0]?.provider, 'greenhouse');
   assert.equal(await application.boards.discoverUrl('https://careers.example.com/jobs'), undefined);
+  assert.deepEqual(await application.boards.getWorkspaceStats(), {
+    totalBoards: 2,
+    verifiedBoards: 1,
+    indexedJobs: 0,
+  });
+  assert.deepEqual(
+    (await application.boards.listBoards({ order: 'provider' })).map((board) => board.provider),
+    ['ashby', 'greenhouse'],
+  );
 });
 
 await test('board verification fails explicitly when the provider adapter is not registered', async () => {

@@ -16,6 +16,7 @@ import type {
   BoardVerificationAttempt,
   BoardRegistry,
   BoardRegistryFilter,
+  BoardRegistryStats,
   BoardStatus,
   DiscoveryCandidate,
   VerificationPolicy,
@@ -258,12 +259,43 @@ export class PostgresBoardRegistry implements BoardRegistry {
         ...(filter.status === undefined ? {} : { status: filter.status }),
       },
       include: boardInclude,
-      orderBy: [{ updatedAt: 'desc' }, { provider: 'asc' }, { boardId: 'asc' }],
+      orderBy:
+        filter.order === 'provider'
+          ? [{ provider: 'asc' }, { boardId: 'asc' }]
+          : [{ updatedAt: 'desc' }, { provider: 'asc' }, { boardId: 'asc' }],
       ...(filter.offset === undefined ? {} : { skip: filter.offset }),
       ...(filter.limit === undefined ? {} : { take: filter.limit }),
     });
 
     return records.map(toBoardRecord);
+  }
+
+  async getStats(): Promise<BoardRegistryStats> {
+    const [stats] = await this.prisma.$queryRaw<
+      { totalBoards: bigint; verifiedBoards: bigint; indexedJobs: bigint }[]
+    >(Prisma.sql`
+      SELECT
+        COUNT(*)::bigint AS "totalBoards",
+        COUNT(*) FILTER (WHERE status = 'verified'::board_status)::bigint AS "verifiedBoards",
+        COALESCE(SUM(job_count), 0)::bigint AS "indexedJobs"
+      FROM boards
+    `);
+
+    if (stats === undefined) {
+      throw new Error('PostgreSQL did not return workspace board statistics');
+    }
+
+    const result = {
+      totalBoards: Number(stats.totalBoards),
+      verifiedBoards: Number(stats.verifiedBoards),
+      indexedJobs: Number(stats.indexedJobs),
+    };
+
+    if (Object.values(result).some((value) => !Number.isSafeInteger(value) || value < 0)) {
+      throw new RangeError('Workspace statistics exceed JavaScript safe integer bounds');
+    }
+
+    return result;
   }
 
   async listSources(filter: SourceCatalogFilter = {}): Promise<readonly SourceCatalogRecord[]> {

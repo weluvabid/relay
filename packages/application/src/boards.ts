@@ -6,6 +6,7 @@ import type {
   BoardRecord,
   BoardRegistry,
   BoardRegistryFilter,
+  BoardRegistryStats,
   DiscoveryCandidate,
   DiscoveryMetadata,
   VerificationPolicy,
@@ -75,6 +76,10 @@ export class BoardApplicationService {
 
   listBoards(filter: BoardRegistryFilter = {}): Promise<readonly BoardRecord[]> {
     return this.registry.list(filter);
+  }
+
+  getWorkspaceStats(): Promise<BoardRegistryStats> {
+    return this.registry.getStats();
   }
 
   listSources(filter: SourceCatalogFilter = {}): Promise<readonly SourceCatalogRecord[]> {

@@ -25,6 +25,13 @@ export interface BoardRegistryFilter {
   readonly status?: BoardStatus;
   readonly limit?: number;
   readonly offset?: number;
+  readonly order?: 'recent' | 'provider';
+}
+
+export interface BoardRegistryStats {
+  readonly totalBoards: number;
+  readonly verifiedBoards: number;
+  readonly indexedJobs: number;
 }
 
 export interface SourceCatalogFilter {
@@ -41,6 +48,7 @@ export interface BoardRegistry {
   upsertCandidate(candidate: DiscoveryCandidate): Promise<BoardRecord>;
   get(provider: ATSProvider, boardId: string): Promise<BoardRecord | undefined>;
   list(filter?: BoardRegistryFilter): Promise<readonly BoardRecord[]>;
+  getStats(): Promise<BoardRegistryStats>;
   listSources(filter?: SourceCatalogFilter): Promise<readonly SourceCatalogRecord[]>;
   enrichCompany(enrichment: CompanyEnrichment): Promise<'applied' | 'already_applied'>;
   listVerificationAttempts(
@@ -167,13 +175,36 @@ export class InMemoryBoardRegistry implements BoardRegistry {
       .filter((record) => filter.provider === undefined || record.provider === filter.provider)
       .filter((record) => filter.status === undefined || record.status === filter.status)
       .sort((left, right) => {
-        const byUpdatedAt = right.updatedAt.localeCompare(left.updatedAt);
         const byProvider =
           ATS_PROVIDERS.indexOf(left.provider) - ATS_PROVIDERS.indexOf(right.provider);
+
+        if (filter.order === 'provider') {
+          return byProvider || left.boardId.localeCompare(right.boardId);
+        }
+
+        const byUpdatedAt = right.updatedAt.localeCompare(left.updatedAt);
 
         return byUpdatedAt || byProvider || left.boardId.localeCompare(right.boardId);
       })
       .slice(filter.offset ?? 0, (filter.offset ?? 0) + (filter.limit ?? Number.POSITIVE_INFINITY));
+  }
+
+  async getStats(): Promise<BoardRegistryStats> {
+    let totalBoards = 0;
+    let verifiedBoards = 0;
+    let indexedJobs = 0;
+
+    for (const board of this.records.values()) {
+      totalBoards += 1;
+
+      if (board.status === 'verified') {
+        verifiedBoards += 1;
+      }
+
+      indexedJobs += board.jobCount ?? 0;
+    }
+
+    return { totalBoards, verifiedBoards, indexedJobs };
   }
 
   async listSources(filter: SourceCatalogFilter = {}): Promise<readonly SourceCatalogRecord[]> {

@@ -147,6 +147,42 @@ await test('Workday tenants with the same site ID remain separate registry entri
   assert.equal((await registry.listSources()).length, 2);
 });
 
+await test('board registry exposes workspace aggregates and stable provider ordering', async () => {
+  const registry = new InMemoryBoardRegistry();
+  const later = await registry.upsertCandidate({
+    provider: 'greenhouse',
+    boardId: 'zeta',
+    sourceUrl: 'https://boards.greenhouse.io/zeta',
+    source: 'manual',
+    discoveredAt: checkedAt,
+  });
+  const earlier = await registry.upsertCandidate({
+    provider: 'ashby',
+    boardId: 'alpha',
+    sourceUrl: 'https://jobs.ashbyhq.com/alpha',
+    source: 'manual',
+    discoveredAt: checkedAt,
+  });
+
+  await registry.recordVerification('ashby', earlier.boardId, {
+    provider: 'ashby',
+    boardId: earlier.boardId,
+    status: 'verified',
+    checkedAt,
+    jobCount: 7,
+  });
+
+  const stats = await registry.getStats();
+  const ordered = await registry.list({ order: 'provider' });
+
+  assert.deepEqual(stats, { totalBoards: 2, verifiedBoards: 1, indexedJobs: 7 });
+  assert.deepEqual(
+    ordered.map((board) => `${board.provider}/${board.boardId}`),
+    ['ashby/alpha', 'greenhouse/zeta'],
+  );
+  assert.equal(later.boardId, 'zeta');
+});
+
 await test('URL discovery rejects unsupported hosts and insecure schemes', async () => {
   assert.equal(parseCareerBoardUrl('https://careers.example.com/jobs/acme'), undefined);
   assert.equal(parseCareerBoardUrl('http://jobs.ashbyhq.com/acme'), undefined);
