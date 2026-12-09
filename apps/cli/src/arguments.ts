@@ -15,6 +15,7 @@ export interface CliInvocation {
   readonly help: boolean;
   readonly all: boolean;
   readonly dryRun: boolean;
+  readonly forceRefresh: boolean;
   readonly yes: boolean;
   readonly slug: string | undefined;
   readonly concurrency: string | undefined;
@@ -40,6 +41,7 @@ export function parseInvocation(args: readonly string[]): CliInvocation {
       help: { type: 'boolean', short: 'h' },
       all: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
+      'force-refresh': { type: 'boolean' },
       yes: { type: 'boolean' },
       slug: { type: 'string' },
       concurrency: { type: 'string' },
@@ -70,6 +72,7 @@ export function parseInvocation(args: readonly string[]): CliInvocation {
     help: parsed.values.help ?? false,
     all: parsed.values.all ?? false,
     dryRun: parsed.values['dry-run'] ?? false,
+    forceRefresh: parsed.values['force-refresh'] ?? false,
     yes: parsed.values.yes ?? false,
     slug: parsed.values.slug,
     concurrency: parsed.values.concurrency,

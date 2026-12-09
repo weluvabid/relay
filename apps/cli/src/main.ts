@@ -70,7 +70,7 @@ Usage:
 Source catalog:
   sources list [--provider <provider>] [--limit <n>] [--offset <n>]
   sources export --file <registry.jsonl> [--provider <provider>]
-  sourcing <provider> (--slug <board-slug> | --all) [--yes] [--dry-run]
+  sourcing <provider> (--slug <board-slug> | --all) [--yes] [--dry-run] [--force-refresh]
     providers: ashby, greenhouse, lever, smartrecruiters, workable, recruitee, teamtailor, pinpoint
 
 Companies:
@@ -117,6 +117,7 @@ Options:
       --dry-run           Show preflight or candidate counts without downloading or importing
       --slug               Provider board slug for targeted sourcing
       --yes                Approve the estimated source download and import
+      --force-refresh      Bypass the local catalog metadata revalidation interval
       --concurrency       Concurrent verifications per provider (default 2, maximum 8)
   -h, --help             Show this help
 
@@ -237,6 +238,7 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
               provider,
               approveDownload: invocation.yes,
               dryRun: invocation.dryRun,
+              forceRefresh: invocation.forceRefresh,
               signal: sourcingAbortController.signal,
             })
           : await sourceSourcingSlug({
@@ -244,6 +246,7 @@ async function execute(invocation: CliInvocation): Promise<unknown> {
               slug,
               approveDownload: invocation.yes,
               dryRun: invocation.dryRun,
+              forceRefresh: invocation.forceRefresh,
               signal: sourcingAbortController.signal,
             });
 

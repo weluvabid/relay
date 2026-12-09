@@ -147,6 +147,9 @@ await test('Sourcing Engine accepts supported providers and requires approval', 
     );
     assert.doesNotThrow(() => validateInvocation(parseInvocation(['sourcing', provider, '--all'])));
     assert.doesNotThrow(() =>
+      validateInvocation(parseInvocation(['sourcing', provider, '--all', '--force-refresh'])),
+    );
+    assert.doesNotThrow(() =>
       validateInvocation(parseInvocation(['sourcing', provider, '--all', '--yes'])),
     );
   }
@@ -160,6 +163,7 @@ await test('Sourcing Engine accepts supported providers and requires approval', 
     ['sourcing', 'workday', '--slug', 'stripe'],
     ['sourcing', 'unknown', '--slug', 'stripe'],
     ['sourcing'],
+    ['companies', 'candidates', '--force-refresh'],
   ]) {
     assert.throws(
       () => validateInvocation(parseInvocation(args)),

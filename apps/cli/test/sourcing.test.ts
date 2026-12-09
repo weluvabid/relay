@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import test from 'node:test';
 import type { DiscoveryCandidate } from '@relay/discovery';
 
 import {
   buildSourceCdnUrl,
   parseSourcingCsvStream,
-  purgeSourceCdnUrl,
   sourceSourcingSlug,
   SOURCING_PROVIDERS,
 } from '../src/sourcing.ts';
@@ -87,7 +89,7 @@ await test('Sourcing Engine maps canonical CSV rows through existing URL discove
       duplicateRows: 0,
     });
     assert.equal(result.candidate?.provenance?.sourceFingerprint, PROVENANCE.sourceFingerprint);
-    assert.equal('sourceLastModified' in (result.candidate?.provenance ?? {}), false);
+    assert.equal('sourceUpdatedAt' in (result.candidate?.provenance ?? {}), false);
     assert.equal(result.candidate?.provenance?.sourceDownloadedAt, PROVENANCE.downloadedAt);
   }
 });
@@ -357,44 +359,12 @@ await test('Sourcing Engine builds branch-based jsDelivr URLs', () => {
   );
 });
 
-await test('Sourcing Engine treats jsDelivr branch purge as best-effort', async () => {
-  const originalFetch = globalThis.fetch;
-  const requests: string[] = [];
-
-  globalThis.fetch = async (input) => {
-    requests.push(String(input));
-
-    return new Response('branch aliases may not be purgeable', { status: 400 });
-  };
-
-  try {
-    await purgeSourceCdnUrl(
-      'https://cdn.jsdelivr.net/gh/kalil0321/ats-scrapers@main/ats-companies/greenhouse.csv',
-      new AbortController().signal,
-    );
-    assert.deepEqual(requests, [
-      'https://purge.jsdelivr.net/gh/kalil0321/ats-scrapers@main/ats-companies/greenhouse.csv',
-    ]);
-
-    globalThis.fetch = async () => {
-      throw new Error('purge endpoint unavailable');
-    };
-    await assert.doesNotReject(() =>
-      purgeSourceCdnUrl(
-        'https://cdn.jsdelivr.net/gh/kalil0321/ats-scrapers@main/ats-companies/greenhouse.csv',
-        new AbortController().signal,
-      ),
-    );
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-await test('Sourcing Engine uses jsDelivr branch metadata without GitHub API or dry-run side effects', async () => {
+await test('Sourcing Engine resolves file-specific GitHub revision metadata and uses immutable CDN URLs', async () => {
   const originalFetch = globalThis.fetch;
   const previousGitHubToken = process.env.GITHUB_TOKEN;
   const previousGhToken = process.env.GH_TOKEN;
   const requests: { readonly url: string; readonly method: string }[] = [];
+  const commitSha = 'a'.repeat(40);
 
   process.env.GITHUB_TOKEN = 'must-not-be-used';
   process.env.GH_TOKEN = 'must-not-be-used-either';
@@ -405,12 +375,30 @@ await test('Sourcing Engine uses jsDelivr branch metadata without GitHub API or 
 
     requests.push({ url, method });
 
+    if (url.startsWith('https://api.github.com/')) {
+      const parsedUrl = new URL(url);
+
+      assert.equal(parsedUrl.searchParams.get('path'), 'ats-companies/recruitee.csv');
+      assert.equal(parsedUrl.searchParams.get('sha'), 'main');
+      assert.equal(parsedUrl.searchParams.get('per_page'), '1');
+
+      return Response.json([
+        {
+          sha: commitSha,
+          commit: { committer: { date: '2026-12-07T09:30:00Z' } },
+        },
+      ]);
+    }
+
+    assert.equal(method, 'HEAD');
+    assert.equal(
+      url,
+      `https://cdn.jsdelivr.net/gh/kalil0321/ats-scrapers@${commitSha}/ats-companies/recruitee.csv`,
+    );
+
     return new Response(null, {
       status: 200,
-      headers: {
-        etag: '"seed-catalog-v1"',
-        'content-length': '1024',
-      },
+      headers: { etag: '"seed-catalog-v1"', 'content-length': '1024' },
     });
   };
 
@@ -420,17 +408,27 @@ await test('Sourcing Engine uses jsDelivr branch metadata without GitHub API or 
       slug: 'example',
       approveDownload: false,
       dryRun: true,
+      forceRefresh: true,
     });
 
     assert.equal(result.summary.downloadRequired, true);
     assert.match(String(result.summary.upstreamSourceFingerprint), /^[a-f0-9]{64}$/u);
-    assert.deepEqual(requests, [
-      {
-        url: 'https://cdn.jsdelivr.net/gh/kalil0321/ats-scrapers@main/ats-companies/recruitee.csv',
-        method: 'HEAD',
-      },
-    ]);
-    assert.ok(requests.every((request) => !request.url.startsWith('https://api.github.com/')));
+    assert.equal(result.summary.upstreamSourceCommitSha, commitSha);
+    assert.equal(result.summary.upstreamSourceUpdatedAt, '2026-12-07T09:30:00.000Z');
+    assert.deepEqual(
+      requests.map(({ url, method }) => ({
+        url: url.startsWith('https://api.github.com/') ? 'github-commit-history' : url,
+        method,
+      })),
+      [
+        { url: 'github-commit-history', method: 'GET' },
+        {
+          url: `https://cdn.jsdelivr.net/gh/kalil0321/ats-scrapers@${commitSha}/ats-companies/recruitee.csv`,
+          method: 'HEAD',
+        },
+      ],
+    );
+    assert.ok(requests.every((request) => !request.url.includes('purge.jsdelivr.net')));
   } finally {
     globalThis.fetch = originalFetch;
 
@@ -448,44 +446,154 @@ await test('Sourcing Engine uses jsDelivr branch metadata without GitHub API or 
   }
 });
 
-await test('Sourcing Engine ignores Last-Modified and forces SHA-256 fallback downloads without ETag', async () => {
+await test('Sourcing Engine uses stable file commit fingerprints when CDN ETag is absent', async () => {
   const originalFetch = globalThis.fetch;
   const fingerprints: string[] = [];
+  const commitShas = ['b'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)];
+  let invocation = 0;
 
-  globalThis.fetch = async (_input, init) => {
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+
+    if (url.startsWith('https://api.github.com/')) {
+      return Response.json([
+        {
+          sha: commitShas[invocation] ?? 'c'.repeat(40),
+          commit: { committer: { date: '2026-12-01T10:05:00Z' } },
+        },
+      ]);
+    }
+
     assert.equal(init?.method, 'HEAD');
 
     return new Response(null, {
       status: 200,
-      headers: {
-        'last-modified': 'Tue, 01 Dec 2026 10:05:00 GMT',
-        'content-length': '1024',
-      },
+      headers: { 'content-length': '1024' },
     });
   };
 
   try {
-    for (let index = 0; index < 2; index += 1) {
-      if (index > 0) {
-        await new Promise((resolve) => setTimeout(resolve, 2));
-      }
-
+    for (let index = 0; index < 3; index += 1) {
       const result = await sourceSourcingSlug({
         provider: 'recruitee',
         slug: 'example',
         approveDownload: false,
         dryRun: true,
+        forceRefresh: true,
       });
 
       assert.equal(result.summary.downloadRequired, true);
       assert.equal(result.summary.estimatedDownloadBytes, 1024);
+      assert.equal(result.summary.upstreamSourceUpdatedAt, '2026-12-01T10:05:00.000Z');
       fingerprints.push(String(result.summary.upstreamSourceFingerprint));
-      assert.equal('upstreamLastModified' in result.summary, false);
+      invocation += 1;
     }
 
-    assert.notEqual(fingerprints[0], fingerprints[1]);
+    assert.equal(fingerprints[0], fingerprints[1]);
+    assert.notEqual(fingerprints[1], fingerprints[2]);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+await test('Sourcing Engine caches metadata for 24 hours and force-refresh bypasses the cache', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalCwd = process.cwd();
+  const previousInterval = process.env.RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS;
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), 'relay-sourcing-cache-'));
+  let commitSha = 'd'.repeat(40);
+  let metadataRequests = 0;
+
+  delete process.env.RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS;
+  process.chdir(temporaryDirectory);
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+
+    if (url.startsWith('https://api.github.com/')) {
+      metadataRequests += 1;
+
+      return Response.json([
+        {
+          sha: commitSha,
+          commit: { committer: { date: '2026-12-07T09:30:00Z' } },
+        },
+      ]);
+    }
+
+    assert.equal(init?.method, 'HEAD');
+
+    return new Response(null, {
+      status: 200,
+      headers: { etag: '"cached-catalog"', 'content-length': '1024' },
+    });
+  };
+
+  try {
+    const first = await sourceSourcingSlug({
+      provider: 'recruitee',
+      slug: 'example',
+      approveDownload: false,
+      dryRun: false,
+    });
+
+    assert.equal(first.summary.metadataRevalidated, true);
+    assert.equal(metadataRequests, 1);
+
+    const cached = await sourceSourcingSlug({
+      provider: 'recruitee',
+      slug: 'example',
+      approveDownload: false,
+      dryRun: true,
+    });
+
+    assert.equal(cached.summary.metadataRevalidated, false);
+    assert.equal(cached.summary.checkedAt, first.summary.checkedAt);
+    assert.equal(cached.summary.metadataRevalidationIntervalHours, 24);
+    assert.equal(metadataRequests, 1);
+
+    const manifestPath = join(temporaryDirectory, '.relay', 'catalog', 'manifest.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+      sources: Record<string, { checkedAt: string }>;
+    };
+    const sourceMetadata = manifest.sources.recruitee;
+
+    assert.ok(sourceMetadata);
+    sourceMetadata.checkedAt = new Date(Date.now() - 25 * 3_600_000).toISOString();
+    await writeFile(manifestPath, `${JSON.stringify(manifest)}\n`);
+
+    const expired = await sourceSourcingSlug({
+      provider: 'recruitee',
+      slug: 'example',
+      approveDownload: false,
+      dryRun: true,
+    });
+
+    assert.equal(expired.summary.metadataRevalidated, true);
+    assert.equal(metadataRequests, 2);
+
+    commitSha = 'e'.repeat(40);
+    const forced = await sourceSourcingSlug({
+      provider: 'recruitee',
+      slug: 'example',
+      approveDownload: false,
+      dryRun: true,
+      forceRefresh: true,
+    });
+
+    assert.equal(forced.summary.metadataRevalidated, true);
+    assert.equal(forced.summary.upstreamSourceCommitSha, commitSha);
+    assert.equal(metadataRequests, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+    process.chdir(originalCwd);
+
+    if (previousInterval === undefined) {
+      delete process.env.RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS;
+    } else {
+      process.env.RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS = previousInterval;
+    }
+
+    await rm(temporaryDirectory, { recursive: true, force: true });
   }
 });
 

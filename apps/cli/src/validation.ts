@@ -25,6 +25,10 @@ import {
 export function validateInvocation(invocation: CliInvocation): void {
   const { command, subcommand } = invocation;
 
+  if (invocation.forceRefresh && command !== 'sourcing') {
+    throw new CliError('--force-refresh is only valid for sourcing', 'INVALID_ARGUMENTS', 2);
+  }
+
   if (command === 'sourcing') {
     requiredPositionals(invocation, 0);
 

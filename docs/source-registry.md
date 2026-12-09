@@ -50,6 +50,12 @@ Source exports are deterministic JSONL snapshots with a SHA-256 checksum and sch
 
 The API exposes `GET /v1/sources`; GraphQL exposes `sources`. Both support provider and pagination filters. `GET /v1/boards` and GraphQL `boards` expose the operational board registry.
 
+## Internal catalog freshness and resynchronization
+
+The ATS company catalogs are internal sourcing inputs, not a user-facing search or data source. Relay checks the latest GitHub commit touching each provider CSV and records its commit SHA and committer timestamp as `sourceUpdatedAt`. The commit SHA is the freshness identity; the timestamp is human-readable source-update metadata.
+
+Metadata is revalidated on demand at a 24-hour default interval. Set `RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS` to change the interval, or pass `--force-refresh` to bypass the local metadata cache. The manifest keeps `sourceUpdatedAt`, `checkedAt`, `downloadedAt`, and `parsedAt` separate. An unchanged commit reuses its retained artifact when present and avoids a catalog download; if that artifact is missing, Relay fetches the same pinned revision again. A changed commit downloads the new immutable commit-pinned artifact through jsDelivr, verifies and retains the bytes, then runs the existing streaming parser and candidate import path. GitHub metadata is the freshness authority; jsDelivr is only the CDN delivery layer. A source's age alone does not trigger a download after its current revision has been revalidated.
+
 ## Cross-provider company candidates
 
 Use the read-only CLI report to find company names appearing in more than one ATS provider catalog:

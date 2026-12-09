@@ -82,3 +82,16 @@ await test('CLI parser preserves repeatable job-search filters and cursor option
   assert.equal(invocation.cursor, 'opaque-token');
   assert.equal(invocation.limit, '25');
 });
+
+await test('CLI parser exposes explicit source metadata refresh', () => {
+  const invocation = parseInvocation([
+    'sourcing',
+    'greenhouse',
+    '--all',
+    '--force-refresh',
+    '--dry-run',
+  ]);
+
+  assert.equal(invocation.forceRefresh, true);
+  assert.equal(invocation.dryRun, true);
+});

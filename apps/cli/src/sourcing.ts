@@ -13,9 +13,9 @@ import type { ATSProvider } from '@relay/domain';
 const REPOSITORY = 'kalil0321/ats-scrapers';
 const SOURCE_DIRECTORY = 'ats-companies';
 const SOURCE_REF = 'main';
-const CATALOG_ROOT = join(process.cwd(), '.relay', 'catalog');
 const MANIFEST_RELATIVE_PATH = '.relay/catalog/manifest.json';
-const MANIFEST_PATH = join(process.cwd(), MANIFEST_RELATIVE_PATH);
+const DEFAULT_REVALIDATION_INTERVAL_HOURS = 24;
+const MAX_REVALIDATION_INTERVAL_HOURS = 8_760;
 const MAX_SOURCE_BYTES = 50 * 1024 * 1024;
 const EXPECTED_HEADERS = ['name', 'slug', 'url'];
 const PARSER_VERSION = 'csv-parse@7.0.3+relay-sourcing-v6';
@@ -50,6 +50,8 @@ export interface ProviderSource {
 
 interface UpstreamMetadata {
   readonly sourceRef: string;
+  readonly sourceCommitSha: string;
+  readonly sourceUpdatedAt: string;
   readonly sourceFingerprint: string;
   readonly downloadUrl: string;
   readonly size: number;
@@ -62,6 +64,8 @@ interface SourceMetadata {
   readonly sourcePath: string;
   readonly sourceRef: string;
   readonly sourceFingerprint: string;
+  readonly sourceCommitSha?: string;
+  readonly sourceUpdatedAt?: string;
   /** Legacy field read when migrating manifests created by earlier sourcing versions. */
   readonly blobSha?: string;
   readonly etag?: string;
@@ -165,6 +169,7 @@ export function sourceSourcingSlug(options: {
   readonly approveDownload: boolean;
   readonly dryRun: boolean;
   readonly signal?: AbortSignal;
+  readonly forceRefresh?: boolean;
 }): Promise<SourcingResult> {
   return sourceSourcing(options);
 }
@@ -174,6 +179,7 @@ export function sourceSourcingCatalog(options: {
   readonly approveDownload: boolean;
   readonly dryRun: boolean;
   readonly signal?: AbortSignal;
+  readonly forceRefresh?: boolean;
 }): Promise<SourcingResult> {
   return sourceSourcing(options);
 }
@@ -184,17 +190,26 @@ async function sourceSourcing(options: {
   readonly approveDownload: boolean;
   readonly dryRun: boolean;
   readonly signal?: AbortSignal;
+  readonly forceRefresh?: boolean;
 }): Promise<SourcingResult> {
   const source = getProviderSource(options.provider);
   const signal = options.signal ?? new AbortController().signal;
-  const upstream = await fetchSourceMetadata(
-    source,
-    signal,
-    !options.dryRun && options.approveDownload,
-  );
-  const checkedAt = new Date().toISOString();
   const previousManifest = await readManifest();
   const previous = previousManifest.sources[options.provider];
+  const revalidationIntervalMs = getRevalidationIntervalMs();
+  const now = Date.now();
+  const cachedUpstream =
+    options.forceRefresh === true
+      ? undefined
+      : getFreshCachedMetadata(source, previous, now, revalidationIntervalMs);
+  const metadataRevalidated = cachedUpstream === undefined;
+  const upstream = cachedUpstream ?? (await fetchSourceMetadata(source, signal));
+  const checkedAt = metadataRevalidated
+    ? new Date().toISOString()
+    : (previous?.checkedAt ?? new Date().toISOString());
+  const nextMetadataCheckAt = new Date(
+    Date.parse(checkedAt) + revalidationIntervalMs,
+  ).toISOString();
   const revisionKey = `${options.provider}:${upstream.sourceFingerprint}`;
   const matchingPrevious =
     previousManifest.revisions[revisionKey] ??
@@ -212,6 +227,11 @@ async function sourceSourcing(options: {
     sourcePath: source.sourcePath,
     sourceRef: source.sourceRef,
     upstreamSourceFingerprint: upstream.sourceFingerprint,
+    upstreamSourceCommitSha: upstream.sourceCommitSha,
+    upstreamSourceUpdatedAt: upstream.sourceUpdatedAt,
+    metadataRevalidated,
+    metadataRevalidationIntervalHours: revalidationIntervalMs / 3_600_000,
+    nextMetadataCheckAt,
     upstreamEtag: upstream.etag,
     checkedAt,
     sourceSizeBytes: upstream.size,
@@ -279,9 +299,10 @@ async function sourceSourcing(options: {
   let downloadedAt = matchingPrevious?.downloadedAt;
   let sha256 = matchingPrevious?.sha256;
   let downloadedBytes = matchingPrevious?.downloadedBytes;
+  const catalogRoot = getCatalogRoot();
   const candidateFilePath =
     options.slug === undefined
-      ? join(CATALOG_ROOT, 'staging', `${options.provider}-${randomUUID()}.candidates.jsonl`)
+      ? join(catalogRoot, 'staging', `${options.provider}-${randomUUID()}.candidates.jsonl`)
       : undefined;
   let candidateFile: Awaited<ReturnType<typeof open>> | undefined;
   const onCandidate =
@@ -292,7 +313,7 @@ async function sourceSourcing(options: {
         };
 
   if (candidateFilePath !== undefined) {
-    await mkdir(join(CATALOG_ROOT, 'staging'), { recursive: true });
+    await mkdir(join(catalogRoot, 'staging'), { recursive: true });
     candidateFile = await open(candidateFilePath, 'wx');
   }
 
@@ -337,7 +358,7 @@ async function sourceSourcing(options: {
       downloadedAt = result.downloadedAt;
       sha256 = result.sha256;
       downloadedBytes = result.downloadedBytes;
-      await mkdir(join(CATALOG_ROOT, 'revisions', upstream.sourceFingerprint), { recursive: true });
+      await mkdir(join(catalogRoot, 'revisions', upstream.sourceFingerprint), { recursive: true });
       await rename(result.temporaryPath, artifactPath);
     }
 
@@ -810,6 +831,91 @@ function getProviderSource(provider: SourcingProvider): ProviderSource {
   };
 }
 
+function getCatalogRoot(): string {
+  return join(process.cwd(), '.relay', 'catalog');
+}
+
+function getManifestPath(): string {
+  return join(process.cwd(), MANIFEST_RELATIVE_PATH);
+}
+
+function getRevalidationIntervalMs(): number {
+  const configuredHours = process.env.RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS;
+
+  if (configuredHours === undefined) {
+    return DEFAULT_REVALIDATION_INTERVAL_HOURS * 3_600_000;
+  }
+
+  if (!/^[1-9]\d*$/u.test(configuredHours)) {
+    throw new Error(
+      `RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS must be an integer between 1 and ${MAX_REVALIDATION_INTERVAL_HOURS}`,
+    );
+  }
+
+  const hours = Number(configuredHours);
+
+  if (!Number.isSafeInteger(hours) || hours > MAX_REVALIDATION_INTERVAL_HOURS) {
+    throw new Error(
+      `RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS must be an integer between 1 and ${MAX_REVALIDATION_INTERVAL_HOURS}`,
+    );
+  }
+
+  return hours * 3_600_000;
+}
+
+function getFreshCachedMetadata(
+  source: ProviderSource,
+  previous: SourceMetadata | undefined,
+  now: number,
+  revalidationIntervalMs: number,
+): UpstreamMetadata | undefined {
+  if (previous === undefined) {
+    return undefined;
+  }
+
+  if (
+    previous.repository !== REPOSITORY ||
+    previous.sourcePath !== source.sourcePath ||
+    previous.sourceRef !== source.sourceRef ||
+    previous.sourceCommitSha === undefined ||
+    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(previous.sourceCommitSha)
+  ) {
+    return undefined;
+  }
+
+  const expectedFingerprint = createHash('sha256')
+    .update(`${source.sourcePath}:${previous.sourceCommitSha}`)
+    .digest('hex');
+
+  if (
+    previous.sourceFingerprint !== expectedFingerprint ||
+    previous.sourceUpdatedAt === undefined ||
+    !Number.isFinite(Date.parse(previous.sourceUpdatedAt)) ||
+    !Number.isSafeInteger(previous.sourceSizeBytes) ||
+    previous.sourceSizeBytes <= 0 ||
+    previous.sourceSizeBytes > MAX_SOURCE_BYTES
+  ) {
+    return undefined;
+  }
+
+  const checkedAt = Date.parse(previous.checkedAt);
+  const metadataAge = now - checkedAt;
+
+  if (!Number.isFinite(checkedAt) || metadataAge < 0 || metadataAge >= revalidationIntervalMs) {
+    return undefined;
+  }
+
+  return {
+    sourceRef: source.sourceRef,
+    sourceCommitSha: previous.sourceCommitSha,
+    sourceUpdatedAt: previous.sourceUpdatedAt,
+    sourceFingerprint: previous.sourceFingerprint,
+    downloadUrl: buildSourceCdnUrl(previous.sourceCommitSha, source.sourcePath),
+    size: previous.sourceSizeBytes,
+    ...(previous.etag === undefined ? {} : { etag: previous.etag }),
+  };
+}
+
 function createMetadataRecord(options: {
   readonly source: ProviderSource;
   readonly upstream: UpstreamMetadata;
@@ -846,6 +952,8 @@ function createMetadataRecord(options: {
     sourcePath: source.sourcePath,
     sourceRef: source.sourceRef,
     sourceFingerprint: upstream.sourceFingerprint,
+    sourceCommitSha: upstream.sourceCommitSha,
+    sourceUpdatedAt: upstream.sourceUpdatedAt,
     ...(upstream.etag === undefined ? {} : { etag: upstream.etag }),
     sourceSizeBytes: options.downloadedBytes ?? previous?.sourceSizeBytes ?? upstream.size,
     checkedAt,
@@ -886,31 +994,68 @@ export function buildSourceCdnUrl(sourceRef: string, sourcePath: string): string
   return `https://cdn.jsdelivr.net/gh/${REPOSITORY}@${sourceRef}/${sourcePath}`;
 }
 
-/** Purging is best-effort: branch aliases may not be purgeable by jsDelivr. */
-export async function purgeSourceCdnUrl(url: string, signal: AbortSignal): Promise<void> {
-  const purgeUrl = url.replace('https://cdn.jsdelivr.net/gh/', 'https://purge.jsdelivr.net/gh/');
-
-  try {
-    await fetch(purgeUrl, {
-      headers: { 'user-agent': 'relay-sourcing-engine' },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
-    });
-  } catch {
-    // The branch CDN's normal cache expiry is the fallback.
-  }
-}
-
+/**
+ * Resolve the latest commit touching this catalog file, then inspect the immutable
+ * commit-pinned CDN artifact. GitHub is the freshness authority; jsDelivr is only
+ * the byte-delivery layer.
+ */
 async function fetchSourceMetadata(
   source: ProviderSource,
   signal: AbortSignal,
-  purgeBeforeCheck: boolean,
 ): Promise<UpstreamMetadata> {
-  const downloadUrl = buildSourceCdnUrl(source.sourceRef, source.sourcePath);
+  const metadataUrl = new URL(`https://api.github.com/repos/${REPOSITORY}/commits`);
 
-  if (purgeBeforeCheck) {
-    await purgeSourceCdnUrl(downloadUrl, signal);
+  metadataUrl.searchParams.set('path', source.sourcePath);
+  metadataUrl.searchParams.set('sha', source.sourceRef);
+  metadataUrl.searchParams.set('per_page', '1');
+
+  const metadataResponse = await fetch(metadataUrl, {
+    headers: {
+      accept: 'application/vnd.github+json',
+      'user-agent': 'relay-sourcing-engine',
+      'x-github-api-version': '2026-03-10',
+    },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+  });
+
+  if (!metadataResponse.ok) {
+    throw new Error(`GitHub source metadata request failed (HTTP ${metadataResponse.status})`);
   }
 
+  const commits: unknown = await metadataResponse.json();
+
+  if (!Array.isArray(commits) || commits.length === 0) {
+    throw new Error(`GitHub returned no commit history for ${source.sourcePath}`);
+  }
+
+  const latestRecord: unknown = commits[0];
+
+  if (typeof latestRecord !== 'object' || latestRecord === null || Array.isArray(latestRecord)) {
+    throw new Error(`GitHub returned an invalid commit record for ${source.sourcePath}`);
+  }
+
+  const latest = latestRecord as {
+    readonly sha?: unknown;
+    readonly commit?: {
+      readonly committer?: { readonly date?: unknown } | null;
+    };
+  };
+  const sourceCommitSha = latest.sha;
+  const lastModified = latest.commit?.committer?.date;
+
+  if (
+    typeof sourceCommitSha !== 'string' ||
+    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(sourceCommitSha)
+  ) {
+    throw new Error(`GitHub returned an invalid commit SHA for ${source.sourcePath}`);
+  }
+
+  if (typeof lastModified !== 'string' || !Number.isFinite(Date.parse(lastModified))) {
+    throw new Error(`GitHub returned an invalid last-modified date for ${source.sourcePath}`);
+  }
+
+  const sourceUpdatedAt = new Date(lastModified).toISOString();
+  const downloadUrl = buildSourceCdnUrl(sourceCommitSha, source.sourcePath);
   const response = await fetch(downloadUrl, {
     method: 'HEAD',
     headers: { 'user-agent': 'relay-sourcing-engine' },
@@ -931,16 +1076,16 @@ async function fetchSourceMetadata(
     );
   }
 
-  // ETag is the only CDN metadata validator we trust. Without one, force a fresh
-  // download so the downloaded bytes can be compared using SHA-256.
-  const fingerprintInput =
-    etag === undefined
-      ? `${source.sourceRef}:${source.sourcePath}:${size}:${new Date().toISOString()}`
-      : `${source.sourceRef}:${source.sourcePath}:${etag}:${size}`;
-  const sourceFingerprint = createHash('sha256').update(fingerprintInput).digest('hex');
+  // The path-specific commit SHA remains stable even when the CDN omits ETag.
+  // ETag and size are retained as delivery diagnostics, not freshness authority.
+  const sourceFingerprint = createHash('sha256')
+    .update(`${source.sourcePath}:${sourceCommitSha}`)
+    .digest('hex');
 
   return {
     sourceRef: source.sourceRef,
+    sourceCommitSha,
+    sourceUpdatedAt,
     sourceFingerprint,
     downloadUrl,
     size,
@@ -977,7 +1122,7 @@ async function downloadAndParse(
     throw new Error(`${source.provider} source download failed (HTTP ${response.status})`);
   }
 
-  const stagingDirectory = join(CATALOG_ROOT, 'staging');
+  const stagingDirectory = join(getCatalogRoot(), 'staging');
 
   await mkdir(stagingDirectory, { recursive: true });
   const temporaryPath = join(stagingDirectory, `${source.provider}-${randomUUID()}.csv.part`);
@@ -1127,7 +1272,7 @@ async function parseSourcingFile(
 
 async function readManifest(): Promise<CatalogManifest> {
   try {
-    const value = JSON.parse(await readFile(MANIFEST_PATH, 'utf8')) as Partial<CatalogManifest>;
+    const value = JSON.parse(await readFile(getManifestPath(), 'utf8')) as Partial<CatalogManifest>;
 
     if (
       value.schemaVersion !== 1 ||
@@ -1177,12 +1322,15 @@ async function readManifest(): Promise<CatalogManifest> {
 }
 
 async function writeManifest(manifest: CatalogManifest): Promise<void> {
-  await mkdir(CATALOG_ROOT, { recursive: true });
-  const temporaryPath = `${MANIFEST_PATH}.${randomUUID()}.tmp`;
+  const catalogRoot = getCatalogRoot();
+  const manifestPath = getManifestPath();
+
+  await mkdir(catalogRoot, { recursive: true });
+  const temporaryPath = `${manifestPath}.${randomUUID()}.tmp`;
 
   try {
     await writeFile(temporaryPath, `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx' });
-    await rename(temporaryPath, MANIFEST_PATH);
+    await rename(temporaryPath, manifestPath);
   } catch (error) {
     await rm(temporaryPath, { force: true });
     throw error;
