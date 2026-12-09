@@ -91,6 +91,8 @@ function databaseExists(compose, databaseName, user) {
       'postgres',
       'psql',
       '-X',
+      '-h',
+      '127.0.0.1',
       '-v',
       'ON_ERROR_STOP=1',
       '-v',
@@ -125,7 +127,7 @@ async function waitForPostgres(compose, user) {
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const result = runCompose(
-      ['exec', '-T', 'postgres', 'pg_isready', '-U', user, '-d', 'postgres'],
+      ['exec', '-T', 'postgres', 'pg_isready', '-h', '127.0.0.1', '-U', user, '-d', 'postgres'],
       { compose, cwd: rootDirectory, stdio: 'ignore' },
     );
 
@@ -153,6 +155,8 @@ async function ensureLocalTestDatabase(compose, databaseName, user) {
       'postgres',
       'psql',
       '-X',
+      '-h',
+      '127.0.0.1',
       '-v',
       'ON_ERROR_STOP=1',
       '-v',
