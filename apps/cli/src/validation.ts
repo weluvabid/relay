@@ -29,6 +29,39 @@ export function validateInvocation(invocation: CliInvocation): void {
     throw new CliError('--force-refresh is only valid for sourcing', 'INVALID_ARGUMENTS', 2);
   }
 
+  if (command === 'init') {
+    if (subcommand !== undefined) {
+      throw new CliError('relay init does not accept a subcommand', 'INVALID_ARGUMENTS', 2);
+    }
+
+    requiredPositionals(invocation, 0);
+
+    if (
+      invocation.json ||
+      invocation.all ||
+      invocation.dryRun ||
+      invocation.forceRefresh ||
+      invocation.slug !== undefined ||
+      invocation.concurrency !== undefined ||
+      invocation.file !== undefined ||
+      invocation.provider !== undefined ||
+      invocation.status !== undefined ||
+      invocation.boardId !== undefined ||
+      invocation.limit !== undefined ||
+      invocation.offset !== undefined ||
+      invocation.cursor !== undefined ||
+      invocation.employmentTypes !== undefined ||
+      invocation.countryCodes !== undefined ||
+      invocation.workplaceTypes !== undefined ||
+      invocation.publishedAfter !== undefined ||
+      invocation.publishedBefore !== undefined
+    ) {
+      throw new CliError('relay init accepts only the optional --yes flag', 'INVALID_ARGUMENTS', 2);
+    }
+
+    return;
+  }
+
   if (command === 'sourcing') {
     requiredPositionals(invocation, 0);
 

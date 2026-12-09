@@ -51,6 +51,7 @@ import {
   requiredPositionals,
 } from './helpers.ts';
 import { validateInvocation } from './validation.ts';
+import { initializeEnvironment } from './init.ts';
 
 const logger = createRelayLogger(
   'cli',
@@ -66,6 +67,9 @@ const HELP = `Relay CLI
 
 Usage:
   pnpm relay [--json] <command> <subcommand> [options]
+
+Setup:
+  init [--yes]
 
 Source catalog:
   sources list [--provider <provider>] [--limit <n>] [--offset <n>]
@@ -116,7 +120,7 @@ Options:
       --all               Verify all candidates or source the complete provider catalog (explicit opt-in)
       --dry-run           Show preflight or candidate counts without downloading or importing
       --slug               Provider board slug for targeted sourcing
-      --yes                Approve the estimated source download and import
+      --yes                Approve setup or the estimated source download and import
       --force-refresh      Bypass the local catalog metadata revalidation interval
       --concurrency       Concurrent verifications per provider (default 2, maximum 8)
   -h, --help             Show this help
@@ -1019,6 +1023,29 @@ async function main(): Promise<void> {
     }
 
     validateInvocation(invocation);
+
+    if (invocation.command === 'init') {
+      const result = await initializeEnvironment({ yes: invocation.yes });
+
+      if (result.status === 'created') {
+        process.stdout.write(
+          `Created ${result.path} with local defaults and generated application secrets.\n` +
+            'Next: review .env, then run `pnpm stack:up` to start PostgreSQL, ' +
+            'apply migrations, and launch the local stack.\n',
+        );
+      } else if (result.status === 'exists') {
+        process.stdout.write(
+          `${result.path} already exists; left it unchanged.\n` +
+            'Review the existing values and run `pnpm stack:up` when the database ' +
+            'configuration is ready.\n',
+        );
+      } else {
+        process.stdout.write('Setup cancelled; no files were changed.\n');
+      }
+
+      return;
+    }
+
     const result = await execute(invocation);
 
     writeResult(result, invocation.json);

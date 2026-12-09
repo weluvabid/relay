@@ -5,6 +5,24 @@ import { parseInvocation } from '../src/arguments.ts';
 import { CliError } from '../src/helpers.ts';
 import { validateInvocation } from '../src/validation.ts';
 
+await test('CLI initialization accepts only the optional non-interactive approval flag', () => {
+  assert.doesNotThrow(() => validateInvocation(parseInvocation(['init'])));
+  assert.doesNotThrow(() => validateInvocation(parseInvocation(['init', '--yes'])));
+
+  for (const args of [
+    ['init', 'unexpected'],
+    ['init', '--json'],
+    ['init', '--all'],
+    ['init', '--dry-run'],
+    ['init', '--provider', 'greenhouse'],
+  ]) {
+    assert.throws(
+      () => validateInvocation(parseInvocation(args)),
+      (error: unknown) => error instanceof CliError && error.code === 'INVALID_ARGUMENTS',
+    );
+  }
+});
+
 await test('jobs search accepts a normalized query and repeated structured filters', () => {
   const invocation = parseInvocation([
     'jobs',

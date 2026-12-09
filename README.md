@@ -83,17 +83,12 @@ Requirements: Node.js `26.14.0`, pnpm `12.27.0`, and Docker Compose.
 
 ```sh
 pnpm install
-cp .env.example .env
-
-# Generate the webhook encryption key and search cursor secret.
-openssl rand -base64 32
-openssl rand -hex 32
-
+pnpm relay init
 pnpm check
 pnpm stack:up
 ```
 
-Set the generated values as `WEBHOOK_SECRET_ENCRYPTION_KEY` and `RELAY_SEARCH_CURSOR_SECRET` in `.env`. The full Compose stack starts PostgreSQL, applies migrations, then starts the API and worker.
+`pnpm relay init` creates `.env` from `.env.example`, generates independent webhook-encryption and search-cursor secrets, and refuses to overwrite an existing `.env`. Review the generated local defaults before starting the stack. The full Compose stack starts PostgreSQL, applies migrations, then starts the API and worker. Use `pnpm relay init --yes` for non-interactive setup.
 
 - API readiness: `http://localhost:3000/health/ready`
 - API liveness: `http://localhost:3000/health/live`
@@ -105,6 +100,7 @@ For host-run development, database setup, environment configuration, and CLI wor
 
 ```sh
 pnpm relay --help
+pnpm relay init
 
 pnpm relay boards discover https://jobs.ashbyhq.com/acme
 pnpm relay boards list --provider greenhouse --status verified

@@ -6,21 +6,14 @@
 - pnpm `12.27.0`
 - Docker Engine and Docker Compose
 
-Install dependencies and create a local environment file:
+Install dependencies and initialize the local environment:
 
 ```sh
 pnpm install
-cp .env.example .env
+pnpm relay init
 ```
 
-Generate the two application secrets used by the local stack:
-
-```sh
-openssl rand -base64 32
-openssl rand -hex 32
-```
-
-Set the first value as `WEBHOOK_SECRET_ENCRYPTION_KEY` and the second as `RELAY_SEARCH_CURSOR_SECRET` in `.env`. The webhook key must decode to 32 bytes; the search cursor secret must contain at least 32 characters.
+The initializer copies `.env.example` to `.env`, generates an independent 32-byte `WEBHOOK_SECRET_ENCRYPTION_KEY` and a 32-byte hexadecimal `RELAY_SEARCH_CURSOR_SECRET`, and creates the file with owner-only permissions. It never overwrites an existing `.env`; review and edit existing configuration manually. For non-interactive setup, use `pnpm relay init --yes`.
 
 ## Run PostgreSQL and host processes
 
@@ -50,6 +43,7 @@ Run CLI commands from another terminal:
 
 ```sh
 pnpm relay --help
+pnpm relay init
 ```
 
 Stop PostgreSQL with `pnpm db:down`. The named `relay_postgres_data` volume retains database state between starts.
