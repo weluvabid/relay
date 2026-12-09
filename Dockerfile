@@ -15,8 +15,10 @@ USER node
 
 RUN pnpm install --frozen-lockfile --prod=false
 
+ARG RELAY_PROCESS=api
+ENV RELAY_PROCESS=${RELAY_PROCESS}
 ENV NODE_ENV=production
 
 EXPOSE 3000 9464
 
-CMD ["pnpm", "start:api"]
+ENTRYPOINT ["sh", "scripts/container-entrypoint.sh"]

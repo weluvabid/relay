@@ -33,7 +33,7 @@ pnpm security:audit
 5. `pnpm format:check` — Prettier verification.
 6. `pnpm architecture:check` — TypeScript-AST import analysis, workspace dependency validation, and cycle detection.
 
-CI runs `pnpm check` followed by `pnpm security:audit`.
+CI runs `pnpm check`, the container-entrypoint and release-contract tests, and `pnpm security:audit`.
 
 ### Focused test commands
 
@@ -41,7 +41,9 @@ CI runs `pnpm check` followed by `pnpm security:audit`.
 pnpm test                  # Unit tests in packages and apps
 pnpm test:adapters         # Provider tests and shared readiness matrix
 pnpm test:integration      # PostgreSQL integration tests
-pnpm test:all              # Unit, adapter, and integration suites
+pnpm test:all                   # Unit, adapter, integration, and container-entrypoint suites
+pnpm test:container-entrypoint  # Container process selection and command override
+pnpm test:release-contract       # Release tag and package-version validation
 pnpm test:adapters:live    # Opt-in live provider smoke checks
 pnpm test:normalization-audit
 pnpm test:load

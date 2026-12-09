@@ -1,0 +1,290 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify release candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Validate release tag and source branch
+        id: release
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          VERSION="$(node scripts/verify-release-tag.mjs "$RELEASE_TAG")"
+
+          git fetch origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}" --force
+          TAG_COMMIT="$(git rev-list -n 1 "$RELEASE_TAG")"
+          if [[ "$TAG_COMMIT" != "$GITHUB_SHA" ]]; then
+            echo "Release tag $RELEASE_TAG does not resolve to the triggering commit." >&2
+            exit 1
+          fi
+
+          git fetch origin +refs/heads/main:refs/remotes/origin/main --no-tags
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "Release tags must point to a commit reachable from origin/main." >&2
+            exit 1
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run quality gates
+        run: pnpm check
+
+      - name: Run complete test suites
+        run: pnpm test:all
+
+      - name: Audit dependencies
+        run: pnpm security:audit
+
+  publish:
+    name: Publish images and GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Resolve image names and tags
+        id: release
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          API_IMAGE="ghcr.io/${OWNER}/relay-api"
+          WORKER_IMAGE="ghcr.io/${OWNER}/relay-worker"
+
+          {
+            echo "api_image=$API_IMAGE"
+            echo "worker_image=$WORKER_IMAGE"
+          } >> "$GITHUB_OUTPUT"
+
+          API_TAGS="${API_IMAGE}:${VERSION}"$'\n'"${API_IMAGE}:sha-${GITHUB_SHA}"
+          WORKER_TAGS="${WORKER_IMAGE}:${VERSION}"$'\n'"${WORKER_IMAGE}:sha-${GITHUB_SHA}"
+
+          if [[ "$VERSION" != *-* ]]; then
+            API_TAGS+=$'\n'"${API_IMAGE}:latest"
+            WORKER_TAGS+=$'\n'"${WORKER_IMAGE}:latest"
+          fi
+
+          {
+            echo "api_tags<<EOF"
+            printf '%s\n' "$API_TAGS"
+            echo "EOF"
+            echo "worker_tags<<EOF"
+            printf '%s\n' "$WORKER_TAGS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4.0.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to overwrite an existing release
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          API_IMAGE: ${{ steps.release.outputs.api_image }}
+          WORKER_IMAGE: ${{ steps.release.outputs.worker_image }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          git fetch origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}" --force
+          TAG_COMMIT="$(git rev-list -n 1 "$RELEASE_TAG")"
+          if [[ "$TAG_COMMIT" != "$GITHUB_SHA" ]]; then
+            echo "Release tag $RELEASE_TAG moved after verification; refusing to publish." >&2
+            exit 1
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; published releases are not overwritten." >&2
+            exit 1
+          fi
+
+          for image in "$API_IMAGE" "$WORKER_IMAGE"; do
+            for tag in "$VERSION" "sha-${GITHUB_SHA}"; do
+              if docker buildx imagetools inspect "${image}:${tag}" >/dev/null 2>&1; then
+                echo "Refusing to overwrite existing immutable image tag ${image}:${tag}." >&2
+                exit 1
+              fi
+            done
+          done
+
+      - name: Build and publish API image
+        id: build-api
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            RELAY_PROCESS=api
+          push: true
+          tags: ${{ steps.release.outputs.api_tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.verify.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=relay-runtime
+          cache-to: type=gha,mode=max,scope=relay-runtime
+          provenance: mode=max
+          sbom: true
+
+      - name: Build and publish worker image
+        id: build-worker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            RELAY_PROCESS=worker
+          push: true
+          tags: ${{ steps.release.outputs.worker_tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.verify.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=relay-runtime
+          cache-to: type=gha,mode=max,scope=relay-runtime
+          provenance: mode=max
+          sbom: true
+
+      - name: Attest API image provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.release.outputs.api_image }}
+          subject-digest: ${{ steps.build-api.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest worker image provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.release.outputs.worker_image }}
+          subject-digest: ${{ steps.build-worker.outputs.digest }}
+          push-to-registry: true
+
+      - name: Verify published image attestations
+        env:
+          API_IMAGE: ${{ steps.release.outputs.api_image }}
+          WORKER_IMAGE: ${{ steps.release.outputs.worker_image }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          gh attestation verify "oci://${API_IMAGE}:${VERSION}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --bundle-from-oci
+
+          gh attestation verify "oci://${WORKER_IMAGE}:${VERSION}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --bundle-from-oci
+
+      - name: Create release manifest
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          API_IMAGE: ${{ steps.release.outputs.api_image }}
+          API_DIGEST: ${{ steps.build-api.outputs.digest }}
+          WORKER_IMAGE: ${{ steps.release.outputs.worker_image }}
+          WORKER_DIGEST: ${{ steps.build-worker.outputs.digest }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { writeFile } from 'node:fs/promises';
+
+          const manifest = {
+            name: 'Relay',
+            version: process.env.VERSION,
+            source: process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY,
+            commit: process.env.GITHUB_SHA,
+            images: {
+              api: {
+                reference: `${process.env.API_IMAGE}:${process.env.VERSION}`,
+                digest: process.env.API_DIGEST,
+              },
+              worker: {
+                reference: `${process.env.WORKER_IMAGE}:${process.env.VERSION}`,
+                digest: process.env.WORKER_DIGEST,
+              },
+            },
+          };
+
+          await writeFile('release-manifest.json', `${JSON.stringify(manifest, null, 2)}\n`);
+          NODE
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          RELEASE_ARGS=(
+            "$RELEASE_TAG"
+            release-manifest.json
+            --verify-tag
+            --generate-notes
+            --title "Relay ${RELEASE_TAG}"
+          )
+
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            RELEASE_ARGS+=(--prerelease)
+          fi
+
+          gh release create "${RELEASE_ARGS[@]}"

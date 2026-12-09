@@ -140,7 +140,8 @@ The quality gates exercise the architecture at several levels:
 - A 1,000-job ingestion and webhook-delivery workload that verifies exact event/delivery counts and the configured delivery concurrency bound.
 - A recorded seven-provider live normalization audit covering **1,780 jobs** and **19,070 field comparisons**, with zero normalization mismatches.
 - TypeScript checks across workspace projects, ESLint, Prettier, and TypeScript-AST architecture checks.
-- CI runs `pnpm check` and `pnpm security:audit`.
+- CI runs `pnpm check`, the container-entrypoint and release-contract tests, and `pnpm security:audit`.
+- Version-tagged releases rerun the full test suites, publish multi-platform API and worker images to GHCR, and attach signed build provenance and image digests.
 
 Run the quality gates:
 
@@ -161,3 +162,8 @@ The exact stages and contribution workflow are described in [Contributing](CONTR
 - [Normalization audit](docs/normalization-audit.md) — live capture, deterministic replay, and field-level comparison.
 - [Local development](docs/local-development.md) — environment, database, Compose, CLI, and test workflows.
 - [Observability](observability/README.md) — worker metrics and Prometheus alert rules.
+- [Releasing](docs/releasing.md) — version tags, container images, provenance, and release verification.
+
+## License
+
+Relay is licensed under the [Apache License 2.0](LICENSE).

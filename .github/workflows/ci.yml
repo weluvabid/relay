@@ -37,5 +37,11 @@ jobs:
       - name: Run quality gates
         run: pnpm check
 
+      - name: Test container entrypoint
+        run: pnpm test:container-entrypoint
+
+      - name: Test release contract
+        run: pnpm test:release-contract
+
       - name: Audit dependencies
         run: pnpm security:audit
