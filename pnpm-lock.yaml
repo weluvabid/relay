@@ -396,7 +396,7 @@ importers:
         version: 9.9.5(supports-color@7.2.0)
       '@fastify/type-provider-zod':
         specifier: 1.0.3
-        version: 1.0.3(@fastify/swagger@9.9.5(supports-color@7.2.0))(fastify@5.12.8)(openapi-types@12.1.3)(zod@4.6.7)
+        version: 1.0.3(@fastify/swagger@9.9.5(supports-color@7.2.0))(fastify@5.12.9)(openapi-types@12.1.3)(zod@4.6.7)
       '@fastify/under-pressure':
         specifier: 9.2.1
         version: 9.2.1
@@ -431,8 +431,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/persistence
       fastify:
-        specifier: 5.12.8
-        version: 5.12.8
+        specifier: 5.12.9
+        version: 5.12.9
       graphql:
         specifier: 17.1.0
         version: 17.1.0
@@ -2210,8 +2210,8 @@ packages:
   fastify-plugin@6.0.1:
     resolution: {integrity: sha512-4wW4RxSmvPXLrh5mgQEiu43qU3bw44N2ss4FTkTkQIbprUhE+/s43QX0j/ttcztdWK7PEkHqVthdc5GdEGDvjA==}
 
-  fastify@5.12.8:
-    resolution: {integrity: sha512-moP8exb2sCHLUbJkwp+I6C0padhy4D8lp0SdmzY7HhSdZuqm7O/u3o2aq7u8okaQ//33QDzj3G/u+FsSdB8Qzw==}
+  fastify@5.12.9:
+    resolution: {integrity: sha512-xyRcl5HTE58OhsiIVJv6spliW8tS8dRkBTrty6C39fFzFE2yx3hh1GFlEajmBTMzI9GPaPRw5M2p6iKy4c9PZg==}
 
   fastq@1.20.3:
     resolution: {integrity: sha512-XKv5nnLs6nLF71NgiKJLIZFLkPyIEuOselLG7ujZnGrRfQK8HpvY+WqKhAJUAdLomwVHErVS4LfxFlPq0/FTAw==}
@@ -3397,11 +3397,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@fastify/type-provider-zod@1.0.3(@fastify/swagger@9.9.5(supports-color@7.2.0))(fastify@5.12.8)(openapi-types@12.1.3)(zod@4.6.7)':
+  '@fastify/type-provider-zod@1.0.3(@fastify/swagger@9.9.5(supports-color@7.2.0))(fastify@5.12.9)(openapi-types@12.1.3)(zod@4.6.7)':
     dependencies:
       '@fastify/error': 4.3.0
       '@fastify/swagger': 9.9.5(supports-color@7.2.0)
-      fastify: 5.12.8
+      fastify: 5.12.9
       openapi-types: 12.1.3
       zod: 4.6.7
 
@@ -4858,7 +4858,7 @@ snapshots:
 
   fastify-plugin@6.0.1: {}
 
-  fastify@5.12.8:
+  fastify@5.12.9:
     dependencies:
       '@fastify/ajv-compiler': 4.0.9
       '@fastify/error': 4.3.0
