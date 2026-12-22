@@ -10,8 +10,6 @@ The alert rules are maintained in [`prometheus/relay-worker.rules.yml`](promethe
 - `RelayWorkerNoSuccessfulIteration` fires when a scrapeable worker's last successful iteration is more than five minutes old. Process start time provides the initial startup grace period.
 - `RelayWorkerConsecutiveFailures` detects five or more consecutive failed dispatch iterations.
 
-The 120-second stalled-iteration threshold is aligned with the current dispatch workload: a batch of 50 deliveries, concurrency eight, and a 10-second request timeout.
-
 ## Runtime behavior
 
 PostgreSQL startup retries known transient connectivity and pool errors for up to eight attempts, using exponential backoff with jitter (250 ms base, 10-second cap). Authentication and configuration errors fail immediately.

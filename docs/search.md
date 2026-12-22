@@ -1,6 +1,6 @@
 # Job search
 
-Relay provides relevance-ranked job search through PostgreSQL and exposes one shared contract through REST, GraphQL, and CLI.
+Relay delivers relevance-ranked job search backed by PostgreSQL, exposing a single shared contract across REST, GraphQL, and the CLI.
 
 ## Search contract
 
@@ -33,7 +33,7 @@ The search index is maintained with the job record:
 - Trigram GIN indexes support partial matching on job title and company name.
 - Company name remains on the board record, keeping company identity normalized.
 - A GIN `jsonb_path_ops` index supports structured location containment filters.
-- B-tree indexes support selective provider, board, employment, and publication-time access paths.
+- B-tree indexes speed up selective filtering by provider, board, employment type, and publication time.
 
 PostgreSQL updates the generated search document when indexed job fields change. Search therefore follows the same persistence lifecycle as ingestion.
 
@@ -46,7 +46,7 @@ The ranking expression combines direct title evidence, weighted full-text rank, 
 3. Full-text title evidence is weighted above description, department, and team evidence.
 4. Trigram similarity supports partial title and company-name matching.
 
-The title and company signals remain separate so repeated terms in a long description cannot outweigh a direct title match. Structured filters are evaluated before pagination.
+The title and company signals remain separate, so repeated terms in a long description cannot outweigh a direct title match. Structured filters are evaluated before pagination.
 
 Results use deterministic ordering:
 
@@ -95,7 +95,7 @@ Filters can be repeated where the CLI contract accepts a set. JSON output uses t
 
 Search keeps ranking and filtering in PostgreSQL, close to the indexed data. This avoids a second indexing pipeline and keeps job updates and search visibility within the same persistence lifecycle.
 
-Index choices are workload-specific. The current schema uses full-text and trigram indexes for the implemented query paths, while avoiding duplicate indexes over existing board/job access paths. Representative query plans can be inspected with:
+Index choices are workload-specific. The schema uses full-text and trigram indexes for active query paths without duplicating existing board or job indexes. Representative query plans can be inspected with:
 
 ```sql
 EXPLAIN (ANALYZE, BUFFERS)

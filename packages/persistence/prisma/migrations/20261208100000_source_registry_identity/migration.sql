@@ -161,7 +161,7 @@ CREATE TABLE "board_verification_attempts" (
 CREATE INDEX "board_verification_attempts_provider_board_checked_idx"
   ON "board_verification_attempts" ("provider", "board_id", "checked_at" DESC);
 
--- Canonical company identity is deliberately separate from ATS source identity.
+-- Canonical company identity is separate from ATS source identity.
 CREATE TABLE "companies" (
   "id" TEXT NOT NULL,
   "canonical_domain" TEXT NOT NULL,

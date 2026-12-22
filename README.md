@@ -8,7 +8,7 @@ Relay discovers career boards, ingests published jobs, normalizes provider-speci
 
 Applicant tracking systems expose the same business object through different identifiers, APIs, pagination models, authentication rules, and field semantics. Relay centralizes those integrations behind one adapter contract so downstream workflows operate on canonical jobs, stable identities, and explicit provenance.
 
-The core design principle is simple: **provider complexity ends at the adapter boundary**. Ingestion, persistence, search, and delivery share the same domain and application contracts regardless of the source provider.
+**Provider complexity ends at the adapter boundary.** Ingestion, persistence, search, and delivery share the same domain and application contracts regardless of the source provider.
 
 ## What Relay delivers
 
@@ -55,11 +55,11 @@ The API, GraphQL resolvers, and CLI share application services. The worker dispa
 ### Engineering decisions
 
 - **One canonical boundary.** Provider adapters own request formats, pagination, source-field interpretation, and normalization. The rest of the system consumes `JobDraft` and shared provider contracts.
-- **Independent identities.** Company, ATS source, and operational board have separate identities and lifecycles. A company can connect to multiple provider sources without merging their board identities.
+- **Independent identities.** Company, ATS source, and operational board have separate identities and lifecycles. A company can connect to multiple provider sources, each retaining its own board identity.
 - **Durable page progression.** Each page commit stores job changes, observations, content fingerprints, and the next cursor in one transaction. Replays are idempotent; conflicting replays are rejected.
 - **Fenced ownership.** Sync lease generations prevent a worker with stale ownership from committing after another worker reclaims the run. PostgreSQL supplies lease-time authority, and `SKIP LOCKED` coordinates competing workers.
 - **Transactional snapshots and events.** Successful sync completion reconciles the complete observed job set and writes its terminal event in one transaction. Failed or cancelled runs do not deactivate jobs from the previous successful snapshot.
-- **PostgreSQL-native search.** Generated search documents, full-text and trigram indexes, ranking, filters, and cursor pagination live alongside the job records. There is no separate search-index synchronization pipeline.
+- **PostgreSQL-native search.** Generated search documents, full-text and trigram indexes, ranking, filters, and cursor pagination live alongside the job records.
 - **Bounded work throughout.** Ingestion, provider detail enrichment, catalog imports, webhook delivery, retries, and maintenance all use explicit limits and recovery boundaries.
 - **Contracts generated from runtime definitions.** Zod schemas drive REST/OpenAPI contracts; GraphQL SDL drives generated resolver types. Architecture checks analyze TypeScript imports and workspace dependencies.
 
@@ -81,11 +81,6 @@ Relay includes adapters for:
 
 Provider endpoints, pagination, authentication, and normalization behavior are covered in [Adapter compatibility](docs/adapter-compatibility.md).
 
-## Pending
-
-- **Teamtailor:** adapter implementation, token and region handling, cursor pagination, and automated coverage are in place; provider integration is not yet complete.
-- **Workday:** adapter implementation, tenant-scoped identity, detail enrichment, facet partitioning, and automated coverage are in place; provider integration is not yet complete.
-
 ## Quick start
 
 Requirements: Node.js `26.14.0`, pnpm `12.27.0`, and Docker Compose.
@@ -100,7 +95,7 @@ pnpm relay init
 pnpm stack:up
 ```
 
-Run `pnpm check` when you want to execute the full development quality gate. Relay currently ships its self-hosted runtime as container images; the CLI is run from the source checkout rather than through `pnpm dlx`.
+Run `pnpm check` when you want to execute the full development quality gate. Relay currently ships its self-hosted runtime as container images; the CLI is run from the source checkout.
 
 `pnpm relay init` creates `.env` from `.env.example`, generates independent webhook-encryption and search-cursor secrets, and refuses to overwrite an existing `.env`. Review the generated local defaults before starting the stack. The Compose stack starts PostgreSQL, applies migrations, then starts the API and worker. Use `pnpm relay init --yes` for non-interactive setup.
 
@@ -122,7 +117,7 @@ pnpm relay
 pnpm relay settings
 ```
 
-The Clack-powered workspace connects companies, synchronizes verified boards, searches collected jobs, and inspects connected boards. Company resolution uses provider catalogs, normalized company names, native board IDs, and explicit `provider:board-id` aliases. Ambiguous aliases are surfaced for selection rather than guessed.
+The Clack-powered workspace connects companies, synchronizes verified boards, searches collected jobs, and inspects connected boards. Company resolution uses provider catalogs, normalized company names, native board IDs, and explicit `provider:board-id` aliases.
 
 The same workflows are available non-interactively:
 

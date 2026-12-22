@@ -28,7 +28,7 @@ import {
 
 // GraphQL enum names are mapped to the domain event strings used by Relay.
 // The generated schema types describe the public GraphQL enum values, while
-// this resolver deliberately translates them to the internal event contract.
+// this resolver translates them to the internal event contract.
 const relayEventTypeResolver = {
   JOB_CREATED: 'job.created',
   JOB_UPDATED: 'job.updated',

@@ -7,7 +7,7 @@ supported publication path for container images and GitHub Releases.
 
 A release tag must:
 
-- Use Docker-tag-compatible SemVer with a `v` prefix, for example `v0.1.0`.
+- Use Docker-tag-compatible SemVer with a `v` prefix, for example, `v0.1.0`.
 - Do not use build metadata (`+...`); Docker image tags cannot represent it.
 - Match the exact `version` in the root `package.json`.
 - Point to a commit reachable from `origin/main`.
@@ -37,8 +37,7 @@ Replace `0.1.0` with the version committed in `package.json`. Do not move or
 reuse a published version tag.
 
 The API image defaults to `pnpm start:api`; the worker image defaults to
-`pnpm start:worker`. Both use the same runtime filesystem and differ only in
-their process selection.
+`pnpm start:worker`. Both share the same runtime filesystem; they differ only in which process they run.
 
 The workflow publishes:
 

@@ -8,7 +8,7 @@ Relay contains nine provider adapters. Each adapter owns the provider's request 
 - **Greenhouse —** Job Board API `/v1/boards/{token}/jobs`; complete board response. `content=true` includes job content. Offices and departments can be absent or null.
 - **Lever —** Public Postings API `/v0/postings/{site}`; offset pagination with `skip` and `limit`. EU boards use `api.eu.lever.co`; global boards use `api.lever.co`.
 - **Pinpoint —** Careers JSON `/postings.json`; complete public JSON feed. Visible compensation is normalized. `workplace_type` is the primary workplace signal.
-- **Recruitee —** Careers Site API `/api/offers/`; complete board response. `RECRUITEE_CAREERS_SITE_TOKEN` is accepted by the adapter and should be configured ahead of the documented 10 February 2027 authentication change.
+- **Recruitee —** Careers Site API `/api/offers/`; complete board response. The adapter now accepts `RECRUITEE_CAREERS_SITE_TOKEN`; configure it before the 10 February 2027 authentication change.
 - **SmartRecruiters —** Posting API `/v1/companies/{company}/postings`; offset pagination. Listing records are enriched with detail requests at concurrency four.
 - **Teamtailor —** Public API `/v1/jobs`; cursor pagination through `links.next`. `TEAMTAILOR_REGION` selects `eu`, `na`, or `au`; one region is configured per Relay process.
 - **Workable —** Public widget `/api/v1/widget/accounts/{account}`; the observed widget response contains the published jobs array with `details=true`.
@@ -58,7 +58,7 @@ The adapter accepts `RECRUITEE_CAREERS_SITE_TOKEN` and maps authentication respo
 
 ### Workable
 
-The adapter uses the public widget response shape observed from careers pages. Its fixture suite captures the response structure used by normalization.
+The adapter parses the public careers-page widget response, with test fixtures mirroring the schema used for normalization.
 
 ### Workday
 

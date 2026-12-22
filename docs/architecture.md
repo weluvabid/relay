@@ -17,8 +17,6 @@ Relay gives downstream systems one stable model and one operational lifecycle:
 7. Search and expose canonical jobs through REST, GraphQL, and CLI.
 8. Deliver domain events through a leased webhook worker.
 
-This separation lets provider-specific changes remain local while the rest of the platform evolves against stable contracts.
-
 ## System shape
 
 Relay uses a modular-monolith deployment with separate API and worker processes.
@@ -108,8 +106,6 @@ Ingestion is designed around bounded work, durable progress, and explicit owners
 - Worker-pool failure stops new scheduling, signals active work, drains active promises, and then propagates the first failure.
 - Concurrent requests for the same board and cancellation scope coalesce into one in-flight operation.
 
-These controls keep upstream load predictable and ensure that a failure has a defined completion boundary.
-
 ### Ordered, idempotent page commits
 
 Each sync run is a durable cursor chain. A page commit validates the current checkpoint and records:
@@ -133,8 +129,6 @@ A sync run carries a monotonically increasing `leaseGeneration`.
 - PostgreSQL `clock_timestamp()` is the lease-time authority for creation, progress renewal, and stale-run selection.
 - `FOR UPDATE SKIP LOCKED` coordinates competing reclaimers.
 - A partial unique index allows one running sync per board.
-
-This fencing model separates durable run identity from worker ownership and makes late responses safe to reject.
 
 ### Verification and snapshot reconciliation
 
@@ -170,7 +164,7 @@ See [Search](search.md) for ranking and cursor details.
 
 Job and sync state changes create versioned event envelopes through the transactional outbox. The outbox event is committed alongside the state transition that makes it publishable.
 
-The worker claims dispatch and delivery work using leases. Retries are bounded and use stable delivery IDs, giving receivers an idempotency key under at-least-once delivery semantics.
+The worker uses leases to claim dispatch and delivery tasks. Bounded retries reuse stable delivery IDs so receivers can deduplicate under at-least-once delivery.
 
 Webhook destinations use HTTPS. DNS answers are classified with `ipaddr.js`; every resolved address must satisfy the public-address policy. The connection uses a validated resolved address while preserving the original hostname for TLS and HTTP host semantics. Webhook payloads are signed with subscription secrets encrypted at rest using versioned AES-256-GCM envelopes and externally managed keys.
 
@@ -194,5 +188,3 @@ The implementation is verified through complementary layers:
 - **Architecture check:** TypeScript-AST import analysis, package dependency rules, and cycle detection.
 - **Load and concurrency:** a 1,000-job ingestion/webhook workload verifies event counts, delivery completion, and the configured concurrency ceiling; independent-process tests exercise sync and delivery lease exclusivity.
 - **CI:** `pnpm check` followed by `pnpm security:audit`.
-
-This layered approach verifies provider contracts, application semantics, and database behavior independently, then exercises them together through the CI quality gate.

@@ -6,7 +6,7 @@ Relay keeps REST and GraphQL contracts close to their runtime implementations.
 
 REST request and response contracts are defined with Zod in `apps/api/src/schemas.ts` and the route-local parameter schemas in `apps/api/src/webhook-routes.ts`. Fastify registers `@fastify/swagger` with the Zod type-provider transforms, so the OpenAPI document is derived from the same schemas used for runtime validation and response serialization.
 
-The generated document is served at `GET /openapi.json`. It is intentionally public and contains API metadata and route contracts only; it does not expose application data or credentials.
+The generated document is served at `GET /openapi.json`.
 
 When adding or changing a REST route, keep its request and response schemas attached to the Fastify route. Do not maintain a separate hand-written OpenAPI schema.
 

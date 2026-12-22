@@ -1,6 +1,6 @@
 # Source registry
 
-Relay separates company identity, ATS source identity, and operational board state. This model allows one company to connect to multiple ATS providers while each board retains its own verification and synchronization lifecycle.
+Relay separates company identity, ATS source identity, and operational board state. One company can link multiple ATS providers, with each board managing its own verification and sync lifecycle.
 
 ## Three identities
 
@@ -22,7 +22,7 @@ Discovery candidates can carry structured provenance. Relay retains the latest d
 
 Company provenance is stored independently from source provenance. Company enrichment links a verified ATS source to a canonical company domain using an operator-supplied evidence URL.
 
-Verification history is append-only in `board_verification_attempts`. Each observation records status, timestamp, job count, and failure context. The current operational status remains on the board projection.
+Verification history is append-only in `board_verification_attempts`. Each observation records status, timestamp, job count, and failure context. The board projection keeps the current operational status.
 
 Catalog confidence and operational eligibility are separate:
 
@@ -44,17 +44,11 @@ pnpm relay sources list --provider greenhouse --limit 100
 pnpm relay sources export --file ./registry.jsonl
 ```
 
-JSONL imports are streamed, validated with source line numbers, and persisted in batches of 500 using a bounded worker pool of eight concurrent source upserts. Source and source-URL upserts are idempotent, so an interrupted import can be replayed from the beginning.
+JSONL imports are streamed, validated with source line numbers, and persisted in batches of 500 using a bounded worker pool of eight concurrent source upserts. Source and source-URL upserts are idempotent—you can safely replay an interrupted import from the start.
 
 Source exports are deterministic JSONL snapshots with a SHA-256 checksum and schema version in the command result. Exports are capped at 100,000 records per invocation; use provider filters to split larger catalogs.
 
-The API exposes `GET /v1/sources`; GraphQL exposes `sources`. Both support provider and pagination filters. `GET /v1/boards` and GraphQL `boards` expose the operational board registry.
-
-## Internal catalog freshness and resynchronization
-
-The ATS company catalogs are internal sourcing inputs, not a user-facing search or data source. Relay checks the latest GitHub commit touching each provider CSV and records its commit SHA and committer timestamp as `sourceUpdatedAt`. The commit SHA is the freshness identity; the timestamp is human-readable source-update metadata.
-
-Metadata is revalidated on demand at a 24-hour default interval. Set `RELAY_CATALOG_REVALIDATION_INTERVAL_HOURS` to change the interval, or pass `--force-refresh` to bypass the local metadata cache. The manifest keeps `sourceUpdatedAt`, `checkedAt`, `downloadedAt`, and `parsedAt` separate. An unchanged commit reuses its retained artifact when present and avoids a catalog download; if that artifact is missing, Relay fetches the same pinned revision again. A changed commit downloads the new immutable commit-pinned artifact through jsDelivr, verifies and retains the bytes, then runs the existing streaming parser and candidate import path. GitHub metadata is the freshness authority; jsDelivr is only the CDN delivery layer. A source's age alone does not trigger a download after its current revision has been revalidated.
+Sources are exposed through GET `/v1/sources` in REST and `sources` in GraphQL, both supporting provider and pagination parameters. GET `/v1/boards` and GraphQL `boards` expose the operational board registry.
 
 ## Cross-provider company candidates
 
@@ -65,9 +59,7 @@ pnpm relay companies candidates --limit 50
 pnpm relay --json companies candidates --limit 100 --offset 100
 ```
 
-Matching is deliberately conservative: Relay applies Unicode compatibility normalization, case folding, punctuation removal, and whitespace collapse, then requires an exact normalized-name match across at least two distinct providers. Legal suffixes are retained. Each result includes the matched source records and their current statuses.
-
-These are suggestions for operator review, not canonical company identity. The report does not merge sources, create company records, or change verification state. Use the company-domain enrichment workflow below to link verified sources after confirming their official domain.
+Matching is conservative: Relay applies Unicode compatibility normalization, case folding, punctuation removal, and whitespace collapse, then requires an exact normalized-name match across at least two distinct providers. Legal suffixes are retained. Each result includes the matched source records and their current statuses.
 
 ## Company-domain enrichment
 

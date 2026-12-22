@@ -21,7 +21,7 @@ ALTER TABLE "jobs"
 CREATE INDEX "jobs_search_document_gin_idx"
   ON "jobs" USING GIN ("search_document");
 
--- Trigram matching is deliberately limited to short, user-facing identity
+-- Trigram matching is limited to short, user-facing identity
 -- fields. Descriptions remain full-text only to avoid broad fuzzy scans.
 CREATE INDEX "jobs_title_trgm_gin_idx"
   ON "jobs" USING GIN ("title" gin_trgm_ops);
